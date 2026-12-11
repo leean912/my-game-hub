@@ -1,0 +1,433 @@
+[
+ {
+  "name": "Shell Select",
+  "cat": "shop",
+  "x": 182.9,
+  "z": -235.6
+ },
+ {
+  "name": "Souled Out",
+  "cat": "food",
+  "x": -182.7,
+  "z": -145.3
+ },
+ {
+  "name": "7-Eleven",
+  "cat": "shop",
+  "x": -59.5,
+  "z": 62.4
+ },
+ {
+  "name": "Cheongdam Nail&Spa",
+  "cat": "shop",
+  "x": 30.7,
+  "z": 142.5
+ },
+ {
+  "name": "Cavells",
+  "cat": "food",
+  "x": -107.3,
+  "z": -6.3
+ },
+ {
+  "name": "Kin San Kichi",
+  "cat": "food",
+  "x": -115.1,
+  "z": 0.8
+ },
+ {
+  "name": "Segara",
+  "cat": "health",
+  "x": -125.8,
+  "z": 12.7
+ },
+ {
+  "name": "Jojo Little Kitchen",
+  "cat": "cafe",
+  "x": -137.4,
+  "z": 24.8
+ },
+ {
+  "name": "Pressto",
+  "cat": "shop",
+  "x": 6.4,
+  "z": -44.6
+ },
+ {
+  "name": "Nam Heong",
+  "zh": "南香鸡饭",
+  "cat": "food",
+  "x": -61.1,
+  "z": -56
+ },
+ {
+  "name": "Starbucks",
+  "cat": "cafe",
+  "x": 25.8,
+  "z": -26.2
+ },
+ {
+  "name": "Naughty Babe Dirty Duck",
+  "cat": "food",
+  "x": -63.5,
+  "z": -31.7
+ },
+ {
+  "name": "Klinik Mediviron",
+  "zh": "马安药房",
+  "cat": "health",
+  "x": -8.5,
+  "z": -58.2
+ },
+ {
+  "name": "MG's",
+  "cat": "cafe",
+  "x": -49.2,
+  "z": -69
+ },
+ {
+  "name": "Watsons",
+  "cat": "health",
+  "x": 14.8,
+  "z": -36.9
+ },
+ {
+  "name": "Dae Sa Kwan",
+  "cat": "food",
+  "x": -50.1,
+  "z": -32.3
+ },
+ {
+  "name": "Lotte Mart",
+  "cat": "shop",
+  "x": -18.2,
+  "z": -3.9
+ },
+ {
+  "name": "Pelita",
+  "cat": "food",
+  "x": -10.1,
+  "z": 3.2
+ },
+ {
+  "name": "KK Super Mart",
+  "cat": "shop",
+  "x": -78.4,
+  "z": 83.1
+ },
+ {
+  "name": "AmBank",
+  "cat": "bank",
+  "x": -87.7,
+  "z": 94.4
+ },
+ {
+  "name": "Village Grocer Mont Kiara",
+  "cat": "shop",
+  "x": 362.1,
+  "z": -352.8
+ },
+ {
+  "name": "Hong Leong Bank",
+  "zh": "丰隆银行",
+  "cat": "bank",
+  "x": -15,
+  "z": 173.3
+ },
+ {
+  "name": "HSBC",
+  "cat": "bank",
+  "x": 180.5,
+  "z": -366.8
+ },
+ {
+  "name": "Alliance Bank",
+  "cat": "bank",
+  "x": 207.8,
+  "z": -340
+ },
+ {
+  "name": "Domino's",
+  "cat": "fastfood",
+  "x": 363.7,
+  "z": -337.5
+ },
+ {
+  "name": "Toyota Dynamic View Sri Hartamas",
+  "cat": "shop",
+  "x": 219.2,
+  "z": -12.7
+ },
+ {
+  "name": "One Corsa",
+  "cat": "shop",
+  "x": 183.3,
+  "z": -262.2
+ },
+ {
+  "name": "Mazda Sri Hartamas",
+  "cat": "shop",
+  "x": 192.1,
+  "z": -6.7
+ },
+ {
+  "name": "Marta's Kitchen",
+  "cat": "food",
+  "x": 227.2,
+  "z": -256.8
+ },
+ {
+  "name": "The Filling Station",
+  "cat": "fastfood",
+  "x": 191,
+  "z": -234.1
+ },
+ {
+  "name": "Korean Soju and Beer Bar",
+  "cat": "bar",
+  "x": -64.1,
+  "z": 62.4
+ },
+ {
+  "name": "99 Speedmart",
+  "cat": "shop",
+  "x": 1.5,
+  "z": 110.3
+ },
+ {
+  "name": "Sukiya",
+  "cat": "food",
+  "x": 344.7,
+  "z": -340.1
+ },
+ {
+  "name": "The Ice Cream Bar",
+  "cat": "cafe",
+  "x": 12.1,
+  "z": -145.7
+ },
+ {
+  "name": "Mr. Lim",
+  "cat": "food",
+  "x": -12.2,
+  "z": 101.5
+ },
+ {
+  "name": "FamilyMart",
+  "cat": "shop",
+  "x": 53.2,
+  "z": -77.9
+ },
+ {
+  "name": "Kyomo",
+  "cat": "food",
+  "x": 60.4,
+  "z": -72.9
+ },
+ {
+  "name": "Maybank",
+  "cat": "bank",
+  "x": 138.2,
+  "z": -80.6
+ },
+ {
+  "name": "Sushi Zanmai",
+  "cat": "food",
+  "x": 376.8,
+  "z": -358.8
+ },
+ {
+  "name": "The Ganga Cafe",
+  "cat": "food",
+  "x": 74.7,
+  "z": -368.9
+ },
+ {
+  "name": "What's On Tap Mont' Kiara",
+  "cat": "cafe",
+  "x": 137.8,
+  "z": -366.5
+ },
+ {
+  "name": "H&M",
+  "cat": "shop",
+  "x": 284.5,
+  "z": -360.8
+ },
+ {
+  "name": "Rodalink",
+  "cat": "shop",
+  "x": 125.6,
+  "z": -66.7
+ },
+ {
+  "name": "Business Hotel Hartamas",
+  "cat": "hotel",
+  "x": -85.3,
+  "z": -40.8
+ },
+ {
+  "name": "Common Man Coffee Roasters",
+  "cat": "cafe",
+  "x": -133.5,
+  "z": 54.3
+ },
+ {
+  "name": "Nasi Kandar Deen Bistro",
+  "cat": "food",
+  "x": -213.6,
+  "z": -111.1
+ },
+ {
+  "name": "HAHA Buffet Steamboat BBQ",
+  "cat": "food",
+  "x": -179.4,
+  "z": -72.7
+ },
+ {
+  "name": "KFC",
+  "cat": "fastfood",
+  "x": -30.4,
+  "z": 89.4
+ },
+ {
+  "name": "Burger King",
+  "cat": "fastfood",
+  "x": 104.6,
+  "z": -125.7
+ },
+ {
+  "name": "The Beer Factory",
+  "cat": "bar",
+  "x": 47.2,
+  "z": -188.7
+ },
+ {
+  "name": "Jin Xuan Hong Kong (Sri Hartamas) Sdn. Bhd.",
+  "zh": "锦选香港特极点心",
+  "cat": "food",
+  "x": -48.4,
+  "z": 39.8
+ },
+ {
+  "name": "Mallar Bistro",
+  "cat": "food",
+  "x": -181.1,
+  "z": -3.1
+ },
+ {
+  "name": "Nasi Lemak Burung Hantu",
+  "cat": "food",
+  "x": 226.2,
+  "z": -113.7
+ },
+ {
+  "name": "Gua Cafe",
+  "cat": "cafe",
+  "x": -91.7,
+  "z": -110.4
+ },
+ {
+  "name": "Tangan Wellness Sri Hartamas",
+  "cat": "shop",
+  "x": -34.5,
+  "z": -17.1
+ },
+ {
+  "name": "7-Eleven",
+  "cat": "shop",
+  "x": -114,
+  "z": -160.7
+ },
+ {
+  "name": "Ipoh Onn Kee Taugeh Ayam",
+  "cat": "food",
+  "x": -121.2,
+  "z": -167.9
+ },
+ {
+  "name": "DUO 双宴",
+  "cat": "food",
+  "x": -127.5,
+  "z": -100.3
+ },
+ {
+  "name": "All Delicious Restaurant",
+  "cat": "food",
+  "x": -152.8,
+  "z": -45.6
+ },
+ {
+  "name": "Choong Kok Hong",
+  "cat": "food",
+  "x": -137.7,
+  "z": -111
+ },
+ {
+  "name": "Ecocana Sports",
+  "cat": "shop",
+  "x": -136,
+  "z": -108.5
+ },
+ {
+  "name": "KyoChon Chicken",
+  "cat": "food",
+  "x": -131.4,
+  "z": -105.6
+ },
+ {
+  "name": "T Hotel",
+  "cat": "hotel",
+  "x": 249.1,
+  "z": -46.3
+ },
+ {
+  "name": "KNK Yakiniku",
+  "cat": "food",
+  "x": -122.6,
+  "z": 9.1
+ },
+ {
+  "name": "DeCatano Bespoke Hartamas",
+  "cat": "shop",
+  "x": -115.4,
+  "z": -88.9
+ },
+ {
+  "name": "Precise Rehab Hartamas",
+  "cat": "health",
+  "x": 28,
+  "z": 129.5
+ },
+ {
+  "name": "Bank Rakyat",
+  "cat": "bank",
+  "x": 6.3,
+  "z": 185
+ },
+ {
+  "name": "Elite Global Centre",
+  "cat": "office",
+  "x": 18.6,
+  "z": 173.3
+ },
+ {
+  "name": "ABS Acools",
+  "cat": "shop",
+  "x": 14.9,
+  "z": 158.3
+ },
+ {
+  "name": "1 Mont Kiara",
+  "cat": "shop",
+  "x": 314.3,
+  "z": -364.6,
+  "mall": true
+ },
+ {
+  "name": "The H",
+  "cat": "food",
+  "x": 123,
+  "z": -166.5
+ }
+]

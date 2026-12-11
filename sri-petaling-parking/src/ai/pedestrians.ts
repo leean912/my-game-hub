@@ -117,6 +117,8 @@ export class Ped {
   bumpCd = 0;
   blockedT = 0;
   ghostT = 0;
+  /** Not before this runs out: walk round the end of a car that's in the way again. */
+  detourCd = 0;
   waitT = 0;
   /** How long a car has been pressed right up against them at the kerb. */
   crowdT = 0;
@@ -497,14 +499,18 @@ export class Pedestrians {
     const check = (o: Obstacle, yielding = false) => {
       const rx = o.x - mx, rz = o.z - mz;
       if (rx * rx + rz * rz > 50 * 50) return true;
-      // Sitting on the crossing line right now?
-      for (let k = 0; k <= 6; k++) {
-        const f = k / 6;
+      // Sitting on the crossing line right now? (Every half metre: with a few points across a wide
+      // street a car's corner can poke in between them, and then we'd walk into it and both wait.)
+      const n = Math.max(6, Math.ceil(Math.hypot(b.x - a.x, b.z - a.z) / 0.5));
+      for (let k = 0; k <= n; k++) {
+        const f = k / n;
         if (circleInBox(a.x + (b.x - a.x) * f, a.z + (b.z - a.z) * f, 0.45, o) > 0) return false;
       }
       if (yielding) return true; // flashed us through and holding back
       const along = rx * a.tx + rz * a.tz, lat = rx * a.nx + rz * a.nz;
       if (Math.abs(lat) > width / 2 + 1.5) return true; // not on this street
+      // A car that's been waiting for people to cross, nose up to the crossing: let it go first.
+      if (o.nudging && Math.abs(along) - o.halfL < 7 && Math.sin(o.heading) * -rx + Math.cos(o.heading) * -rz > 0) return false;
       const vel = (o.vx ?? 0) * a.tx + (o.vz ?? 0) * a.tz;
       if (Math.abs(vel) < 0.3 || along * vel >= 0) return true; // stopped, or going away
       const dist = Math.abs(along) - o.halfL - 0.5;
@@ -513,6 +519,36 @@ export class Pedestrians {
     if (!check(world.player, p.wavedT > 0 && world.player.speed < 2.5)) return false;
     for (const o of world.cars) if (isCar(o) && !check(o)) return false;
     return true;
+  }
+
+  /**
+   * Someone in the road walking into the side of a stopped AI car (it pulled up across
+   * their way while they crossed): round the nearer end of it, a step clear of the
+   * bumper, and on to where they were going. Returns false if there's no such car.
+   */
+  private detour(p: Ped, world: PedWorld) {
+    let o: Obstacle | null = null, bd = Infinity;
+    for (const c of world.cars) {
+      if (!isCar(c) || Math.hypot(c.vx ?? 0, c.vz ?? 0) > 0.3 || circleInBox(p.x, p.z, R_PED + 0.35, c) <= 0) continue;
+      const d = Math.hypot(c.x - p.x, c.z - p.z);
+      if (d < bd) { bd = d; o = c; }
+    }
+    if (!o) return false;
+    p.detourCd = 4;
+    const fx = Math.sin(o.heading), fz = Math.cos(o.heading);
+    const rx = p.x - o.x, rz = p.z - o.z;
+    const along = rx * fx + rz * fz, lat = rx * fz - rz * fx;
+    const end = (along >= 0 ? 1 : -1) * (o.halfL + 0.6), side = lat >= 0 ? 1 : -1;
+    // (along the car's axis f and sideways n = (fz, -fx))
+    const at = (a: number, l: number): Wp => ({ x: o!.x + fx * a + fz * l, z: o!.z + fz * a - fx * l, y: 0 });
+    p.setPath([at(end, side * Math.max(Math.abs(lat), o.halfW + 0.45)), at(end, -side * (o.halfW + 0.6)), ...p.wps.slice(p.wi)]);
+    return true;
+  }
+
+  /** In the road with a car right there that has been waiting for us a while: hurry up. */
+  private keptWaiting(p: Ped, world: PedWorld) {
+    for (const o of world.cars) if (o.nudging && Math.hypot(o.x - p.x, o.z - p.z) < o.halfL + 3.5) return true;
+    return false;
   }
 
   /** Something big coming at someone in the road: hurry. */
@@ -581,6 +617,7 @@ export class Pedestrians {
       p.reactCd -= dt;
       p.bumpCd -= dt;
       p.ghostT -= dt;
+      p.detourCd -= dt;
       p.wavedT -= dt;
       p.bubbleT -= dt;
       if (p.bubbleT <= 0) p.bubble = null;
@@ -654,7 +691,7 @@ export class Pedestrians {
         break;
       }
       case 'cross': {
-        if (!p.phoneOut && this.danger(p, world)) p.mul = Math.max(p.mul, 1.6);
+        if ((!p.phoneOut && this.danger(p, world)) || this.keptWaiting(p, world)) p.mul = Math.max(p.mul, 1.6);
         if (p.advance(dt, blocked)) {
           const to = p.crossTo!;
           p.state = 'onto';
@@ -668,6 +705,8 @@ export class Pedestrians {
           }
           p.setPath(pts);
         } else if (p.blockedT > 0) {
+          // Walked up against the side of a stopped car: round the end of it instead.
+          if (p.blockedT > 1 && p.detourCd <= 0) this.detour(p, world);
           if (p.blockedT > 2 && !p.scoldedBlock && p.rude && this.blockedByPlayer(p, world)) {
             p.scoldedBlock = true;
             this.scold(p, world.player.x, world.player.z, pick(BLOCK_LINES));
@@ -691,12 +730,14 @@ export class Pedestrians {
         } else if (p.blockedT > 6) p.ghostT = 2;
         break;
       case 'back':
+        if (this.keptWaiting(p, world)) p.mul = Math.max(p.mul, 1.6);
         if (p.advance(dt, blocked)) {
           p.crossTo = null;
           p.mul = 1;
           p.s = p.crossS;
           this.walkOn(p);
-        } else if (p.blockedT > 5) p.ghostT = 2; // boxed in: squeeze out somehow
+        } else if (p.blockedT > 1 && p.detourCd <= 0) this.detour(p, world);
+        else if (p.blockedT > 5) p.ghostT = 2; // boxed in: squeeze out somehow
         break;
     }
   }

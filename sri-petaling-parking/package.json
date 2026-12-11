@@ -8,7 +8,7 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
-    "test": "node scripts/smoke-test.ts sri-petaling && node scripts/smoke-test.ts ss15"
+    "test": "node scripts/smoke-test.ts sri-petaling && node scripts/smoke-test.ts ss15 && node scripts/smoke-test.ts hartamas"
   },
   "dependencies": {
     "@dimforge/rapier3d-compat": "^0.21.0",

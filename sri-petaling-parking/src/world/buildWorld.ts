@@ -313,7 +313,16 @@ export function shopSignPlan() {
     if (slot.upper) onSign.add(slot.upper);
     for (const t of slot.tenants ?? []) onSign.add(t);
   }
-  const inArea = MAP_DEF.pois.filter((p) => p.x > BOUNDS.x0 && p.x < BOUNDS.x1 && p.z > BOUNDS.z0 && p.z < BOUNDS.z1);
+  // (Not counting places inside scenery buildings outside the streets you play in, like a petrol station at the edge.)
+  const inPoly = (P: [number, number][], x: number, z: number) => {
+    let c = false;
+    for (let i = 0, j = P.length - 1; i < P.length; j = i++) {
+      if ((P[i][1] > z) !== (P[j][1] > z) && x < ((P[j][0] - P[i][0]) * (z - P[i][1])) / (P[j][1] - P[i][1]) + P[i][0]) c = !c;
+    }
+    return c;
+  };
+  const scenery = (p: Poi) => MAP.buildings.some((b) => !b.play && inPoly(b.pts, p.x, p.z));
+  const inArea = MAP_DEF.pois.filter((p) => p.x > BOUNDS.x0 && p.x < BOUNDS.x1 && p.z > BOUNDS.z0 && p.z < BOUNDS.z1 && !scenery(p));
   return {
     inArea: inArea.length,
     placed: inArea.filter((p) => onSign.has(p)),

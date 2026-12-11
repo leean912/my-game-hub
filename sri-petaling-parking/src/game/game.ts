@@ -7,7 +7,7 @@ import { ParkedInstances, buildCarMesh, disposeCarMesh, setLights, type CarMesh 
 import { BIKE, CAR_COLORS, carHeight, randomCarType, type CarType } from '../vehicle/carTypes.ts';
 import { bayLocal, createBays, inBay, noseInHeading, type Bay } from '../world/bays.ts';
 import { BAY_DEPTH, MAP, MAP_DEF, ROADS } from '../world/mapData.ts';
-import type { MapDef } from '../world/maps.ts';
+import { levelOn, type MapDef } from '../world/maps.ts';
 import { EDGES, LEGAL_EDGES, lanePoint } from '../ai/roadGraph.ts';
 import { LEVELS, type LevelDef } from './levels.ts';
 import { startSpawn } from '../world/startPoints.ts';
@@ -248,7 +248,7 @@ export class Game {
   /** Build a fresh round. `countdown` = false leaves it idling behind the menu. */
   loadLevel(index: number, countdown: boolean) {
     this.levelIndex = clamp(index, 0, LEVELS.length - 1);
-    this.level = LEVELS[this.levelIndex];
+    this.level = levelOn(LEVELS[this.levelIndex], MAP_DEF); // (some maps have more double-parkers, jams...)
     this.clearRound();
 
     this.bays = createBays();
@@ -404,7 +404,7 @@ export class Game {
     const lanes = LEGAL_EDGES.filter((e) => e.oneway && e.len > 30 && this.bays.some((b) => b.lane === e.id));
     const unblockedFree = () => this.bays.filter((b) => !b.occupied && !b.blocked).length;
     let attempts = 0;
-    while (this.doubleParkers.length < n && attempts++ < 500 && lanes.length) {
+    while (this.doubleParkers.length < n && attempts++ < Math.max(500, n * 10) && lanes.length) {
       const prev = this.doubleParkers[this.doubleParkers.length - 1];
       const e = pick(lanes);
       // Sometimes one directly opposite the previous one: a one-car-wide squeeze (wide streets only).
@@ -426,8 +426,9 @@ export class Game {
       // Not on top of (or right in front of) the player's start.
       const at = lanePoint(lane, s);
       if (Math.hypot(at.x - this.player.x, at.z - this.player.z) < 25) continue;
-      // Keep clear of the free bays, so snatchers (and you) can still get into them.
-      if (this.bays.some((b) => !b.occupied && b.lane === lane.id && b.side === side && Math.abs(b.s - s) < 10)) continue;
+      // Keep clear of the free bays, so snatchers (and you) can still get into them (on a narrow
+      // street a double-parker opposite is in the way of swinging in too).
+      if (this.bays.some((b) => !b.occupied && b.lane === lane.id && (b.side === side || lane.width < 6.5) && Math.abs(b.s - s) < 10)) continue;
       const blocks = this.bays.filter((b) => b.lane === lane.id && b.side === side && Math.abs(b.s - s) < type.length / 2 + 0.9);
       const freeBlocked = blocks.filter((b) => !b.occupied && !b.blocked).length;
       if (freeBlocked > 0 && unblockedFree() - freeBlocked < this.level.freeBays) continue;

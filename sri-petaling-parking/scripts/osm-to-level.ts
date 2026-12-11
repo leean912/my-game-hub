@@ -1,7 +1,7 @@
 // Converts an OpenStreetMap export (data/<map>.osm) into one of the game's map
 // files (src/world/maps/<map>.json).
 //
-//   node scripts/osm-to-level.ts [map]      map = sri-petaling (default) | ss15
+//   node scripts/osm-to-level.ts [map]      map = sri-petaling (default) | ss15 | hartamas
 //
 // What it does:
 //   1. Projects lat/lng to local metres around the centre (equirectangular):
@@ -75,6 +75,11 @@ interface AreaDef {
    * walkway between the bays and the walls: set the shop fronts back to make one.
    */
   fiveFootWays?: boolean;
+  /**
+   * Plain service roads (not driveways, alleys or car-park aisles, not private)
+   * are real shop streets here: drive on them like any other street.
+   */
+  serviceStreets?: boolean;
 }
 const boxOf = (pts: V[], margin: number): Rect => ({
   x0: Math.min(...pts.map((p) => p[0])) - margin,
@@ -104,6 +109,13 @@ const AREAS: Record<string, () => AreaDef> = {
     const corners = [[3.078577, 101.585815], [3.073456, 101.586395], [3.073407, 101.59066], [3.076128, 101.590703], [3.078614, 101.590263]]
       .map(([lat, lon]) => ({ lat, lon }));
     return { around: corners, bounds: (proj) => boxOf(corners.map((n) => proj(n.lat, n.lon)), 12), noBaysAtHouses: true, fiveFootWays: true };
+  },
+  // Desa Sri Hartamas, Kuala Lumpur: the shophouse grid of Jalan 19/70A to 36/70A, inside these
+  // corners (lat, lng; from Google Maps), plus a margin so the edge roads are in.
+  hartamas: () => {
+    const corners = [[3.163525, 101.647495], [3.164198, 101.64835], [3.163046, 101.652913], [3.160108, 101.650198], [3.16157, 101.648707]]
+      .map(([lat, lon]) => ({ lat, lon }));
+    return { around: corners, bounds: (proj) => boxOf(corners.map((n) => proj(n.lat, n.lon)), 12), noBaysAtHouses: true, fiveFootWays: true, serviceStreets: true };
   },
 };
 if (!AREAS[mapId]) throw new Error(`unknown map "${mapId}" (known: ${Object.keys(AREAS).join(', ')})`);
@@ -169,7 +181,9 @@ for (const w of roadWays) {
   let refs = w.refs.filter((r) => osmNodes.has(r));
   if (t.oneway === '-1') refs = refs.slice().reverse();
   if (t.oneway === 'no') oneway = false;
-  const width = roadWidth(t, oneway);
+  // A service road that's really a shop street (only where the area says so).
+  const street = t.highway === 'service' && !!area.serviceStreets && !t.service && t.access !== 'private' && t.access !== 'no';
+  const width = street ? (oneway ? 5 : 6.5) : roadWidth(t, oneway);
   const pts = refs.map((r) => { const n = osmNodes.get(r)!; return proj(n.lat, n.lon); });
   // context copy (visual only)
   if (pts.some((p) => inside(p, ctxBounds))) ctxRoads.push({ type: t.highway, width, pts: pts.map((p) => [r2(p[0]), r2(p[1])]) });
@@ -194,7 +208,7 @@ for (const w of roadWays) {
         let len = 0;
         for (let k = 1; k < run.length; k++) len += Math.hypot(run[k][0] - run[k - 1][0], run[k][1] - run[k - 1][1]);
         if (len > 1) {
-          segs.push({ id: segs.length, name: t.name ?? '', type: t.highway, oneway, width, ai: t.highway !== 'service', a: startId, b: endId, pts: run });
+          segs.push({ id: segs.length, name: t.name ?? '', type: t.highway, oneway, width, ai: t.highway !== 'service' || street, a: startId, b: endId, pts: run });
           nodePos.set(startId, run[0]);
           nodePos.set(endId, run[run.length - 1]);
         }

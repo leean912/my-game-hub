@@ -2,7 +2,7 @@ import type { Game, GameState, PopupKind } from '../game/game.ts';
 import { bestScore, bestStars, bestTime, fmtTime } from '../game/game.ts';
 import { LEVELS } from '../game/levels.ts';
 import { MAP_DEF } from '../world/mapData.ts';
-import { MAPS, type MapDef } from '../world/maps.ts';
+import { MAPS, levelOn, type MapDef } from '../world/maps.ts';
 import { Minimap, drawTown } from './minimap.ts';
 
 export interface HudActions {
@@ -126,7 +126,8 @@ export class Hud {
     document.title = `${MAP_DEF.name} Parking Rush`;
     const list = $(this.root, '.levels');
     list.innerHTML = '';
-    LEVELS.forEach((l, i) => {
+    LEVELS.forEach((base, i) => {
+      const l = levelOn(base, MAP_DEF);
       const card = document.createElement('button');
       card.className = l.id === 4 ? 'level-card nightmare' : 'level-card';
       const best = bestScore(l.id);
@@ -137,7 +138,6 @@ export class Hud {
           <div class="lc-name">${l.name}</div>
           <div class="lc-sub">${l.subtitle}</div>
           <div class="lc-start">📍 Random start: ${MAP_DEF.starts.map((p) => p.name).join(' / ')}</div>
-          <div class="lc-meta"><b>${l.freeBays}</b> free ${l.freeBays > 1 ? 'bays' : 'bay'} · ${l.doubleParkers} double-parkers · ${l.hunters} ${l.hunters > 1 ? 'snatchers' : 'snatcher'} · ${l.tailgaters ? `${l.tailgaters} ${l.tailgaters > 1 ? 'tailgaters' : 'tailgater'}` : 'no tailgaters'}${l.slowDrivers ? ` · ${l.slowDrivers} slow drivers · ${l.cruisers} cars · up to ${l.jamMax} jams` : ''} · ${l.bikes + l.bikeHunters} motorbikes</div>
         </div>
         <div class="lc-stars"><span>${stars(bestStars(l.id))}</span><small>${bt ? `⏱ ${fmtTime(bt)} · ${best} pts` : 'not played'}</small></div>`;
       card.onclick = () => this.actions.play(i);
@@ -203,6 +203,7 @@ export class Hud {
     timer.textContent = fmtTime(t);
     timer.classList.remove('low');
     $(h, '.free-n').textContent = String(game.freeCount);
+    $(h, '.free-label').textContent = game.freeCount === 1 ? 'free bay' : 'free bays';
     $(h, '.scratches').textContent = String(game.stats.scratches);
     $(h, '.dmg-fill').style.width = `${game.stats.damage}%`;
     $(h, '.stress-fill').style.width = `${game.stats.stress}%`;
@@ -277,7 +278,7 @@ const TEMPLATE = `
 <div id="hud" class="hidden">
   <div class="panel tl">
     <div class="lvl-name"></div>
-    <div class="row big"><span class="free-n">0</span> free bays</div>
+    <div class="row big"><span class="free-n">0</span> <span class="free-label">free bays</span></div>
     <div class="row"><span>Scratches</span><b class="scratches">0</b></div>
     <div class="row"><span>Damage</span><div class="bar"><div class="dmg-fill"></div></div></div>
     <div class="row stress-row"><span>Stress</span><div class="bar stress"><div class="stress-fill"></div></div></div>
@@ -299,7 +300,7 @@ const TEMPLATE = `
 <div id="home" class="overlay">
   <div class="menu-box">
     <div class="menu-top hub-only"><a class="ghost hub-link" href="../">← Malaysia Game Hub</a></div>
-    <div class="logo"><span class="p-sign">P</span><div><h1>Parking Rush</h1><p class="tag">Real streets, real shops, only 1–3 free bays. Pick where you want to suffer today.</p></div></div>
+    <div class="logo"><span class="p-sign">P</span><div><h1>Parking Rush</h1><p class="tag">Real streets, real shops, hardly a free bay. Pick where you want to suffer today.</p></div></div>
     <div class="maps"></div>
     <div class="menu-foot">
       <button class="btn-mute ghost">🔊 Sound on</button>
@@ -311,17 +312,17 @@ const TEMPLATE = `
 <div id="menu" class="overlay hidden">
   <div class="menu-box">
     <div class="menu-top"><button id="btn-maps" class="ghost">← Maps <kbd>Esc</kbd></button></div>
-    <div class="logo"><span class="p-sign">P</span><div><h1><span class="map-title"></span><br/>Parking Rush</h1><p class="tag"><span class="map-place"></span>. Only 1–3 free bays. Beat the snatchers to them, squeeze past double-parkers, ignore the tailgaters.</p></div></div>
+    <div class="logo"><span class="p-sign">P</span><div><h1><span class="map-title"></span><br/>Parking Rush</h1><p class="tag"><span class="map-place"></span>. Beat the snatchers to a bay, squeeze past the double-parkers, ignore the tailgaters.</p></div></div>
     <div class="levels"></div>
     <div class="howto">
       <div><b>The clock counts up</b> from 0:00: park as fast as you can. Your fastest time on each level is saved.</div>
       <div><b>How to park:</b> get fully inside the white lines of a <span class="g">glowing green</span> bay, straighten up (within 10°), stop, and hold for 1 second. Reversing in earns a bonus.</div>
-      <div><b>Watch out:</b> many streets are <b>one-way</b>, just like the real ones (follow the arrows, or you'll meet traffic head-on). Only 1–3 bays are free, and <b>snatchers</b> race you for them: a car flashing its <span class="o">indicator</span> is about to take one (orange bays are targeted). When a bay is taken, another car soon pulls out somewhere: watch for reverse lights and chop it first!</div>
+      <div><b>Watch out:</b> many streets are <b>one-way</b>, just like the real ones (follow the arrows, or you'll meet traffic head-on). Free bays are rare, and <b>snatchers</b> race you for them: a car flashing its <span class="o">indicator</span> is about to take one (orange bays are targeted). When a bay is taken, another car soon pulls out somewhere: watch for reverse lights and chop it first!</div>
       <div><b>Pedestrians:</b> people stroll the five-foot ways and squeeze out between parked cars to cross to the shops opposite: brisk walkers, slow aunties and uncles, and phone-zombies who don't look. Bump one and it's <b>−100</b>. Honk (<b>H</b>) and they'll either say sorry and hurry, or stop right there and scold you.</div>
       <div><b>Flash your lights (F):</b> the friendly signal. Stopped, it means <i>go ahead</i>: people waiting at the kerb wave thanks and cross, and a car waiting to pull out of a bay goes right away (so you can take the spot). Moving, it means <i>coming through</i>: people make way and nobody stops to scold you, and wrong-way drivers get the hint. Drivers talk back in bubbles over their cars.</div>
       <div><b>Traffic jams:</b> every so often something blocks a lane near you: a <b>lorry unloading</b>, a <b>broken-down car</b> or a small <b>accident</b> (⚠ on the map), and a queue builds up behind it. Go round another way, or wait it out; honking at the blocker hurries it up a bit.</div>
       <div><b>Bay savers ("chop"):</b> sometimes someone is standing in a free bay saving it ("my car is on the way!"; <span class="y">yellow</span> on the map). You can't park there while they're in it. Honk (<b>H</b>): some move after a honk or two, stubborn ones hold out for ages, and some really are waiting for a friend, whose car comes up behind you and swings into the bay if you're not quicker. Shoo one off: +50.</div>
-      <div><b>Motorbikes:</b> they filter through the traffic between the cars (down the middle of two-way roads, along either side of one-way streets), honk at you the moment your indicator goes on, park in the lane across the bay mouths, ride the wrong way like it's their right, and some go for the free bays too. A bike fits where you can't: don't let one beat you to the bay.</div>
+      <div><b>Motorbikes:</b> they filter through the traffic between the cars (down the middle of wide two-way roads, along either side of one-way streets), honk at you the moment your indicator goes on, park in the lane across the bay mouths, ride the wrong way like it's their right, and some go for the free bays too. A bike fits where you can't: don't let one beat you to the bay.</div>
       <div><b>Lawan arus:</b> cars driving the wrong way have <b>flashing headlights</b> (<span class="m">pink</span> on the map). Block them head-on and honk (<b>H</b>) until they reverse out: +100.</div>
       <div class="keys-inline"><b>W/S</b> gas, brake/reverse · <b>A/D</b> steer · <b>Space</b> handbrake · <b>C</b> top-down camera · <b>R</b> rear view (tap to switch, hold to glance) · <b>Q/E</b> left/right signal · <b>H</b> horn (hold it to keep honking) · <b>F</b> flash headlights · <b>Esc</b> pause · <b>G</b> debug panel</div>
     </div>

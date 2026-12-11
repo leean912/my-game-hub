@@ -74,6 +74,9 @@ const TRIANGLE = new THREE.CircleGeometry(0.34, 3);
 
 export class Jams {
   active: Jam[] = [];
+  /** Lane id -> when its last jam cleared (no new one there for a while), and the clock. */
+  private clearedAt = new Map<number, number>();
+  private time = 0;
   private nextId = 0;
   private group = new THREE.Group();
   private physics: Physics;
@@ -99,7 +102,8 @@ export class Jams {
    */
   start(px: number, pz: number, opts: { lane?: number; kind?: JamKind; queue?: number } = {}): Jam | null {
     const kind: JamKind = opts.kind ?? pick(['lorry', 'lorry', 'breakdown', 'accident'] as JamKind[]);
-    const lanes = opts.lane !== undefined ? [EDGES[opts.lane]] : LEGAL_EDGES.filter((e) => e.len >= 45 && !isDeadEnd(e.id) && !this.active.some((j) => j.lane === e.id));
+    // Not a lane that's just had one (its queue needs to get going: on a small map jam after jam on one street locks it up).
+    const lanes = opts.lane !== undefined ? [EDGES[opts.lane]] : LEGAL_EDGES.filter((e) => e.len >= 45 && !isDeadEnd(e.id) && !this.active.some((j) => j.lane === e.id) && !((this.clearedAt.get(e.id) ?? -Infinity) > this.time - 120));
     for (let attempt = 0; attempt < 40 && lanes.length; attempt++) {
       const e = pick(lanes);
       const s = opts.lane !== undefined ? e.len - 10 : e.len - rand(8, 14);
@@ -244,6 +248,7 @@ export class Jams {
   }
 
   update(dt: number, px: number, pz: number) {
+    this.time += dt;
     for (const jam of this.active.slice()) {
       jam.t -= dt;
       for (const b of jam.blockers) {
@@ -284,6 +289,7 @@ export class Jams {
     for (const p of jam.props) p.removeFromParent();
     for (const m of jam.mats) m.dispose();
     this.active = this.active.filter((j) => j !== jam);
+    this.clearedAt.set(jam.lane, this.time);
     this.rebuildObstacles();
     if (driveOff) this.events.cleared(jam);
   }
@@ -321,5 +327,6 @@ export class Jams {
 
   clear() {
     for (const jam of this.active.slice()) this.end(jam, false);
+    this.clearedAt.clear();
   }
 }

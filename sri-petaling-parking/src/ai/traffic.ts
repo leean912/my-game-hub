@@ -53,6 +53,8 @@ export interface Obstacle {
   /** World velocity, so followers can brake early for things coming toward them. */
   vx?: number;
   vz?: number;
+  /** An AI car that has waited a while for people crossing in front of it: nobody new steps out in front of it. */
+  nudging?: boolean;
 }
 
 export interface PlayerInfo extends Obstacle {
@@ -147,9 +149,9 @@ export class AICar {
   passWait = rand(0.8, 1.25);
   /** Driving round you right now (it says something as it cuts back in). */
   passing = false;
-  /** Last resort against knots: where it was, and how long it's been within 3 m of there. */
-  stuckX = NaN;
-  stuckZ = NaN;
+  /** Last resort against knots: where it's been (x, z every 2 s, the last 2 minutes), and how long it's been stuck. */
+  trail: number[] = [];
+  trailT = 0;
   stuckT = 0;
   /** Right now: an aggressive driver sitting on the player's bumper. */
   tailing = false;
@@ -246,6 +248,28 @@ export class AICar {
 
   get halfW() { return this.type.width / 2; }
   get halfL() { return this.type.length / 2; }
+}
+
+/**
+ * The smallest push that separates two car rectangles: how far, and which way
+ * (a unit vector pointing from a's side to b's). Null if they don't overlap.
+ */
+export function separation(
+  ax: number, az: number, ah: number, aw: number, al: number,
+  bx: number, bz: number, bh: number, bw: number, bl: number,
+): { depth: number; nx: number; nz: number } | null {
+  const dx = bx - ax, dz = bz - az;
+  const sa = Math.sin(ah), ca = Math.cos(ah), sb = Math.sin(bh), cb = Math.cos(bh);
+  let best: { depth: number; nx: number; nz: number } | null = null;
+  for (const [ux, uz] of [[sa, ca], [ca, -sa], [sb, cb], [cb, -sb]]) {
+    const ra = Math.abs(sa * ux + ca * uz) * al + Math.abs(ca * ux - sa * uz) * aw;
+    const rb = Math.abs(sb * ux + cb * uz) * bl + Math.abs(cb * ux - sb * uz) * bw;
+    const dist = dx * ux + dz * uz;
+    const pen = ra + rb - Math.abs(dist);
+    if (pen <= 0) return null;
+    if (!best || pen < best.depth) best = { depth: pen, nx: dist >= 0 ? ux : -ux, nz: dist >= 0 ? uz : -uz };
+  }
+  return best;
 }
 
 /** How deep two car rectangles overlap (0 if they don't). Smallest push that separates them. */
@@ -425,12 +449,16 @@ export class Traffic {
   /**
    * Where a motorbike rides on lane `e`, sideways from the lane line (+ = left):
    * along the left or right edge of a one-way street (past the cars queuing in
-   * the middle), between the two lanes of a two-way road, and close to the edge
-   * when it's going the wrong way.
+   * the middle), between the two lanes of a wide two-way road, and close to the
+   * edge when it's going the wrong way.
    */
   private splitLat(e: GEdge, side: 1 | -1) {
     if (e.oneway || e.wrongWay) return side * clamp(e.width / 2 - 0.75, 0, 2.2);
-    return -Math.max(0, e.width / 4 - 0.4);
+    // Down the middle only if there's room for bikes coming the other way to do the same (each
+    // keeps 0.55 m off the centre line) and still get past a car in their lane; a narrower
+    // two-way road (most are ~6.5 m) they ride like everyone else, in the lane.
+    const mid = e.width / 4 - 0.55;
+    return mid >= 0.3 + 0.9 + 0.2 ? -mid : 0;
   }
 
   /**
@@ -798,12 +826,17 @@ export class Traffic {
       obs.push({
         id: c.id, x: c.x, z: c.z, heading: c.heading, halfW: c.halfW, halfL: c.halfL, isPlayer: false,
         vx: Math.sin(mh) * c.speed, vz: Math.cos(mh) * c.speed,
+        // Waited a while for people crossing, or just pulling away after that wait. (On a busy street
+        // people would otherwise keep crossing in front of a stopped car for ever.) Queued behind
+        // another car doesn't count: people still weave between cars in a jam.
+        nudging: c.waitT > 5 && c.speed < 2.5 && (c.blockedBy <= PED_ID_BASE || c.blockedBy === -1),
       });
     }
     obs.push(player);
     for (const o of extra) obs.push(o);
 
-    for (const car of this.cars) {
+    for (let ci = 0; ci < this.cars.length; ci++) {
+      const car = this.cars[ci];
       car.px = car.x;
       car.pz = car.z;
       car.ph = car.heading;
@@ -854,8 +887,18 @@ export class Traffic {
       car.wheelRot += ((car.reverse ? -1 : 1) * car.speed * dt) / car.type.wheelR;
       car.body.setNextKinematicTranslation({ x: car.x, y: 0, z: car.z });
       car.body.setNextKinematicRotation(quatFromHeading(car.heading));
+      // Everyone after this car in this step sees where it is now, not where it was: two cars
+      // each making a safe little move at the same moment mustn't add up to touching.
+      const o = obs[ci];
+      const mh = car.reverse ? car.heading + Math.PI : car.heading;
+      o.x = car.x;
+      o.z = car.z;
+      o.heading = car.heading;
+      o.vx = Math.sin(mh) * car.speed;
+      o.vz = Math.cos(mh) * car.speed;
     }
 
+    this.separate();
     for (const c of this.settledCars.splice(0)) if (c.bay && this.cars.includes(c)) this.hooks.settled(c, c.bay);
 
     // Remove cars that reached the edge of the map (or slipped away); queue replacements.
@@ -874,6 +917,33 @@ export class Traffic {
         this.destroy(c);
         this.cars.splice(i, 1);
         if (c.respawn) this.queue.push({ at: this.time + rand(1.5, 4), role: c.role === 'hunter' ? 'hunter' : 'cruiser' });
+      }
+    }
+  }
+
+  /**
+   * Last line of defence: AI cars never end up inside each other. The driving
+   * rules already keep them apart; if two have somehow come to overlap anyway
+   * (two little moves at once, a turn swinging a back end round), nudge one of
+   * them out: a motorbike or the one moving, never a car settled in a bay.
+   */
+  private separate() {
+    const cars = this.cars;
+    for (let i = 0; i < cars.length; i++) {
+      const a = cars[i];
+      for (let j = i + 1; j < cars.length; j++) {
+        const b = cars[j];
+        if (Math.abs(a.x - b.x) > 6 || Math.abs(a.z - b.z) > 6) continue;
+        const sep = separation(a.x, a.z, a.heading, a.halfW, a.halfL, b.x, b.z, b.heading, b.halfW, b.halfL);
+        if (!sep || sep.depth < 0.03) continue;
+        const fixed = (c: AICar) => c.state === 'parked' || c.state === 'leave-wait';
+        let mover = b, dir = 1;
+        if (fixed(b) || (!fixed(a) && (a.type.bike && !b.type.bike || (a.type.bike === b.type.bike && a.speed > b.speed)))) { mover = a; dir = -1; }
+        if (fixed(mover)) continue;
+        const push = sep.depth - 0.02;
+        mover.x += sep.nx * push * dir;
+        mover.z += sep.nz * push * dir;
+        mover.body.setNextKinematicTranslation({ x: mover.x, y: 0, z: mover.z });
       }
     }
   }
@@ -923,9 +993,12 @@ export class Traffic {
     // check the straight-on pose plus points along the turn, because the back
     // end swings out mid-turn and checking only the end point can miss a clip.
     const turn = clamp(wrapAngle(Math.atan2(tr.tx - car.x, tr.tz - car.z) - mh), -0.2, 0.2);
+    // At a crawl a car turns almost on the spot, swinging its back end out more than it moves
+    // forward: check that too (a little turn with hardly any forward motion).
     const poses: [number, number, number][] = [
       [car.x + fx * 0.6, car.z + fz * 0.6, car.heading],
       ...[0.25, 0.5, 1].map((f): [number, number, number] => [car.x + fx * 0.6 * f, car.z + fz * 0.6 * f, car.heading + turn * f]),
+      [car.x + fx * 0.05, car.z + fz * 0.05, car.heading + turn * 0.25],
     ];
     const reach = car.halfL + 3.5;
     // A car is reversing out into a junction on our route: wait outside it.
@@ -979,7 +1052,13 @@ export class Traffic {
       }
       if (next > 0) {
         const now = overlapDepth(car.x, car.z, car.heading, car.halfW + m, car.halfL + m, o.x, o.z, o.heading, o.halfW, o.halfL);
-        if (next > now + 1e-4) {
+        // Inside its personal space already, moves that don't go deeper are fine, but the bodies
+        // themselves must never touch more. (Depth is measured along the axis that overlaps least,
+        // so a long vehicle's back end swinging into someone in a turn can look "no deeper".)
+        let real = 0;
+        for (const [px, pz, ph] of poses) real = Math.max(real, overlapDepth(px, pz, ph, car.halfW, car.halfL, o.x, o.z, o.heading, o.halfW, o.halfL));
+        const touching = real > 1e-3 && real > overlapDepth(car.x, car.z, car.heading, car.halfW, car.halfL, o.x, o.z, o.heading, o.halfW, o.halfL) + 1e-4;
+        if (next > now + 1e-4 || touching) {
           offLine = g === Infinity;
           g = Math.min(g, 0);
         }
@@ -1080,11 +1159,14 @@ export class Traffic {
     const x2 = d > 1e-3 ? car.x + (dx / d) * step : car.x;
     const z2 = d > 1e-3 ? car.z + (dz / d) * step : car.z;
     const h2 = wrapAngle(car.heading + clamp(wrapAngle(want - car.heading), -0.5 * dt, 0.5 * dt));
-    // Only adjust if there's room to do it.
+    // Only adjust if there's room to do it (and never so the bodies touch more: see gapAhead).
     for (const o of this.obstacles) {
       if (o.id === car.id) continue;
+      if (Math.abs(o.x - car.x) > 8 || Math.abs(o.z - car.z) > 8) continue;
       const next = overlapDepth(x2, z2, h2, car.halfW + 0.05, car.halfL + 0.05, o.x, o.z, o.heading, o.halfW, o.halfL);
       if (next > 0 && next > overlapDepth(car.x, car.z, car.heading, car.halfW + 0.05, car.halfL + 0.05, o.x, o.z, o.heading, o.halfW, o.halfL) + 1e-4) return;
+      const real = overlapDepth(x2, z2, h2, car.halfW, car.halfL, o.x, o.z, o.heading, o.halfW, o.halfL);
+      if (real > 1e-3 && real > overlapDepth(car.x, car.z, car.heading, car.halfW, car.halfL, o.x, o.z, o.heading, o.halfW, o.halfL) + 1e-4) return;
     }
     car.x = x2;
     car.z = z2;
@@ -1771,14 +1853,18 @@ export class Traffic {
     // (Parked, or pulling out of a bay, is sitting still on purpose. A snatcher
     // wedged trying to park, giving up and trying again on the spot, is stuck.)
     const resting = car.state === 'parked' || car.state === 'leave-wait' || car.state === 'leave-out' || car.state === 'leave-back';
-    if (resting || car.knockT > 0) { car.stuckT = 0; car.stuckX = NaN; return; }
-    if (!(Math.hypot(car.x - car.stuckX, car.z - car.stuckZ) < 3)) {
-      car.stuckX = car.x;
-      car.stuckZ = car.z;
-      car.stuckT = 0;
-      return;
-    }
-    car.stuckT += dt;
+    if (resting || car.knockT > 0) { car.trail.length = 0; car.stuckT = 0; return; }
+    // A breadcrumb every 2 s: stuck for as long as every one since then is within 3.5 m of here
+    // (rocking back and forth, or circling a tight corner, isn't getting anywhere).
+    car.trailT -= dt;
+    if (car.trailT > 0) return;
+    car.trailT = 2;
+    const T = car.trail;
+    T.push(car.x, car.z);
+    if (T.length > 120) T.splice(0, 2); // the last 2 minutes
+    let k = T.length - 2;
+    while (k >= 0 && Math.hypot(T[k] - car.x, T[k + 1] - car.z) < 3.5) k -= 2;
+    car.stuckT = ((T.length - 2 - k) / 2 - 1) * 2;
     const far = Math.hypot(car.x - this.playerX, car.z - this.playerZ) > 40;
     if (!car.vanish && car.blockedBy !== 0 && ((car.stuckT > 90 && this.outOfView(car)) || (car.stuckT > 110 && far))) {
       car.vanish = true;

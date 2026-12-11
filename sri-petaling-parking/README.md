@@ -11,9 +11,10 @@ downloads aren't in git: they carry OSM editors' usernames and businesses' conta
 mkdir -p data
 curl -o data/sri-petaling.osm "https://api.openstreetmap.org/api/0.6/map?bbox=101.689,3.066,101.696,3.0725"
 curl -o data/ss15.osm "https://api.openstreetmap.org/api/0.6/map?bbox=101.5843,3.0722,101.5922,3.0798"
+curl -o data/hartamas.osm "https://api.openstreetmap.org/api/0.6/map?bbox=101.6460,3.1588,101.6545,3.1655"
 ```
 
-then run `node scripts/osm-to-level.ts <map>` and `node scripts/osm-pois.ts <map>` (`<map>` = `sri-petaling` or `ss15`;
+then run `node scripts/osm-to-level.ts <map>` and `node scripts/osm-pois.ts <map>` (`<map>` = `sri-petaling`, `ss15` or `hartamas`;
 writes `src/world/maps/<map>.json` and `<map>-pois.json`). OpenStreetMap keeps changing, so a fresh download can give a
 slightly different map than the committed one.
 Park as fast as you can (the clock counts up from 0:00) while you deal with double-parkers, honkers, parking thieves and pedestrians crossing between the parked cars.
@@ -79,8 +80,10 @@ Your own car keeps some of its speed instead of stopping dead, and the camera sh
 a −40 scratch and adds damage.
 
 **Levels:** 1 Pagi Yang Tenang, 2 Lunch Hour, 3 Dinner Rush, and **4 Nightmare**: Friday night, 1 free bay, 60 cars
-on the road plus 8 snatchers, 14 tailgaters and 14 slow drivers, 70 double-parkers, up to 4 jams at once (the first a
-few seconds in, every one with a long queue), 4 wrong-way drivers and 90 pedestrians.
+on the road plus 8 snatchers, 14 tailgaters and 14 slow drivers, 140 double-parked cars and 32 double-parked bikes, up to
+4 jams at once (the first a few seconds in, every one with a long queue), 4 wrong-way drivers and 90 pedestrians.
+Double-parkers (24 / 56 / 90 / 140 cars, 8 / 16 / 24 / 32 bikes) and motorbikes were doubled on the user's request.
+The level screen describes each level in words only: no counts of bays, double-parkers or bikes.
 
 **Traffic:** 24 / 32 / 40 / 60 moving cars on levels 1-4 (plus the snatchers), and they stay around you: a car that wanders
 more than 250 m away is quietly brought back onto a road 130-210 m from you, out of view, and drives in from there.
@@ -109,9 +112,9 @@ from behind you if it can, sits on your bumper if you dawdle, and when it's clos
 into the bay first or it's gone. Shooing one off is +50. How often: `savers` in `src/game/levels.ts` (25% of free bays
 on level 1 up to 50% on Nightmare); the people are in `src/game/savers.ts`.
 
-**Motorbikes:** 6 / 10 / 14 / 20 on levels 1-4, plus 0-3 bike snatchers. They lane-split: a bike rides along the
+**Motorbikes:** 12 / 20 / 28 / 40 on levels 1-4, plus 0-6 bike snatchers. They lane-split: a bike rides along the
 left or right edge of a one-way street (switching sides when a double-parker is in the way) or down the middle of a
-two-way road, past the cars queuing in the lane, so in a jam they're the only thing moving. They honk at anyone up ahead
+wide two-way road (on a narrow one, bikes coming the other way couldn't do the same, so they keep to the lane), past the cars queuing in the lane, so in a jam they're the only thing moving. They honk at anyone up ahead
 with an indicator or hazards on (including you), park in the lane across the bay mouths (`bikeDoubleParkers`), ride the
 wrong way hugging the edge and argue back (it takes twice the honking to send one back), and bike snatchers take the
 free bays and stay parked there. Riders get the same mix of looks as the pedestrians. Tune with `bikes`, `bikeHunters`,
@@ -167,6 +170,13 @@ Best scores and times are saved per map. The game remembers the last map you pla
   246 of its 247 named businesses in the area are on their real lots, including the tenants of SS15 Courtyard and Subang
   Square along the mall fronts. Two SS15-only tweaks to the generated map: no bays in front of houses, and the shop
   fronts are set back to make room for the five-foot way (OSM traces the roof line there, which covers the walkway).
+- **Hartamas:** Desa Sri Hartamas, KL: the shophouse grid of Jalan 19/70A to 36/70A, from the user's 5 GPS corners
+  (3.163525,101.647495 / 3.164198,101.648350 / 3.163046,101.652913 / 3.160108,101.650198 / 3.161570,101.648707; the
+  play area is their bounding rectangle + 12 m). The shop rows on the east and south sides front roads OpenStreetMap
+  tags as `service`; here those count as streets (`serviceStreets` in `scripts/osm-to-level.ts`). It's small and
+  crowded on purpose: every level has 1.6x the double-parkers, jams come almost twice as often, one more at a time,
+  and the first one sooner (`tweak` in `src/world/maps.ts`). Start points: Jalan Desa Sri Hartamas 22, Jalan 24/70A,
+  Jalan 26/70A (picked by Claude: change them in `src/world/maps.ts`).
 
 **Start points:** every round starts at one of three real spots on the map, picked at random whatever the level.
 Sri Petaling: Jalan Merah Silu (heading east), the west end of Jalan Radin, or Jalan Merah Caga (heading north).

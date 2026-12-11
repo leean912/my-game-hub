@@ -2,6 +2,8 @@ import spData from './maps/sri-petaling.json' with { type: 'json' };
 import spPois from './maps/sri-petaling-pois.json' with { type: 'json' };
 import ss15Data from './maps/ss15.json' with { type: 'json' };
 import ss15Pois from './maps/ss15-pois.json' with { type: 'json' };
+import hartamasData from './maps/hartamas.json' with { type: 'json' };
+import hartamasPois from './maps/hartamas-pois.json' with { type: 'json' };
 import type { MapFile } from './mapData.ts';
 
 // The maps you can play. Each one is a real commercial centre converted from
@@ -46,6 +48,12 @@ export interface MapDef {
   starts: StartPoint[];
   /** Prefix for saved best times. Sri Petaling keeps the old unprefixed keys so earlier records survive. */
   saveKey: string;
+  /**
+   * This map's twist on every level (the levels themselves are the same on all maps):
+   * double-parkers × `doubleParkers`, jams `jamEvery` × as often apart and `jamMax` more at once,
+   * the first jam `jamFirst` × as soon.
+   */
+  tweak?: { doubleParkers?: number; jamEvery?: number; jamMax?: number; jamFirst?: number };
 }
 
 export const MAPS: MapDef[] = [
@@ -77,6 +85,35 @@ export const MAPS: MapDef[] = [
     ],
     saveKey: 'ss15-',
   },
+  {
+    id: 'hartamas',
+    name: 'Hartamas',
+    place: 'Desa Sri Hartamas, Kuala Lumpur',
+    blurb: 'A small, tight grid of one-way shophouse streets packed with restaurants, bars and mamaks. More double-parkers than anywhere, and the jams to match.',
+    data: hartamasData as unknown as MapFile,
+    pois: hartamasPois as Poi[],
+    starts: [
+      { name: 'Jalan Desa Sri Hartamas 22', lat: 3.164051, lng: 101.649852 },
+      { name: 'Jalan 24/70A', lat: 3.163087, lng: 101.650619 },
+      { name: 'Jalan 26/70A', lat: 3.162055, lng: 101.649749 },
+    ],
+    saveKey: 'hartamas-',
+    tweak: { doubleParkers: 1.6, jamEvery: 0.55, jamMax: 1, jamFirst: 0.5 },
+  },
 ];
 
 export const mapById = (id: string) => MAPS.find((m) => m.id === id);
+
+/** A level as it plays on `map` (with the map's twist: more double-parkers, more jams...). */
+export function levelOn<L extends { doubleParkers: number; bikeDoubleParkers: number; jamEvery: number; jamMax: number; jamFirst: number }>(level: L, map: MapDef): L {
+  const t = map.tweak;
+  if (!t) return level;
+  return {
+    ...level,
+    doubleParkers: Math.round(level.doubleParkers * (t.doubleParkers ?? 1)),
+    bikeDoubleParkers: Math.round(level.bikeDoubleParkers * (t.doubleParkers ?? 1)),
+    jamEvery: level.jamEvery * (t.jamEvery ?? 1),
+    jamMax: level.jamMax + (t.jamMax ?? 0),
+    jamFirst: level.jamFirst * (t.jamFirst ?? 1),
+  };
+}

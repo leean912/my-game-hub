@@ -131,9 +131,7 @@ h1 { margin: 0; font-size: 36px; line-height: 1.02; text-transform: uppercase; l
 .lc-body { flex: 1; min-width: 0; }
 .lc-name { font-weight: 800; font-size: 17px; }
 .lc-sub { color: var(--muted); font-size: 13px; margin-top: 2px; }
-.lc-meta { color: #8f96a0; font-size: 12px; margin-top: 4px; }
 .lc-start { color: #c9ced6; font-size: 12px; margin-top: 4px; }
-.lc-meta b { color: var(--green); }
 .level-card.nightmare .lc-num { background: var(--red); color: #fff; }
 .level-card.nightmare .lc-name { color: #ff8080; }
 .level-card.nightmare:hover { border-color: var(--red); }

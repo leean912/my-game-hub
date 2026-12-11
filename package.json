@@ -1,0 +1,10 @@
+{
+  "name": "malaysia-game-hub",
+  "private": true,
+  "type": "module",
+  "description": "Browser games set in Malaysia. `npm run build` builds every game in games.json and the hub page into dist/.",
+  "scripts": {
+    "build": "node scripts/build-hub.mjs",
+    "preview": "npx --yes wrangler@4 dev"
+  }
+}

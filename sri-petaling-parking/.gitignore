@@ -9,5 +9,3 @@ dist
 # Voice generator: Kokoro clip cache and previews (the generated public/voices/ is committed)
 tools/voices/.cache/
 tools/voices/preview.wav
-# Cloudflare Wrangler local state
-.wrangler/

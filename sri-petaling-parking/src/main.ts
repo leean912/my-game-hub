@@ -88,6 +88,8 @@ async function boot() {
     return { vol: Math.max(0, 1 - d / 80) ** 1.4, pan: pan * 0.8 };
   };
 
+  // Served from the Malaysia Game Hub (at /parking-rush/, not the site root): show the way back to it.
+  if (import.meta.env.BASE_URL !== '/') document.body.classList.add('in-hub');
   const bubbles = new SpeechBubbles(app);
   let hud: Hud | null = null;
   const events: ConstructorParameters<typeof Game>[2] = {

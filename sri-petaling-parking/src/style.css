@@ -142,6 +142,10 @@ h1 { margin: 0; font-size: 36px; line-height: 1.02; text-transform: uppercase; l
 .lc-stars small { color: #8f96a0; }
 .menu-top { margin: -6px 0 10px; }
 .menu-top button { padding: 7px 12px; font-size: 14px; }
+/* Back to the hub (only when the game is served from the Malaysia Game Hub, under /parking-rush/). */
+.hub-link { display: inline-block; padding: 7px 12px; font-size: 14px; border-radius: 8px; color: inherit; text-decoration: none; border: 1px solid rgba(255,255,255,0.25); }
+.hub-link:hover { border-color: var(--yellow); }
+body:not(.in-hub) .hub-only { display: none; }
 .maps { display: grid; gap: 12px; }
 .map-card {
   display: flex; gap: 16px; align-items: center; text-align: left; padding: 12px; border-radius: 14px; cursor: pointer;

@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Malaysia Game Hub</title>
+    <meta name="description" content="Browser games set in the Malaysia we know: real streets, kopitiams, jams and all." />
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎮</text></svg>" />
+    <style>
+      :root {
+        --bg: #0e1320;
+        --panel: #161d2e;
+        --panel-2: #1d2639;
+        --text: #f3f4f6;
+        --muted: #a7b0c0;
+        --line: rgba(255, 255, 255, 0.09);
+        --yellow: #ffcc00;
+        --red: #cc0001;
+        --blue: #1f3a93;
+        --accent-text: #ffcc00;
+      }
+      @media (prefers-color-scheme: light) {
+        :root {
+          --bg: #f6f4ef;
+          --panel: #ffffff;
+          --panel-2: #f1efe8;
+          --text: #161a22;
+          --muted: #5b6374;
+          --line: rgba(0, 0, 0, 0.09);
+          --accent-text: #8a6500;
+        }
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--text);
+        font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      }
+      /* A nod to the Jalur Gemilang: red and white stripes along the top. */
+      .stripes { height: 8px; background: repeating-linear-gradient(90deg, var(--red) 0 28px, #fff 28px 56px); }
+      header, main, footer { max-width: 1040px; margin: 0 auto; padding: 0 16px; }
+      header { padding-top: 48px; padding-bottom: 28px; }
+      .brand { display: flex; align-items: center; gap: 14px; }
+      .badge {
+        flex: none; width: 52px; height: 52px; border-radius: 14px; display: grid; place-items: center;
+        background: var(--blue); color: var(--yellow); font-size: 28px;
+      }
+      h1 { margin: 0; font-size: clamp(28px, 5vw, 40px); letter-spacing: -0.02em; line-height: 1.1; }
+      .lede { margin: 14px 0 0; color: var(--muted); max-width: 640px; font-size: 18px; }
+      .games { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 20px; padding-bottom: 48px; }
+      .game {
+        display: flex; flex-direction: column; background: var(--panel); border: 1px solid var(--line);
+        border-radius: 16px; overflow: hidden; color: inherit; text-decoration: none;
+        transition: transform 0.15s ease, border-color 0.15s ease;
+      }
+      a.game:hover, a.game:focus-visible { transform: translateY(-3px); border-color: var(--yellow); outline: none; }
+      .game img { display: block; width: 100%; height: auto; aspect-ratio: 16 / 9; object-fit: cover; background: var(--panel-2); }
+      .game .body { display: flex; flex-direction: column; gap: 8px; padding: 16px 18px 18px; flex: 1; }
+      .game h2 { margin: 0; font-size: 22px; letter-spacing: -0.01em; }
+      .game .tagline { margin: 0; font-weight: 600; }
+      .game .desc { margin: 0; color: var(--muted); font-size: 15px; }
+      .tags { display: flex; flex-wrap: wrap; gap: 6px; list-style: none; padding: 0; margin: 4px 0 0; }
+      .tags li { font-size: 12px; padding: 3px 9px; border-radius: 999px; background: var(--panel-2); color: var(--muted); }
+      .tags li.status { color: var(--accent-text); }
+      .play {
+        margin-top: auto; align-self: flex-start; padding: 9px 16px; border-radius: 10px;
+        background: var(--yellow); color: #111; font-weight: 700;
+      }
+      .soon { align-items: center; justify-content: center; text-align: center; padding: 28px; border-style: dashed; min-height: 220px; }
+      .soon .emoji { font-size: 40px; }
+      .soon h2 { margin: 8px 0 4px; font-size: 20px; }
+      .soon p { margin: 0; color: var(--muted); font-size: 15px; max-width: 260px; }
+      footer { padding-bottom: 40px; color: var(--muted); font-size: 13px; border-top: 1px solid var(--line); padding-top: 18px; }
+      footer a { color: inherit; }
+    </style>
+  </head>
+  <body>
+    <div class="stripes" aria-hidden="true"></div>
+    <header>
+      <div class="brand">
+        <div class="badge" aria-hidden="true">★</div>
+        <h1>Malaysia Game Hub</h1>
+      </div>
+      <p class="lede">Browser games set in the Malaysia we know: real streets, kopitiams, jams and all. Free, no download, nothing to install.</p>
+    </header>
+    <main>
+      <section class="games" aria-label="Games">
+        <!-- GAMES -->
+        <div class="game soon">
+          <div class="emoji" aria-hidden="true">🛵</div>
+          <h2>More games coming</h2>
+          <p>New games will show up here.</p>
+        </div>
+      </section>
+    </main>
+    <footer>
+      <p>Map data © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors (ODbL). Voices made with Kokoro TTS.</p>
+    </footer>
+  </body>
+</html>

@@ -298,6 +298,7 @@ const TEMPLATE = `
 
 <div id="home" class="overlay">
   <div class="menu-box">
+    <div class="menu-top hub-only"><a class="ghost hub-link" href="../">← Malaysia Game Hub</a></div>
     <div class="logo"><span class="p-sign">P</span><div><h1>Parking Rush</h1><p class="tag">Real streets, real shops, only 1–3 free bays. Pick where you want to suffer today.</p></div></div>
     <div class="maps"></div>
     <div class="menu-foot">

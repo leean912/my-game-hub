@@ -1,0 +1,13 @@
+[
+  {
+    "slug": "parking-rush",
+    "dir": "sri-petaling-parking",
+    "title": "Parking Rush",
+    "tagline": "Find a parking bay in real Klang Valley streets",
+    "description": "Sri Petaling and SS15, street for street from OpenStreetMap, with their real shops and kopitiams. Only one or two free bays, and everyone wants them: snatchers, double-parkers, people \"saving\" bays, slow drivers, motorbikes and jams.",
+    "thumb": "thumbs/parking-rush.jpg",
+    "thumbAlt": "Driving down a row of shophouses with clinic and nasi kandar signboards, cars parked on both sides",
+    "tags": ["3D", "Driving", "Keyboard"],
+    "status": "Prototype"
+  }
+]

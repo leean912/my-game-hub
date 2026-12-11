@@ -34,6 +34,22 @@ npm run dev        # then open the URL it prints (usually http://localhost:5173)
 | `npm run build` | Production build into `dist/` (what you deploy) |
 | `npm run preview` | Serve the production build locally |
 
+## Deploy (Cloudflare, free)
+
+The game is static files (`npm run build` -> `dist/`), served by Cloudflare from `wrangler.jsonc`. In the Cloudflare
+dashboard, import the GitHub repo (Workers & Pages -> Create -> Import a repository) with:
+
+| Setting | Value |
+|---|---|
+| Root directory | `sri-petaling-parking` |
+| Build command | `npm run build` |
+| Deploy command | `npx wrangler deploy` |
+| Non-production branch deploy command | `npx wrangler versions upload` |
+
+The Worker's name in the dashboard must match `name` in `wrangler.jsonc` (`parking-rush`). Node 22 comes from
+`.node-version`. Every push to `main` then goes live; other branches get a preview link. From your own machine instead:
+`npx wrangler login`, then `npm run build && npx wrangler deploy`.
+
 ## Controls
 
 | Key | Action |

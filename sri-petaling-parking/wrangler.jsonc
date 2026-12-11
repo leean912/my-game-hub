@@ -1,0 +1,10 @@
+{
+  // Cloudflare (Workers): serves the built game (dist/, from `npm run build`) as static files.
+  // Deploy: `npx wrangler deploy` (live) / `npx wrangler versions upload` (preview). See the README.
+  // "name" must match the Worker name in your Cloudflare dashboard.
+  "name": "parking-rush",
+  "compatibility_date": "2025-09-01",
+  "assets": {
+    "directory": "./dist"
+  }
+}

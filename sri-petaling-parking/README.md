@@ -45,7 +45,7 @@ npm run dev        # then open the URL it prints (usually http://localhost:5173)
 | C | Toggle chase / top-down camera |
 | R | Rear view: tap to switch on/off, hold to glance back |
 | Q / E | Left / right indicator (press again to cancel) |
-| H | Horn (send wrong-way drivers back; pedestrians say sorry or scold you) |
+| H | Horn: sounds for as long as you hold it (tap for a short beep). Sends wrong-way drivers back, shoos bay savers, hurries slow drivers; pedestrians say sorry or scold you. Held, it counts as another honk every 0.9 s |
 | F | Flash headlights: stopped = "go ahead" (people cross, a car pulls out of its bay); moving = "coming through" |
 | Esc | Pause |
 | G | Debug panel (live car tuning, colliders, fps) |

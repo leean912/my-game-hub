@@ -233,6 +233,9 @@ async function boot() {
   document.addEventListener('visibilitychange', () => { if (document.hidden) game.pause(); });
 
   let rearDownAt = -1; // when R went down to switch the rear view on (to tell a tap from a hold)
+  /** Holding the horn: when it went down (-1 = not held), and when it last counted as a honk. */
+  let hornDownAt = -1, lastHonkAt = 0;
+  const HONK_REPEAT_MS = 900;
   const handleKeys = () => {
     const s = game.state;
     if (input.wasPressed('KeyG')) debug.toggle();
@@ -272,9 +275,20 @@ async function boot() {
       sfx.flash();
       game.playerFlash();
     }
-    if (s === 'playing' && input.wasPressed('KeyH')) {
-      sfx.horn(0.35, 1, 0, 1.08);
+    // Horn: sounds for as long as you hold H (a tap is a short beep). Held, it
+    // counts as another honk every so often, so leaning on it keeps working on people.
+    const horn = s === 'playing' && (input.isDown('KeyH') || input.wasPressed('KeyH'));
+    const t = performance.now();
+    if (horn && hornDownAt < 0) {
+      hornDownAt = lastHonkAt = t;
+      sfx.hornStart(1.08);
       game.playerHonk();
+    } else if (horn && t - lastHonkAt > HONK_REPEAT_MS) {
+      lastHonkAt = t;
+      game.playerHonk();
+    } else if (!horn && hornDownAt >= 0) {
+      hornDownAt = -1;
+      sfx.hornStop();
     }
   };
 

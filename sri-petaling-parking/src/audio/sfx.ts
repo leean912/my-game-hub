@@ -26,6 +26,8 @@ export class Sfx {
   private voiceBufs = new Map<string, AudioBuffer>();
   private talking: number[] = [];
   private unrecorded = new Set<string>();
+  /** Your horn while you hold H. */
+  private playerHorn: { g: GainNode; oscs: OscillatorNode[]; started: number } | null = null;
 
   /** Must be called from a user gesture (click / key press). */
   unlock() {
@@ -142,6 +144,43 @@ export class Sfx {
       o.start();
       o.stop(end + 0.05);
     }
+  }
+
+  /** Your horn: starts now and keeps sounding until hornStop() (same sound as horn()). */
+  hornStart(pitch = 1) {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    this.hornStop(true);
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.value = 2400;
+    const g = ctx.createGain();
+    lp.connect(g).connect(this.master);
+    const t = ctx.currentTime;
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(0.16, t + 0.015);
+    const oscs = [415 * pitch, 520 * pitch].map((f) => {
+      const o = ctx.createOscillator();
+      o.type = 'sawtooth';
+      o.frequency.value = f;
+      o.connect(lp);
+      o.start(t);
+      return o;
+    });
+    this.playerHorn = { g, oscs, started: t };
+  }
+
+  /** Let go of your horn. A quick tap still sounds for a moment (`now` = cut it right away). */
+  hornStop(now = false) {
+    const h = this.playerHorn;
+    const ctx = this.ctx;
+    if (!h || !ctx) return;
+    this.playerHorn = null;
+    const end = Math.max(ctx.currentTime, now ? 0 : h.started + 0.22);
+    h.g.gain.cancelScheduledValues(end);
+    h.g.gain.setValueAtTime(0.16, end);
+    h.g.gain.exponentialRampToValueAtTime(0.0001, end + 0.06);
+    for (const o of h.oscs) o.stop(end + 0.08);
   }
 
   /** Fetch the recorded voices in the background (they're used as soon as each one is in). */

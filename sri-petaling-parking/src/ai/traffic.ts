@@ -2,14 +2,14 @@ import type * as THREE from 'three';
 import type RAPIER from '@dimforge/rapier3d-compat';
 import type { Physics } from '../core/physics.ts';
 import { clamp, damp, lerpAngle, pick, quatFromHeading, rand, wrapAngle } from '../core/math.ts';
-import { CAR_COLORS, CAR_TYPES, carHeight, randomCarType, type CarType } from '../vehicle/carTypes.ts';
-import { buildCarMesh, disposeCarMesh, setLights, type CarMesh } from '../vehicle/carMesh.ts';
+import { BIKE, CAR_COLORS, CAR_TYPES, carHeight, randomCarType, type CarType } from '../vehicle/carTypes.ts';
+import { buildBikeMesh, buildCarMesh, disposeCarMesh, randomRider, setLights, type CarMesh } from '../vehicle/carMesh.ts';
 import {
   EDGES, LEGAL_EDGES, NODES, TERMINAL_STARTS, alongLane, distToLaneSpot, edgeToward, incoming, isDeadEnd, isGapLane, lanePoint, nextEdge, type GEdge,
 } from './roadGraph.ts';
 import { PathFollower, type TrackResult } from './pathFollower.ts';
 import { inBay, noseInHeading, type Bay } from '../world/bays.ts';
-import { TALK, FLASH_WRONGWAY, FLASH_AHEAD, FLASH_THANKS, SLOW_PEER, SLOW_RUDE, SLOW_SORRY } from '../game/lines.ts';
+import { TALK, BIKE_SIGNAL_LINES, BIKE_WRONGWAY_LINES, FLASH_WRONGWAY, FLASH_AHEAD, FLASH_THANKS, SLOW_PEER, SLOW_RUDE, SLOW_SORRY } from '../game/lines.ts';
 
 // AI cars are kinematic bodies: we compute their motion ourselves (pure pursuit
 // along lanes) and Rapier only uses them to push/stop the player's car.
@@ -57,6 +57,8 @@ export interface Obstacle {
 
 export interface PlayerInfo extends Obstacle {
   speed: number;
+  /** Your indicator (motorbikes behind you honk at it). */
+  signal?: 'L' | 'R' | null;
 }
 
 export interface TrafficHooks {
@@ -133,6 +135,13 @@ export class AICar {
   behindSlowT = 0;
   /** Seconds before this car may claim a gap between junctions again (after hogging one). */
   gapCd = 0;
+  /** Motorbikes: which side of the lane it rides along (+1 left, -1 right; on a two-way road always the middle). */
+  splitSide: 1 | -1 = Math.random() < 0.5 ? 1 : -1;
+  /** Motorbikes: how long it's been stuck on this side (it switches over), and until it honks at an indicator again. */
+  sideT = 0;
+  signalHonkCd = 0;
+  /** Motorbikes: leaning into the turn (radians). */
+  lean = 0;
   /** Last resort against knots: where it was, and how long it's been within 3 m of there. */
   stuckX = NaN;
   stuckZ = NaN;
@@ -224,7 +233,7 @@ export class AICar {
     );
     physics.tag(col, 'car');
     this.colliderHandle = col.handle;
-    this.mesh = buildCarMesh(type, color);
+    this.mesh = type.bike ? buildBikeMesh(type, color, randomRider()) : buildCarMesh(type, color);
     this.mesh.root.rotation.order = 'YXZ'; // yaw, then the body rocking (pitch / roll) on top
     this.mesh.root.position.set(x, 0, z);
     this.mesh.root.rotation.y = heading;
@@ -300,6 +309,10 @@ export class Traffic {
   private tailgaters = 0;
   /** How many slow drivers to keep in the traffic. */
   private slowDrivers = 0;
+  /** Motorbikes: how many in the traffic and among the snatchers, and the share of wrong-way riders that are on bikes. */
+  private bikeCruisers = 0;
+  private bikeHunters = 0;
+  private bikeWrongWay = 0;
   /** How many cars the level wants on the streets (set by spawnInitial; 0 = no cap). */
   private target = 0;
   /** 0..1, set per level: traffic speed, following distance, honk patience. */
@@ -389,6 +402,68 @@ export class Traffic {
     this.slowDrivers = n;
   }
 
+  /** Motorbikes: `cruisers` in the traffic, `hunters` of the snatchers, and this share (0..1) of the wrong-way riders. */
+  setBikes(cruisers: number, hunters: number, wrongWayShare: number) {
+    this.bikeCruisers = cruisers;
+    this.bikeHunters = hunters;
+    this.bikeWrongWay = wrongWayShare;
+  }
+
+  private countBikes(role: AIRole) {
+    let n = 0;
+    for (const c of this.cars) if (c.type.bike && c.role === role) n++;
+    return n;
+  }
+
+  /**
+   * Where a motorbike rides on lane `e`, sideways from the lane line (+ = left):
+   * along the left or right edge of a one-way street (past the cars queuing in
+   * the middle), between the two lanes of a two-way road, and close to the edge
+   * when it's going the wrong way.
+   */
+  private splitLat(e: GEdge, side: 1 | -1) {
+    if (e.oneway || e.wrongWay) return side * clamp(e.width / 2 - 0.75, 0, 2.2);
+    return -Math.max(0, e.width / 4 - 0.4);
+  }
+
+  /**
+   * How far over a motorbike rides `s` m along lane `e`: fully out to its side
+   * mid-block, easing back into the lane over the last 12 m before the junction
+   * (and the first 6 m after one), where cars turn across and swing their tails.
+   */
+  private bikeLat(car: AICar, e: GEdge, s: number) {
+    const L = e.len, a = Math.min(6, L / 3), b = Math.min(12, L / 3);
+    return this.splitLat(e, car.splitSide) * clamp(Math.min(s / a, (L - s) / b), 0, 1);
+  }
+
+  /** The line a car follows along lane `e` from `from` m on: the lane itself, or a motorbike's line beside it. */
+  private laneLine(car: AICar, e: GEdge, from = -1): [number, number][] {
+    if (!car.type.bike) {
+      const out: [number, number][] = [];
+      let acc = 0;
+      for (let k = 0; k < e.pts.length; k++) {
+        if (k > 0) acc += Math.hypot(e.pts[k][0] - e.pts[k - 1][0], e.pts[k][1] - e.pts[k - 1][1]);
+        if (acc > from + 0.5 || k === e.pts.length - 1) out.push(e.pts[k]);
+      }
+      return out;
+    }
+    const L = e.len, a = Math.min(6, L / 3), b = Math.min(12, L / 3);
+    const ss = [0, a, L - b, L];
+    for (let x = a + 8; x < L - b; x += 8) ss.push(x);
+    let acc = 0;
+    for (let k = 1; k < e.pts.length; k++) { acc += Math.hypot(e.pts[k][0] - e.pts[k - 1][0], e.pts[k][1] - e.pts[k - 1][1]); ss.push(acc); }
+    ss.sort((x, y) => x - y);
+    const out: [number, number][] = [];
+    let last = -Infinity;
+    for (const x of ss) {
+      if ((x <= from + 0.5 && x < L) || x - last < 0.5 || x > L) continue;
+      last = x;
+      const p = lanePoint(e, x, this.bikeLat(car, e, x));
+      out.push([p.x, p.z]);
+    }
+    return out;
+  }
+
   private add(role: AIRole, type: CarType, color: number, x: number, z: number, heading: number) {
     const car = new AICar(this.physics, role, type, color, x, z, heading);
     if (role === 'cruiser' || role === 'hunter') {
@@ -409,16 +484,12 @@ export class Traffic {
 
   /** Append the rest of lane `e` (beyond distance `from`) to the car's path. */
   private pushLaneRest(car: AICar, e: GEdge, from: number) {
-    let acc = 0;
-    for (let k = 0; k < e.pts.length; k++) {
-      if (k > 0) acc += Math.hypot(e.pts[k][0] - e.pts[k - 1][0], e.pts[k][1] - e.pts[k - 1][1]);
-      if (acc > from + 0.5 || k === e.pts.length - 1) car.path.push(e.pts[k][0], e.pts[k][1], e.id);
-    }
+    for (const q of this.laneLine(car, e, from)) car.path.push(q[0], q[1], e.id);
   }
 
   /** Scatter cars over random lanes at round start. */
-  spawnInitial(cruisers: number, hunters: number, player: { x: number; z: number }) {
-    const roles: AIRole[] = [...Array(cruisers).fill('cruiser'), ...Array(hunters).fill('hunter')];
+  spawnInitial(cruisers: number, hunters: number, player: { x: number; z: number }, bikes = 0) {
+    const roles: AIRole[] = [...Array(cruisers + bikes).fill('cruiser'), ...Array(hunters).fill('hunter')];
     this.target = roles.length;
     const pool = LEGAL_EDGES.filter((e) => e.len > 12 && !isDeadEnd(e.id));
     for (const role of roles) {
@@ -436,21 +507,35 @@ export class Traffic {
     }
   }
 
-  /** Put an AI car on lane `laneId`, `s` metres along it (used by tests and debugging). */
+  /** Put an AI car on lane `laneId`, `s` metres along it (used by tests and debugging). A car unless `look` says otherwise. */
   spawnOnLane(laneId: number, s: number, role: AIRole = 'cruiser', look?: { type: CarType; color: number }) {
-    return this.spawnOnEdge(role, EDGES[laneId], s, look);
+    return this.spawnOnEdge(role, EDGES[laneId], s, look ?? { type: role === 'hunter' ? CAR_TYPES.hatch : randomCarType(), color: pick(CAR_COLORS) });
   }
 
   private spawnOnEdge(role: AIRole, e: GEdge, s: number, look?: { type: CarType; color: number }) {
-    const type = look?.type ?? (role === 'hunter' ? pick([CAR_TYPES.kompak, CAR_TYPES.hatch, CAR_TYPES.sedan]) : randomCarType());
-    const p = lanePoint(e, s);
+    // Keep the level's motorbikes on the road (in the traffic and among the snatchers).
+    const bike = !look && (role === 'cruiser' ? this.countBikes('cruiser') < this.bikeCruisers : role === 'hunter' && this.countBikes('hunter') < this.bikeHunters);
+    const type: CarType = look?.type ?? (bike ? BIKE : role === 'hunter' ? pick([CAR_TYPES.kompak, CAR_TYPES.hatch, CAR_TYPES.sedan]) : randomCarType());
+    const side: 1 | -1 = Math.random() < 0.5 ? 1 : -1;
+    let p = lanePoint(e, s);
     const car = this.add(role, type, look?.color ?? pick(CAR_COLORS), p.x, p.z, Math.atan2(p.tx, p.tz));
+    car.splitSide = side;
+    if (type.bike) {
+      p = lanePoint(e, s, this.bikeLat(car, e, s));
+      car.x = car.px = p.x;
+      car.z = car.pz = p.z;
+      car.body.setTranslation({ x: p.x, y: 0, z: p.z }, true);
+    }
     car.path.push(p.x, p.z, e.id);
     this.pushLaneRest(car, e, s);
     car.cruise = e.speed;
     car.speed = e.speed * 0.6;
     car.state = 'cruise';
-    if (role === 'cruiser' && this.cars.filter((c) => c.aggressive).length < this.tailgaters) {
+    if (type.bike) {
+      // Nippy, and they don't hang back.
+      car.speedMul = rand(1.15, 1.4);
+      car.gapPref = 0.9;
+    } else if (role === 'cruiser' && this.cars.filter((c) => c.aggressive).length < this.tailgaters) {
       car.aggressive = true;
       car.gapPref = 0.6; // right on your bumper
       car.speedMul = 1.15 + 0.3 * this.aggression;
@@ -481,7 +566,7 @@ export class Traffic {
         if (c.role !== 'cruiser' || c.state !== 'cruise' || c.knockT > 0) continue;
         const d = Math.hypot(c.x - player.x, c.z - player.z);
         if (!c.respawn && d > extraD) { extra = c; extraD = d; }
-        if (d > anyD) { any = c; anyD = d; }
+        if (d > anyD && !c.type.bike) { any = c; anyD = d; } // (the level's motorbikes stay)
       }
       const drop = extra ?? any;
       if (drop) {
@@ -619,12 +704,20 @@ export class Traffic {
     if (pickFrom.length === 0) return null;
     const { a, s0, chain } = pick(pickFrom);
     const p = lanePoint(a, s0);
-    const car = this.add('wrongway', pick([CAR_TYPES.kompak, CAR_TYPES.hatch, CAR_TYPES.sedan]), pick(CAR_COLORS), p.x, p.z, Math.atan2(p.tx, p.tz));
+    const type: CarType = Math.random() < this.bikeWrongWay ? BIKE : pick([CAR_TYPES.kompak, CAR_TYPES.hatch, CAR_TYPES.sedan]);
+    const car = this.add('wrongway', type, pick(CAR_COLORS), p.x, p.z, Math.atan2(p.tx, p.tz));
+    car.splitSide = 1; // (a rider hugs the edge, squeezing past the oncoming cars)
     car.respawn = false;
     car.wrongStreet = chain[0].seg;
-    car.path.push(p.x, p.z, a.id);
+    if (type.bike) {
+      const q = lanePoint(a, s0, this.bikeLat(car, a, s0));
+      car.x = car.px = q.x;
+      car.z = car.pz = q.z;
+      car.body.setTranslation({ x: q.x, y: 0, z: q.z }, true);
+    }
+    car.path.push(car.x, car.z, a.id);
     this.pushLaneRest(car, a, s0);
-    for (const e of chain) for (const q of e.pts) car.path.push(q[0], q[1], e.id);
+    for (const e of chain) for (const q of this.laneLine(car, e)) car.path.push(q[0], q[1], e.id);
     car.cruise = a.speed;
     car.speed = a.speed * 0.6;
     return car;
@@ -642,8 +735,11 @@ export class Traffic {
       const rx = c.x - px, rz = c.z - pz;
       const d = Math.hypot(rx, rz);
       if (d > 25 || rx * fx + rz * fz < d * 0.5) continue; // must be roughly in front of you
-      c.shame += 1.1;
-      c.shameFromPlayer += 1.1;
+      // A rider is sure they're in the right: it takes twice the honking, and they answer back.
+      const sh = c.type.bike ? 0.55 : 1.1;
+      c.shame += sh;
+      c.shameFromPlayer += sh;
+      if (c.type.bike && c.sayCd <= 0 && n === 0 && Math.random() < TALK.honked) this.say(c, pick(BIKE_WRONGWAY_LINES), 'angry');
       n++;
       // Some of them honk back the first time.
       if (c.shameFromPlayer < 1.2 && Math.random() < 0.5) this.honk(c, 0.3, 1.15);
@@ -743,6 +839,10 @@ export class Traffic {
         case 'retreat': this.updateRetreat(car, dt); break;
       }
       this.watchStuck(car, dt);
+      if (car.type.bike) {
+        const yaw = wrapAngle(car.heading - car.ph) / dt;
+        car.lean = damp(car.lean, clamp(-yaw * car.speed * 0.07, -0.45, 0.45), 6, dt);
+      }
       car.wheelRot += ((car.reverse ? -1 : 1) * car.speed * dt) / car.type.wheelR;
       car.body.setNextKinematicTranslation({ x: car.x, y: 0, z: car.z });
       car.body.setNextKinematicRotation(quatFromHeading(car.heading));
@@ -837,6 +937,8 @@ export class Traffic {
     }
     this.gapWait(car, res);
     const M = 0.1; // personal space margin
+    // A motorbike squeezing past keeps a bit more space from other vehicles (their back ends swing out in a turn).
+    const Mv = car.type.bike ? 0.2 : M;
     for (const o of this.obstacles) {
       if (o.id === car.id || (car.squeezeT > 0 && o.id === car.squeezeId)) continue;
       const rx = o.x - car.x, rz = o.z - car.z;
@@ -863,11 +965,12 @@ export class Traffic {
       //    worse. Already touching? Only moves that don't dig in deeper are allowed.
       let offLine = false;
       let next = 0;
+      const m = o.id > PED_ID_BASE && !o.isPlayer ? Mv : M;
       if (rx * rx + rz * rz < (reach + o.halfL) ** 2) {
-        for (const [px, pz, ph] of poses) next = Math.max(next, overlapDepth(px, pz, ph, car.halfW + M, car.halfL + M, o.x, o.z, o.heading, o.halfW, o.halfL));
+        for (const [px, pz, ph] of poses) next = Math.max(next, overlapDepth(px, pz, ph, car.halfW + m, car.halfL + m, o.x, o.z, o.heading, o.halfW, o.halfL));
       }
       if (next > 0) {
-        const now = overlapDepth(car.x, car.z, car.heading, car.halfW + M, car.halfL + M, o.x, o.z, o.heading, o.halfW, o.halfL);
+        const now = overlapDepth(car.x, car.z, car.heading, car.halfW + m, car.halfL + m, o.x, o.z, o.heading, o.halfW, o.halfL);
         if (next > now + 1e-4) {
           offLine = g === Infinity;
           g = Math.min(g, 0);
@@ -1023,7 +1126,7 @@ export class Traffic {
           this.honk(car, rand(0.25, 0.6), rand(0.9, 1.25));
           car.honkCd = rand(3.5, 6) * (1 - 0.45 * this.aggression);
           this.globalHonkCd = 1.2 - 0.6 * this.aggression;
-          if (wrongBlocker) blocker.shame += 0.6;
+          if (wrongBlocker) blocker.shame += blocker.type.bike ? 0.3 : 0.6;
         }
       } else if (car.waitT > 3 && !car.onWrong) {
         const cycle = this.gridlockCycle(car);
@@ -1105,9 +1208,10 @@ export class Traffic {
       const same = Math.sin(c.heading) * fx + Math.cos(c.heading) * fz;
       if (c.role === 'wrongway' && c.state === 'cruise' && c.onWrong) {
         if (d > 30) continue;
-        c.shame += 0.7;
-        c.shameFromPlayer += 0.7;
-        if (c.sayCd <= 0) this.say(c, pick(FLASH_WRONGWAY), 'angry');
+        const sh = c.type.bike ? 0.35 : 0.7;
+        c.shame += sh;
+        c.shameFromPlayer += sh;
+        if (c.sayCd <= 0) this.say(c, pick(c.type.bike ? BIKE_WRONGWAY_LINES : FLASH_WRONGWAY), 'angry');
         if (Math.random() < 0.4) c.flashT = 0.45;
         n++;
       } else if (c.state === 'leave-wait') {
@@ -1148,7 +1252,7 @@ export class Traffic {
       const ne = (target && edgeToward(last, EDGES[target.lane], target.s)) || nextEdge(last);
       if (!ne) return;
       const lp = car.path.last!;
-      for (const p of ne.pts) car.path.push(p[0], p[1], ne.id);
+      for (const p of this.laneLine(car, ne)) car.path.push(p[0], p[1], ne.id);
       remaining += Math.hypot(ne.pts[0][0] - lp.x, ne.pts[0][1] - lp.z) + ne.len;
     }
   }
@@ -1162,9 +1266,10 @@ export class Traffic {
     const blocked = this.gapAhead(car, tr);
     let v = Math.min(car.cruise, this.limitForGap(car, blocked));
     if (car.slow && this.updateSlow(car, dt, e)) v = 0;
-    this.move(car, dt, tr, v, 4.5);
+    this.move(car, dt, tr, v, car.type.bike ? 3 : 4.5);
     this.handleBlocked(car, dt, blocked);
     car.signal = null;
+    if (car.type.bike) this.updateBike(car, dt, blocked, player);
     if (!car.slow) this.tootAtSlow(car, dt, blocked);
     if (car.aggressive) this.updateTailgate(car, dt, blocked, player);
     if (car.role === 'wrongway') this.updateWrongWay(car, dt, e, blocked);
@@ -1172,6 +1277,37 @@ export class Traffic {
       car.huntCd = 0.15;
       this.tryHunt(car, player);
     }
+  }
+
+  /**
+   * A motorbike in traffic. Stuck on its side of a one-way street (a
+   * double-parker, a car hugging that edge)? Switch to the other side. And it
+   * honks at anyone up ahead with their indicator or hazards on.
+   */
+  private updateBike(car: AICar, dt: number, blocked: Blocked, player: PlayerInfo) {
+    car.signalHonkCd -= dt;
+    const stuck = car.speed < 0.5 && blocked.gap < 3 && blocked.id !== -1 && blocked.id > PED_ID_BASE;
+    car.sideT = stuck ? car.sideT + dt : Math.min(0, car.sideT + dt);
+    const e = EDGES[car.path.currentTag];
+    if (car.sideT > 1.2 && e && e.oneway && car.role === 'cruiser') {
+      car.sideT = -2; // (give the new side a go before switching back)
+      car.splitSide = car.splitSide === 1 ? -1 : 1;
+      car.path.clear();
+      car.path.push(car.x, car.z, e.id);
+      this.pushLaneRest(car, e, alongLane(e, car.x, car.z) + 3);
+    }
+    if (car.signalHonkCd > 0 || car.role === 'wrongway') return;
+    const fx = Math.sin(car.heading), fz = Math.cos(car.heading);
+    const ahead = (x: number, z: number, h: number) => {
+      const rx = x - car.x, rz = z - car.z, d = Math.hypot(rx, rz);
+      return d > 1 && d < 15 && rx * fx + rz * fz > d * 0.7 && Math.cos(h - car.heading) > 0.5;
+    };
+    let target = !!player.signal && ahead(player.x, player.z, player.heading);
+    if (!target) for (const c of this.cars) if (c !== car && (c.signal || c.hazard) && c.state !== 'parked' && ahead(c.x, c.z, c.heading)) { target = true; break; }
+    if (!target) return;
+    car.signalHonkCd = rand(4, 7);
+    if (car.sayCd <= 0 && Math.random() < TALK.bikeSignal) this.say(car, pick(BIKE_SIGNAL_LINES), 'angry', 2.2);
+    this.honk(car, rand(0.25, 0.5), 1.45);
   }
 
   /**
@@ -1534,7 +1670,10 @@ export class Traffic {
    * (Cars waiting behind you stay: that's your doing.)
    */
   private watchStuck(car: AICar, dt: number) {
-    if (car.state !== 'cruise' || car.knockT > 0) { car.stuckT = 0; car.stuckX = NaN; return; }
+    // (Parked, or pulling out of a bay, is sitting still on purpose. A snatcher
+    // wedged trying to park, giving up and trying again on the spot, is stuck.)
+    const resting = car.state === 'parked' || car.state === 'leave-wait' || car.state === 'leave-out' || car.state === 'leave-back';
+    if (resting || car.knockT > 0) { car.stuckT = 0; car.stuckX = NaN; return; }
     if (!(Math.hypot(car.x - car.stuckX, car.z - car.stuckZ) < 3)) {
       car.stuckX = car.x;
       car.stuckZ = car.z;
@@ -1787,7 +1926,7 @@ export class Traffic {
     const s = alongLane(e, car.x, car.z);
     if (e.len - s < 4) {
       const ne = nextEdge(e);
-      if (ne) for (const p of ne.pts) car.path.push(p[0], p[1], ne.id);
+      if (ne) for (const p of this.laneLine(car, ne)) car.path.push(p[0], p[1], ne.id);
       else this.pushLaneRest(car, e, s);
     } else {
       const ahead = lanePoint(e, s + 6);
@@ -1834,7 +1973,8 @@ export class Traffic {
     for (const c of this.cars) {
       const r = c.mesh.root;
       r.position.set(c.px + (c.x - c.px) * alpha, 0, c.pz + (c.z - c.pz) * alpha);
-      r.rotation.set(c.tiltPitch, lerpAngle(c.ph, c.heading, alpha), c.tiltRoll);
+      r.rotation.set(c.tiltPitch, lerpAngle(c.ph, c.heading, alpha), c.tiltRoll + c.lean);
+      if (c.mesh.rider) c.mesh.rider.visible = c.state !== 'parked';
       for (const w of c.mesh.wheels) w.children[0].rotation.x = c.wheelRot;
       c.mesh.wheels[0].rotation.y = c.mesh.wheels[1].rotation.y = 0;
       const ind = blink && (c.signal !== null || c.hazard);

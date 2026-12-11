@@ -27,6 +27,8 @@ export interface CarLights {
 
 export interface CarMesh {
   root: THREE.Group;
+  /** A motorbike's rider (hidden when the bike is parked). */
+  rider?: THREE.Group;
   /** Wheel pivots (steer around Y); each has one child tyre that spins around X. Order: FL, FR, RL, RR. */
   wheels: THREE.Group[];
   lights: CarLights;
@@ -81,6 +83,7 @@ function carGeos(t: CarType): CarGeos {
 
 /** Car with origin on the ground under its centre, nose toward +Z. Left side is +X. */
 export function buildCarMesh(t: CarType, color: number): CarMesh {
+  if (t.bike) return buildBikeMesh(t, color, null);
   const root = new THREE.Group();
   const bodyMat = new THREE.MeshStandardMaterial({ color, roughness: 0.45, metalness: 0.25 });
   const g = carGeos(t);
@@ -121,6 +124,100 @@ export function buildCarMesh(t: CarType, color: number): CarMesh {
   }
 
   return { root, wheels, lights, bodyMat };
+}
+
+// ---- motorbikes
+
+/** What a rider looks like (the same mix of people as on the five-foot ways). */
+export interface RiderLook { skin: number; shirt: number; pants: number; helmet: number }
+
+const RIDER_SKIN = [0xf1c9a5, 0xe8b98f, 0xd9a273, 0xc68a5e, 0xa8714a, 0x8a5a3a, 0x6b4428];
+const RIDER_SHIRT = [0xd94848, 0x3a7bd5, 0xf2c14e, 0x2e8b57, 0xf5f5f5, 0x262626, 0xe07b39, 0x8e44ad, 0x16a085, 0x95a5a6, 0x1e3a5f, 0x7fb3d5];
+const RIDER_PANTS = [0x1f2a44, 0x2b2b2b, 0x5a4a3a, 0x3d5a80, 0x7f7f7f, 0x0f3057];
+const HELMETS = [0xf2f2f2, 0x161616, 0xb3202a, 0x1f4e9c, 0xf2c14e, 0x9aa0a6, 0x2e6b46];
+const pickOf = <T,>(a: T[]) => a[Math.floor(Math.random() * a.length)];
+
+export function randomRider(): RiderLook {
+  return { skin: pickOf(RIDER_SKIN), shirt: pickOf(RIDER_SHIRT), pants: pickOf(RIDER_PANTS), helmet: pickOf(HELMETS) };
+}
+
+/** Rider materials are shared by colour (a handful of colours, never disposed). */
+const RIDER_MATS = new Map<number, THREE.MeshStandardMaterial>();
+function riderMat(color: number) {
+  let m = RIDER_MATS.get(color);
+  if (!m) { m = new THREE.MeshStandardMaterial({ color, roughness: 0.75 }); RIDER_MATS.set(color, m); }
+  return m;
+}
+
+/** A box part, optionally tilted forward/back (rx) around its own centre. */
+function boxPart(mat: THREE.Material, sx: number, sy: number, sz: number, x: number, y: number, z: number, rx = 0) {
+  const m = part(UNIT_BOX, mat, sx, sy, sz, x, y, z);
+  m.rotation.x = rx;
+  m.castShadow = true;
+  return m;
+}
+
+/** A motorbike (nose toward +Z), with its rider unless `rider` is null (parked). */
+export function buildBikeMesh(t: CarType, color: number, rider: RiderLook | null): CarMesh {
+  const root = new THREE.Group();
+  const bodyMat = new THREE.MeshStandardMaterial({ color, roughness: 0.4, metalness: 0.3 });
+  const wz = t.length / 2 - 0.3;
+  root.add(
+    boxPart(bodyMat, 0.3, 0.3, 0.95, 0, 0.62, 0.05),          // tank and frame
+    boxPart(bodyMat, 0.42, 0.36, 0.26, 0, 0.82, wz + 0.05),   // front fairing
+    boxPart(bodyMat, 0.26, 0.1, 0.45, 0, 0.72, -wz),          // rear fender
+    boxPart(TRIM_MAT, 0.3, 0.1, 0.62, 0, 0.8, -0.3),          // seat
+    boxPart(TRIM_MAT, 0.7, 0.05, 0.05, 0, 1.02, wz - 0.12),   // handlebar
+    boxPart(TRIM_MAT, 0.06, 0.55, 0.06, 0, 0.72, wz - 0.05, -0.35), // fork
+    boxPart(TRIM_MAT, 0.08, 0.08, 0.6, -0.18, 0.36, -0.35),   // exhaust
+  );
+  const lights: CarLights = {
+    head: lightMat(0xdddddd, 0xfff4d0),
+    tail: lightMat(0x7a0d0d, 0xff1a1a),
+    indL: lightMat(0x8a5a00, 0xffa000),
+    indR: lightMat(0x8a5a00, 0xffa000),
+    rev: lightMat(0xbbbbbb, 0xffffff),
+  };
+  const fz = wz + 0.19, bz = -wz - 0.24;
+  root.add(
+    part(UNIT_BOX, lights.head, 0.17, 0.12, 0.04, 0, 0.86, fz),
+    part(UNIT_BOX, lights.tail, 0.17, 0.08, 0.04, 0, 0.76, bz),
+    part(UNIT_BOX, lights.indL, 0.07, 0.06, 0.05, 0.2, 0.82, fz - 0.02), part(UNIT_BOX, lights.indL, 0.07, 0.06, 0.05, 0.14, 0.74, bz),
+    part(UNIT_BOX, lights.indR, 0.07, 0.06, 0.05, -0.2, 0.82, fz - 0.02), part(UNIT_BOX, lights.indR, 0.07, 0.06, 0.05, -0.14, 0.74, bz),
+    part(UNIT_BOX, lights.rev, 0.001, 0.001, 0.001, 0, 0.5, bz),
+  );
+  const wheels: THREE.Group[] = [];
+  for (const z of [wz, -wz]) {
+    const pivot = new THREE.Group();
+    pivot.position.set(0, t.wheelR, z);
+    const tyre = part(WHEEL_GEO, TYRE_MAT, 0.11, t.wheelR, t.wheelR, 0, 0, 0);
+    tyre.castShadow = true;
+    pivot.add(tyre);
+    root.add(pivot);
+    wheels.push(pivot);
+  }
+  let riderGroup: THREE.Group | undefined;
+  if (rider) {
+    riderGroup = new THREE.Group();
+    const skin = riderMat(rider.skin), shirt = riderMat(rider.shirt), pants = riderMat(rider.pants), helmet = riderMat(rider.helmet);
+    for (const sx of [1, -1]) {
+      riderGroup.add(
+        boxPart(pants, 0.15, 0.15, 0.48, 0.13 * sx, 0.9, -0.05),        // thigh
+        boxPart(pants, 0.13, 0.42, 0.13, 0.17 * sx, 0.62, 0.2),         // shin
+        boxPart(TRIM_MAT, 0.13, 0.08, 0.24, 0.17 * sx, 0.4, 0.25),      // shoe on the footrest
+        boxPart(shirt, 0.11, 0.11, 0.42, 0.24 * sx, 1.24, 0.12, 0.6),   // upper arm, reaching forward
+        boxPart(skin, 0.09, 0.09, 0.3, 0.3 * sx, 1.08, 0.42, 0.25),     // forearm
+      );
+    }
+    riderGroup.add(
+      boxPart(shirt, 0.4, 0.56, 0.24, 0, 1.24, -0.2, 0.28),              // torso, leaning forward
+      boxPart(skin, 0.11, 0.1, 0.11, 0, 1.55, -0.1),                     // neck
+      boxPart(helmet, 0.29, 0.29, 0.31, 0, 1.73, -0.05),                 // helmet
+      boxPart(GLASS_MAT, 0.24, 0.1, 0.02, 0, 1.72, 0.11),                // visor
+    );
+    root.add(riderGroup);
+  }
+  return { root, wheels, lights, bodyMat, rider: riderGroup };
 }
 
 export interface LightState {

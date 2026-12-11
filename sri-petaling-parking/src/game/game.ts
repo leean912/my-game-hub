@@ -4,7 +4,7 @@ import { chance, clamp, pick, quatFromHeading, rand, shuffle, wrapAngle } from '
 import { PlayerCar, NO_CONTROLS, type CarControls } from '../vehicle/playerCar.ts';
 import { PED_ID_BASE, SKID_DECEL, TILT_W, TILT_ZETA, Traffic, overlapDepth, type AICar, type Obstacle, type PlayerInfo } from '../ai/traffic.ts';
 import { ParkedInstances, buildCarMesh, disposeCarMesh, setLights, type CarMesh } from '../vehicle/carMesh.ts';
-import { CAR_COLORS, carHeight, randomCarType, type CarType } from '../vehicle/carTypes.ts';
+import { BIKE, CAR_COLORS, carHeight, randomCarType, type CarType } from '../vehicle/carTypes.ts';
 import { bayLocal, createBays, inBay, noseInHeading, type Bay } from '../world/bays.ts';
 import { BAY_DEPTH, MAP, MAP_DEF, ROADS } from '../world/mapData.ts';
 import type { MapDef } from '../world/maps.ts';
@@ -15,7 +15,7 @@ import { Pedestrians, type Ped, type VoiceKind } from '../ai/pedestrians.ts';
 import { PedInstances } from '../world/pedMesh.ts';
 import { JAM_LABEL, Jams, type Jam } from './jams.ts';
 import { MAX_SAVERS, Savers, type Saver, type SaverExit } from './savers.ts';
-import { TALK, HONKER_LINES, BLOCKED_LINES, PED_HONK_LINES, DP_LINES, WRONGWAY_HONK_LINES, STOLEN_LINES, FOILED_LINES, RETREAT_LINES, RAMMED_LINES, WITNESS_LINES, PLAYER_SAVER_LINES, FRIEND_PARKED_LINES, PLAYER_SLOW_LINES, PLAYER_WRONGWAY_LINES } from './lines.ts';
+import { TALK, BIKE_STOLEN_LINES, HONKER_LINES, BLOCKED_LINES, PED_HONK_LINES, DP_LINES, WRONGWAY_HONK_LINES, STOLEN_LINES, FOILED_LINES, RETREAT_LINES, RAMMED_LINES, WITNESS_LINES, PLAYER_SAVER_LINES, FRIEND_PARKED_LINES, PLAYER_SLOW_LINES, PLAYER_WRONGWAY_LINES } from './lines.ts';
 
 export type GameState = 'menu' | 'countdown' | 'playing' | 'paused' | 'result';
 export type SoundName = 'crash' | 'success' | 'fail' | 'count' | 'go' | 'stolen' | 'freed';
@@ -134,11 +134,11 @@ function pedTalker(p: Ped): Talker | undefined {
   return { text: p.bubble, voice, rate };
 }
 
-/** A driver's line, from inside their car. */
+/** A driver's line, from inside their car (a motorbike rider's isn't muffled). */
 function carTalker(c: AICar): Talker | undefined {
   if (!c.bubble) return undefined;
   const voice = c.id % 3 === 0 ? (c.id % 2 ? 'f1' : 'f2') : c.id % 2 ? 'm1' : 'm2';
-  return { text: c.bubble, voice, rate: 0.96 + (c.id % 5) * 0.02, muffled: true };
+  return { text: c.bubble, voice, rate: 0.96 + (c.id % 5) * 0.02, muffled: !c.type.bike };
 }
 
 export class Game {
@@ -268,6 +268,8 @@ export class Game {
       opened.push(b);
     }
     this.placeDoubleParkers(this.level.doubleParkers);
+    // ...and motorbikes parked in the lane, across the bay mouths.
+    this.placeDoubleParkers(this.level.doubleParkers + this.level.bikeDoubleParkers, true);
     // Behind the menu nobody is driving: wait in a bay near the start instead of
     // sitting in the lane, where the traffic would queue up behind an empty car.
     if (!countdown) this.parkPlayerNear(spawn.x, spawn.z);
@@ -278,7 +280,8 @@ export class Game {
     this.jamT = countdown ? this.level.jamFirst * rand(0.75, 1.25) : Infinity;
     this.traffic.setTailgaters(this.level.tailgaters);
     this.traffic.setSlowDrivers(this.level.slowDrivers);
-    this.traffic.spawnInitial(this.level.cruisers, this.level.hunters, spawn);
+    this.traffic.setBikes(this.level.bikes, this.level.bikeHunters, this.level.bikeWrongWay);
+    this.traffic.spawnInitial(this.level.cruisers, this.level.hunters, spawn, this.level.bikes);
     this.peds.setBays(this.bays);
     this.peds.populate(this.level.pedestrians, this.level.pedCross, spawn.x, spawn.z);
     // Some of the free bays already have someone standing in them, saving them.
@@ -311,7 +314,11 @@ export class Game {
     this.playerBubbleT = 0;
     this.traffic.clear();
     this.peds.clear();
-    for (const b of this.bays) if (b.parked) this.physics.removeCollider(b.parked.colliderHandle);
+    for (const b of this.bays) {
+      if (!b.parked) continue;
+      this.physics.removeCollider(b.parked.colliderHandle);
+      if (b.parked.mesh) disposeCarMesh(b.parked.mesh);
+    }
     this.parkedInst.clear();
     for (const dp of this.doubleParkers) {
       this.physics.removeCollider(dp.colliderHandle);
@@ -346,10 +353,20 @@ export class Game {
   }
 
   private placeParked(bay: Bay, type: CarType, color: number, x: number, z: number, heading: number) {
-    const instance = this.parkedInst.add(type, color, x, z, heading);
+    let mesh: CarMesh | undefined;
+    if (type.bike) {
+      // A motorbike in a car bay: its own model (the instanced parked cars are all cars).
+      mesh = buildCarMesh(type, color);
+      mesh.root.rotation.order = 'YXZ';
+      mesh.root.position.set(x, 0, z);
+      mesh.root.rotation.y = heading;
+      setLights(mesh, { head: 0 });
+      this.scene.add(mesh.root);
+    }
+    const instance = mesh ? -1 : this.parkedInst.add(type, color, x, z, heading);
     const h = carHeight(type);
     const col = this.physics.addStaticBox(x, 0.15 + (h - 0.15) / 2, z, type.width / 2, (h - 0.15) / 2, type.length / 2, 'parked', heading);
-    bay.parked = { type, color, x, z, heading, instance, colliderHandle: col.handle };
+    bay.parked = { type, color, x, z, heading, instance, colliderHandle: col.handle, mesh };
     bay.occupied = true;
   }
 
@@ -370,6 +387,7 @@ export class Game {
 
   private removeParked(bay: Bay) {
     if (!bay.parked) return;
+    if (bay.parked.mesh) disposeCarMesh(bay.parked.mesh);
     this.parkedInst.remove(bay.parked.instance);
     this.physics.removeCollider(bay.parked.colliderHandle);
     bay.parked = null;
@@ -382,7 +400,7 @@ export class Game {
    * traffic to squeeze past (two-way roads would push traffic into the
    * oncoming lane, which the AI doesn't do, so they're skipped).
    */
-  private placeDoubleParkers(n: number) {
+  private placeDoubleParkers(n: number, bikes = false) {
     const lanes = LEGAL_EDGES.filter((e) => e.oneway && e.len > 30 && this.bays.some((b) => b.lane === e.id));
     const unblockedFree = () => this.bays.filter((b) => !b.occupied && !b.blocked).length;
     let attempts = 0;
@@ -390,7 +408,7 @@ export class Game {
       const prev = this.doubleParkers[this.doubleParkers.length - 1];
       const e = pick(lanes);
       // Sometimes one directly opposite the previous one: a one-car-wide squeeze (wide streets only).
-      const squeeze = !!prev && chance(0.35) && EDGES[prev.lane].width >= 6;
+      const squeeze = !bikes && !!prev && chance(0.35) && EDGES[prev.lane].width >= 6;
       const lane = squeeze ? EDGES[prev.lane] : e;
       const side: 1 | -1 = squeeze ? (-prev.side as 1 | -1) : chance(0.5) ? 1 : -1;
       const s = squeeze ? prev.s + rand(-1, 1) : rand(14, lane.len - 14);
@@ -400,8 +418,8 @@ export class Game {
       if (t0.tx * t1.tx + t0.tz * t1.tz < 0.995 || t2.tx * t1.tx + t2.tz * t1.tz < 0.995) continue;
       // Hug the kerb side, 0.45 m into the bay mouths, leaving at least 1.15 m of
       // lane either side of the lane line so traffic can squeeze past.
-      let type = randomCarType();
-      for (let k = 0; k < 3 && lane.width / 2 + 0.45 - type.width < 1.15; k++) type = randomCarType();
+      let type = bikes ? BIKE : randomCarType();
+      for (let k = 0; k < 3 && !bikes && lane.width / 2 + 0.45 - type.width < 1.15; k++) type = randomCarType();
       const lat = lane.width / 2 + 0.45 - type.width / 2;
       if (lat - type.width / 2 < 1.15) continue;
       if (this.doubleParkers.some((d) => d.lane === lane.id && d.side === side && Math.abs(d.s - s) < 7)) continue;
@@ -416,7 +434,7 @@ export class Game {
 
       const p = lanePoint(lane, s, side * lat);
       const heading = Math.atan2(p.tx, p.tz) + rand(-0.04, 0.04);
-      const mesh = buildCarMesh(type, pick(CAR_COLORS));
+      const mesh = buildCarMesh(type, pick(CAR_COLORS)); // (a motorbike: parked, nobody on it)
       mesh.root.position.set(p.x, 0, p.z);
       mesh.root.rotation.order = 'YXZ';
       mesh.root.rotation.y = heading;
@@ -480,7 +498,7 @@ export class Game {
   playerInfo(): PlayerInfo {
     const p = this.player;
     const v = p.body.linvel();
-    return { id: 0, x: p.x, z: p.z, heading: p.heading, halfW: p.halfW, halfL: p.halfL, isPlayer: true, speed: p.speed(), vx: v.x, vz: v.z };
+    return { id: 0, x: p.x, z: p.z, heading: p.heading, halfW: p.halfW, halfL: p.halfL, isPlayer: true, speed: p.speed(), vx: v.x, vz: v.z, signal: p.signal };
   }
 
   // ---------------------------------------------------------------- simulation
@@ -704,8 +722,13 @@ export class Game {
         pc.x = sh.x;
         pc.z = sh.z;
         pc.heading = sh.h;
-        this.parkedInst.pose(pc.instance, pc.type, sh.x, sh.z, sh.h, sh.pitch, sh.roll);
-        flush = true;
+        if (pc.mesh) {
+          pc.mesh.root.position.set(sh.x, 0, sh.z);
+          pc.mesh.root.rotation.set(sh.pitch, sh.h, sh.roll);
+        } else {
+          this.parkedInst.pose(pc.instance, pc.type, sh.x, sh.z, sh.h, sh.pitch, sh.roll);
+          flush = true;
+        }
       }
       if (settled) this.shoves.delete(target);
     }
@@ -834,9 +857,12 @@ export class Game {
       this.lastShout = this.simTime;
       this.playerSay(pick(lines));
     };
-    if (this.traffic.playerHonk(p.x, p.z, p.heading) > 0) shout(PLAYER_WRONGWAY_LINES);
+    // Everyone in range hears it; you shout at whoever matters most.
+    const wrong = this.traffic.playerHonk(p.x, p.z, p.heading);
+    const slow = this.traffic.hurrySlow(p.x, p.z, p.heading);
+    if (wrong > 0) shout(PLAYER_WRONGWAY_LINES);
     else if (shoo > 0) shout(PLAYER_SAVER_LINES);
-    else if (this.traffic.hurrySlow(p.x, p.z, p.heading) > 0) shout(PLAYER_SLOW_LINES);
+    else if (slow > 0) shout(PLAYER_SLOW_LINES);
     this.peds.honk(p.x, p.z, p.heading, true);
     this.jams.honk(p.x, p.z, p.heading);
   }
@@ -926,6 +952,7 @@ export class Game {
     if (!bay || !bay.parked) return;
     this.shoves.delete(bay);
     const pc = bay.parked;
+    if (pc.mesh) disposeCarMesh(pc.mesh);
     this.parkedInst.remove(pc.instance);
     this.parkedInst.flush();
     this.physics.removeCollider(pc.colliderHandle);
@@ -1026,6 +1053,14 @@ export class Game {
 
   private onStolen(bay: Bay, car: AICar) {
     if (this.state !== 'playing') return;
+    if (car.type.bike && car.chopFor < 0) {
+      if (this.near(bay.x, bay.z, 60) || bay === this.nearestFree) {
+        this.events.popup('A motorbike took the bay! 😤', 'bad', true);
+        this.events.sound('stolen');
+        this.traffic.say(car, pick(BIKE_STOLEN_LINES), 'angry', 3);
+      }
+      return;
+    }
     if (car.chopFor >= 0) {
       if (this.near(bay.x, bay.z, 60) || bay === this.nearestFree) {
         this.events.popup('Their friend got the bay! 😤', 'bad', true);
@@ -1079,7 +1114,7 @@ export class Game {
   private onSaverSpotted(sv: Saver) {
     if (this.state !== 'playing') return;
     this.events.popup(sv.mood === 'friend'
-      ? '🙋 "My car is on the way!" Someone is saving that bay. Honk (H)!'
+      ? '🙋 Someone is saving that bay for a friend\'s car. Honk (H)!'
       : '🙋 Someone is standing in that bay, saving it. Honk (H) to shoo them!', 'warn');
   }
 
@@ -1096,7 +1131,7 @@ export class Game {
 
   private onWrongWayEntered(car: AICar, street: string) {
     if (this.state === 'playing' && this.near(car.x, car.z, 90)) {
-      this.events.popup(`⚠ Wrong-way driver on ${street}! Block it + honk (H)`, 'warn', true);
+      this.events.popup(car.type.bike ? `⚠ Motorbike riding against the traffic on ${street}! Block it + honk (H)` : `⚠ Wrong-way driver on ${street}! Block it + honk (H)`, 'warn', true);
     }
   }
 
@@ -1154,7 +1189,8 @@ export class Game {
     this.pedInst.sync(this.peds.peds, alpha, time);
     this.jams.syncVisuals(time);
     const blink = Math.floor(time * 2.6) % 2 === 0;
-    for (const dp of this.doubleParkers) setLights(dp.mesh, { head: 0, left: blink, right: blink });
+    // (Double-parked cars have their hazards on; a parked motorbike just sits there.)
+    for (const dp of this.doubleParkers) setLights(dp.mesh, { head: 0, left: blink && !dp.type.bike, right: blink && !dp.type.bike });
   }
 }
 

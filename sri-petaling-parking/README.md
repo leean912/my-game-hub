@@ -104,6 +104,15 @@ from behind you if it can, sits on your bumper if you dawdle, and when it's clos
 into the bay first or it's gone. Shooing one off is +50. How often: `savers` in `src/game/levels.ts` (25% of free bays
 on level 1 up to 50% on Nightmare); the people are in `src/game/savers.ts`.
 
+**Motorbikes:** 6 / 10 / 14 / 20 on levels 1-4, plus 0-3 bike snatchers. They lane-split: a bike rides along the
+left or right edge of a one-way street (switching sides when a double-parker is in the way) or down the middle of a
+two-way road, past the cars queuing in the lane, so in a jam they're the only thing moving. They honk at anyone up ahead
+with an indicator or hazards on (including you), park in the lane across the bay mouths (`bikeDoubleParkers`), ride the
+wrong way hugging the edge and argue back (it takes twice the honking to send one back), and bike snatchers take the
+free bays and stay parked there. Riders get the same mix of looks as the pedestrians. Tune with `bikes`, `bikeHunters`,
+`bikeDoubleParkers`, `bikeWrongWay` in `src/game/levels.ts`; the bike model is `buildBikeMesh` in
+`src/vehicle/carMesh.ts`, the riding in `src/ai/traffic.ts` (`splitLat`, `updateBike`).
+
 **Tailgaters:** some drivers in the traffic are aggressive. If one ends up right behind you while you crawl along looking
 for a bay, it sits on your bumper and honks, flashes and shouts (and your stress goes up), more and more the longer you
 dawdle. It's just traffic on its own route though: speed up or turn off and it drives on. Nobody follows you around.

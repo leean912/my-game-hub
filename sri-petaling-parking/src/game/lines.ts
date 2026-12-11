@@ -28,6 +28,8 @@ export const TALK = {
   playerGap: 4,
   /** A bay saver telling everyone the bay is taken: about this often while you're near (s). */
   saverAnnounce: 11,
+  /** A motorbike honking at someone with their indicator on. */
+  bikeSignal: 0.35,
 };
 
 // ---- Pedestrians (src/ai/pedestrians.ts)
@@ -118,3 +120,12 @@ export const GAVE_UP_LINES = ['Ish, lambat betul kawan ni…', 'Tak datang-datan
 export const FRIEND_HERE_LINES = ['Sini! Sini!', 'Ha, sampai pun!', 'Masuk, masuk!'];
 export const BEATEN_LINES = ['Eh! Itu tempat kawan I!', 'Tak malu ke?!', 'Kami chop dulu la!'];
 export const FRIEND_LOST_LINES = ['Aiyo, dia tak jumpa jalan…', 'Dia pergi tempat lain pulak…'];
+
+// ---- Motorbikes (src/ai/traffic.ts, src/game/game.ts)
+
+/** A rider behind someone with their indicator on (they honk too). */
+export const BIKE_SIGNAL_LINES = ['Signal apa lambat sangat?!', 'Nak belok ke tak?!', 'Belok la cepat!', 'Woi, cepat sikit belok!'];
+/** A rider going the wrong way, told off (honk or flash): sure they're in the right. */
+export const BIKE_WRONGWAY_LINES = ['Relax la bro, dekat je!', 'Motor boleh la!', 'Jalan ni semua orang punya!', 'Saya dah tepi la!', 'Apa masalah you?!'];
+/** A rider who just took the bay you wanted. */
+export const BIKE_STOLEN_LINES = ['Motor pun nak parking!', 'Muat je bro!', 'Hehe, sorry boss!'];

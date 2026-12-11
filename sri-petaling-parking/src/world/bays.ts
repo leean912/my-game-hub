@@ -1,6 +1,7 @@
 import { BAY_DEPTH, BAY_WIDTH, MAP } from './mapData.ts';
 import { LEGAL_EDGES, alongLane, lanePoint } from '../ai/roadGraph.ts';
 import type { CarType } from '../vehicle/carTypes.ts';
+import type { CarMesh } from '../vehicle/carMesh.ts';
 
 /** A car sitting still in a bay, drawn with instancing and backed by a static collider. */
 export interface ParkedCar {
@@ -11,6 +12,8 @@ export interface ParkedCar {
   heading: number;
   instance: number;
   colliderHandle: number;
+  /** A motorbike (not drawn with the instanced cars): its own mesh. */
+  mesh?: CarMesh;
 }
 
 /**

@@ -19,6 +19,7 @@ import { latLngToXZ } from '../src/world/startPoints.ts';
 import { shopSignPlan } from '../src/world/buildWorld.ts';
 import { LEVELS } from '../src/game/levels.ts';
 import { MAPS } from '../src/world/maps.ts';
+import { BIKE } from '../src/vehicle/carTypes.ts';
 
 const mapId = process.argv[2] ?? MAPS[0].id;
 if (!setMap(mapId)) throw new Error(`unknown map "${mapId}" (maps: ${MAPS.map((m) => m.id).join(', ')})`);
@@ -292,6 +293,7 @@ const JUNCTIONS = Object.values(NODES).filter((n) => !n.terminal);
   const { game } = makeGame();
   game.loadLevel(0, true);
   game.traffic.clear();
+  game.traffic.setBikes(0, 0, 0); // (a car: riders squeeze past, see 26)
   run(game, 3.2);
   // The shortest one-way street of 100-180 m that a wrong-way driver can turn into.
   let W = EDGES[0], ww: AICar | null = null;
@@ -323,6 +325,7 @@ const JUNCTIONS = Object.values(NODES).filter((n) => !n.terminal);
 {
   const { game } = makeGame();
   game.loadLevel(2, true);
+  game.traffic.setBikes(0, 0, 0); // (cars: riders squeeze past, see 26)
   run(game, 3.2);
   const o = outOfTheWay();
   teleport(game, o.x, o.z, 0);
@@ -599,7 +602,8 @@ for (let li = 0; li < 3; li++) {
       if (p.bubble && p.gesture === 'wave') {
         const text = p.bubble;
         let crossed = false;
-        for (let k = 0; k < 32 && !crossed; k++) { run(game, 0.25); crossed = p.state === 'cross' || p.state === 'onto'; }
+        // (Keep the street clear while they go: a motorbike riding along the kerb would make them wait, rightly.)
+        for (let k = 0; k < 32 && !crossed; k++) { clearCars(p.x, p.z); run(game, 0.25); crossed = p.state === 'cross' || p.state === 'onto'; }
         waved = { text, gesture: 'wave', crossed };
       }
     }
@@ -796,9 +800,10 @@ for (let li = 0; li < 3; li++) {
   void c2;
   let seen = 0;
   const ids = new Set<number>();
-  for (let t = 0; t < 120; t += 1) { run(g2, 1); for (const j of g2.jams.active) ids.add(j.id); }
+  // (A new jam needs a clear stretch of road near you; if there isn't one it tries again a bit later.)
+  for (let t = 0; t < 180 && ids.size < 2; t += 1) { run(g2, 1); for (const j of g2.jams.active) ids.add(j.id); }
   seen = ids.size;
-  check(seen >= 2, `random jams show up during a round (${seen} in 2 minutes on level 3)`);
+  check(seen >= 2, `random jams show up during a round (${seen} in 3 minutes on level 3)`);
 }
 
 // 20. Switching maps (the home screen): everything derived from the map is rebuilt, nothing stale is left.
@@ -881,7 +886,7 @@ for (let li = 0; li < 3; li++) {
   console.log(`      3 min: ${jams.size} jams, up to ${maxCars} cars, horns ${counts.horn ?? 0}; open road: slow drivers ${kmh(slowV, slowN).toFixed(0)} km/h vs ${kmh(restV, restN).toFixed(0)} km/h, ${peered} stopped to peer`);
   check(kmh(slowV, slowN) < 0.6 * kmh(restV, restN) && peered >= 3, 'slow drivers crawl along and stop now and then to peer at the shops');
   check(jams.size >= 5, `jams everywhere (${jams.size} in 3 minutes)`);
-  check(maxCars <= nm.cruisers + nm.hunters + 20, `extra cars (pulled out of bays, jam lorries) don't pile up forever (max ${maxCars})`);
+  check(maxCars <= nm.cruisers + nm.bikes + nm.bikeHunters + nm.hunters + 20, `extra cars (pulled out of bays, jam lorries) don't pile up forever (max ${maxCars})`);
   check(overlaps === 0, 'AI cars never overlap');
   check(frozen === 0, `no car is stuck in the same spot for 2 minutes${frozen ? ` (${frozen} samples, e.g. ${frozenAt})` : ''}`);
 }
@@ -895,6 +900,7 @@ for (let li = 0; li < 3; li++) {
   run(game, 3.2);
   const lane = LEGAL_EDGES.filter((e) => e.oneway && !isDeadEnd(e.id)).sort((a, b) => b.len - a.len)[0];
   const clearAll = () => {
+    game.savers.clear();
     for (const c of game.traffic.cars.slice()) game.traffic.remove(c);
     for (const d of game.doubleParkers.slice()) (game as unknown as { removeDoubleParker(id: number): void }).removeDoubleParker(d.obstacle.id);
   };
@@ -1136,6 +1142,109 @@ for (let li = 0; li < 3; li++) {
   console.log(`      30 honks at a stubborn bay saver: shook a fist ${gestures}×, answered out loud ${spoke}×, you shouted ${shouts}×`);
   check(gestures === 30 && spoke >= 3 && spoke <= 20, 'honked at, they always react but only sometimes say something');
   check(shouts >= 1 && shouts <= 12, 'and you only shout now and then (never more than once every few seconds)');
+}
+
+// 26. Motorbikes: in the traffic, lane splitting past queues, honking at
+//     indicators, double-parked across bay mouths, snatching bays, and riding
+//     the wrong way sure they're in the right.
+{
+  for (let li = 0; li < LEVELS.length; li++) {
+    const { game } = makeGame();
+    game.loadLevel(li, true);
+    const lv = game.level;
+    const bikes = game.traffic.cars.filter((c) => c.type.bike).length;
+    const parked = game.doubleParkers.filter((d) => d.type.bike).length;
+    check(bikes >= lv.bikes + lv.bikeHunters - 2 && parked >= lv.bikeDoubleParkers * 0.7, `level ${lv.id}: ${bikes} motorbikes on the road, ${parked} parked in the lane`);
+  }
+  const setup = () => {
+    const { game, counts } = makeGame();
+    game.loadLevel(1, true);
+    game.savers.clear();
+    run(game, 3.2);
+    const g = game as unknown as { jamT: number; leaverT: number; lawanArusT: number; removeDoubleParker(id: number): void };
+    g.jamT = g.leaverT = g.lawanArusT = Infinity;
+    for (const c of game.traffic.cars.slice()) game.traffic.remove(c);
+    for (const d of game.doubleParkers.slice()) g.removeDoubleParker(d.obstacle.id);
+    return { game, counts };
+  };
+  const lane = LEGAL_EDGES.filter((e) => e.oneway && !isDeadEnd(e.id) && e.width >= 5.5).sort((a, b) => b.len - a.len)[0];
+  const at = (s: number) => lanePoint(lane, s);
+
+  // Lane splitting: you're stopped near the end of the street with a queue behind you; a bike comes up and filters past.
+  {
+    const { game } = setup();
+    const sMe = Math.min(lane.len - 30, lane.len * 0.7); // (mid-block: at junctions bikes queue in the lane like everyone)
+    const q = at(sMe);
+    teleport(game, q.x, q.z, Math.atan2(q.tx, q.tz));
+    run(game, FIXED_DT);
+    for (const back of [8, 15, 22]) game.traffic.spawnOnLane(lane.id, sMe - back);
+    const bike = game.traffic.spawnOnLane(lane.id, Math.max(2, sMe - 45), 'cruiser', { type: BIKE, color: 0x161616 });
+    let passed = false, overlaps = 0, offLine = 0, n = 0;
+    for (let t = 0; t < 25 && !passed; t += 0.25) {
+      game.player.body.setLinvel({ x: 0, y: 0, z: 0 }, true);
+      run(game, 0.25);
+      overlaps += countOverlaps(game.traffic.cars);
+      if (!game.traffic.cars.includes(bike)) break;
+      if (bike.path.currentTag === lane.id) { n++; offLine += projectOnPolyline(lane.pts, bike.x, bike.z).d; }
+      passed = bike.path.currentTag !== lane.id || alongLane(lane, bike.x, bike.z) > sMe + 3;
+    }
+    console.log(`      bike on ${lane.name}: ${(offLine / Math.max(1, n)).toFixed(1)} m off the lane line, passed the queue and you: ${passed}`);
+    check(passed && overlaps === 0, 'a motorbike filters past a queue of stopped cars (and you), touching nobody');
+  }
+
+  // Your indicator: a bike behind you honks at it (and not when it's off).
+  {
+    const { game } = setup();
+    const sMe = lane.len * 0.6;
+    const q = at(sMe);
+    teleport(game, q.x, q.z, Math.atan2(q.tx, q.tz));
+    run(game, FIXED_DT);
+    const quiet = game.traffic.spawnOnLane(lane.id, sMe - 12, 'cruiser', { type: BIKE, color: 0x1f4e9c });
+    const h0 = quiet.honkCount;
+    run(game, 2);
+    const noSignal = quiet.honkCount - h0;
+    game.traffic.remove(quiet);
+    teleport(game, q.x, q.z, Math.atan2(q.tx, q.tz));
+    game.player.toggleSignal('L');
+    const loud = game.traffic.spawnOnLane(lane.id, sMe - 12, 'cruiser', { type: BIKE, color: 0xb3202a });
+    const h1 = loud.honkCount;
+    run(game, 2);
+    check(noSignal === 0 && loud.honkCount > h1, `a motorbike behind you honks when you put your indicator on (${loud.honkCount - h1}×, ${noSignal}× without)`);
+  }
+
+  // A motorbike snatches a free bay, and stays there as a parked motorbike.
+  {
+    const { game, counts } = setup();
+    const bay = game.bays.find((b) => !b.occupied && !b.blocked && !b.aiAvoid && b.saver < 0 && b.s > 40 && Math.hypot(b.x - game.player.x, b.z - game.player.z) > 60)
+      ?? game.bays.find((b) => b.parked && !b.blocked && !b.aiAvoid && b.s > 40 && Math.hypot(b.x - game.player.x, b.z - game.player.z) > 60)!;
+    if (bay.occupied) (game as unknown as { removeParked(b: Bay): void }).removeParked(bay);
+    const o = openGround();
+    teleport(game, o.x, o.z, 0);
+    const bike = game.traffic.spawnOnLane(bay.lane, bay.s - 32, 'hunter', { type: BIKE, color: 0xf2c14e });
+    for (let t = 0; t < 45 && !bay.parked; t += 0.5) run(game, 0.5);
+    void counts;
+    check(!!bay.parked?.type.bike && !!bay.parked.mesh && !game.traffic.cars.includes(bike), `a motorbike snatches a free bay and parks in it (${bay.parked ? 'a parked motorbike' : `bike ${bike.state}`})`);
+  }
+
+  // Wrong way on a bike: it hugs the edge past the oncoming cars, and takes twice the honking to give up.
+  {
+    const { game } = setup();
+    game.traffic.setBikes(0, 0, 1);
+    let rider = null as ReturnType<typeof game.traffic.spawnWrongWay>;
+    for (let k = 0; k < 20 && !rider; k++) rider = game.traffic.spawnWrongWay(game.player);
+    check(!!rider && rider.type.bike, 'some wrong-way drivers are motorbikes');
+    if (rider) {
+      const p = game.player;
+      for (let t = 0; t < 15 && !rider.onWrong; t += 0.25) run(game, 0.25); // (until it's turned into the one-way street)
+      const fx = rider.x + Math.sin(rider.heading) * 10, fz = rider.z + Math.cos(rider.heading) * 10;
+      teleport(game, fx, fz, rider.heading + Math.PI);
+      run(game, FIXED_DT);
+      const s0 = rider.shame;
+      game.playerHonk();
+      check(rider.shame - s0 > 0.3 && rider.shame - s0 < 0.8, `honked at, a wrong-way rider is only half as put off as a driver would be (+${(rider.shame - s0).toFixed(2)} vs +1.1)`);
+      void p;
+    }
+  }
 }
 
 console.log('\nRecent popups:', log.slice(-6).join(' | '));

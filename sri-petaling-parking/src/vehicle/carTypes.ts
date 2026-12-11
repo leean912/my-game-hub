@@ -13,6 +13,8 @@ export interface CarType {
   wheelR: number;
   /** A lorry's cargo box behind the cab: height, length and offset along the vehicle. */
   cargo?: { h: number; len: number; z: number };
+  /** A motorbike (two wheels, a rider; cabinH is the rider sitting on it). */
+  bike?: boolean;
 }
 
 /** Height of the bottom of the body above the road. */
@@ -29,6 +31,11 @@ export const CAR_TYPES = {
 export const LORRY: CarType = {
   key: 'lorry', length: 6.6, width: 2.1, bodyH: 0.75, cabinH: 1.35, cabinLen: 1.7, cabinZ: 2.3, wheelR: 0.42,
   cargo: { h: 2.2, len: 4.4, z: -0.95 },
+};
+
+/** A kapcai / small motorbike with its rider (collider: 0.6 m wide, 1.9 m long; the handlebars are a bit wider). */
+export const BIKE: CarType = {
+  key: 'bike', length: 1.9, width: 0.6, bodyH: 0.5, cabinH: 1.0, cabinLen: 0.6, cabinZ: -0.1, wheelR: 0.3, bike: true,
 };
 
 export const CAR_COLORS = [

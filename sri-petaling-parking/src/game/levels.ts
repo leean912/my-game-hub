@@ -25,6 +25,10 @@ export interface LevelDef {
   pedestrians: number;     // people on the five-foot ways around you
   pedCross: number;        // 0..1: how often they cross to the shops opposite
   savers: number;          // 0..1: chance a free bay has someone standing in it "saving" it ("my car is on the way!")
+  bikes: number;           // motorbikes in the traffic (lane splitting, honking at indicators)
+  bikeHunters: number;     // how many of the snatchers are on motorbikes
+  bikeDoubleParkers: number; // motorbikes parked in the lane, across the bay mouths
+  bikeWrongWay: number;    // 0..1: share of the wrong-way drivers that are motorbikes
   timeOfDay: 'morning' | 'noon' | 'dusk' | 'night';
 }
 
@@ -50,6 +54,10 @@ export const LEVELS: LevelDef[] = [
     pedestrians: 45,
     pedCross: 0.25,
     savers: 0.25,
+    bikes: 6,
+    bikeHunters: 0,
+    bikeDoubleParkers: 4,
+    bikeWrongWay: 0.4,
     timeOfDay: 'morning',
   },
   {
@@ -73,6 +81,10 @@ export const LEVELS: LevelDef[] = [
     pedestrians: 60,
     pedCross: 0.32,
     savers: 0.35,
+    bikes: 10,
+    bikeHunters: 1,
+    bikeDoubleParkers: 8,
+    bikeWrongWay: 0.5,
     timeOfDay: 'noon',
   },
   {
@@ -96,6 +108,10 @@ export const LEVELS: LevelDef[] = [
     pedestrians: 75,
     pedCross: 0.4,
     savers: 0.4,
+    bikes: 14,
+    bikeHunters: 2,
+    bikeDoubleParkers: 12,
+    bikeWrongWay: 0.5,
     timeOfDay: 'dusk',
   },
   {
@@ -119,6 +135,10 @@ export const LEVELS: LevelDef[] = [
     pedestrians: 90,
     pedCross: 0.45,
     savers: 0.5,
+    bikes: 20,
+    bikeHunters: 3,
+    bikeDoubleParkers: 16,
+    bikeWrongWay: 0.6,
     timeOfDay: 'night',
   },
 ];

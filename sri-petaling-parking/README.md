@@ -113,6 +113,12 @@ free bays and stay parked there. Riders get the same mix of looks as the pedestr
 `bikeDoubleParkers`, `bikeWrongWay` in `src/game/levels.ts`; the bike model is `buildBikeMesh` in
 `src/vehicle/carMesh.ts`, the riding in `src/ai/traffic.ts` (`splitLat`, `updateBike`).
 
+**Stopping in the road:** the car behind you gives a short toot now and then (every 4-10 s, not a constant blare). If
+it's waited a while (about 6 s, 4 on the hard levels, sooner for a tailgater) and the road beside you is clear (the
+oncoming lane on a two-way road, either side of a wide one-way street; nothing coming, nobody crossing, room to get back
+in before the junction), it backs off a little, drives round you and cuts back in just in front, sometimes with a toot
+and a remark. `tryPassing` in `src/ai/traffic.ts`.
+
 **Tailgaters:** some drivers in the traffic are aggressive. If one ends up right behind you while you crawl along looking
 for a bay, it sits on your bumper and honks, flashes and shouts (and your stress goes up), more and more the longer you
 dawdle. It's just traffic on its own route though: speed up or turn off and it drives on. Nobody follows you around.

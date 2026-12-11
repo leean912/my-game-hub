@@ -1247,6 +1247,98 @@ for (let li = 0; li < 3; li++) {
   }
 }
 
+// 27. Stopped in the road: the cars behind toot now and then (not a constant
+//     blare), and after a while, if the road beside you is clear, they drive
+//     round you and cut back in; with traffic coming the other way they wait.
+{
+  const setup = () => {
+    const { game, counts } = makeGame();
+    game.loadLevel(2, true);
+    game.savers.clear();
+    run(game, 3.2);
+    const g = game as unknown as { jamT: number; leaverT: number; lawanArusT: number; removeDoubleParker(id: number): void };
+    g.jamT = g.leaverT = g.lawanArusT = Infinity;
+    for (const c of game.traffic.cars.slice()) game.traffic.remove(c);
+    for (const d of game.doubleParkers.slice()) g.removeDoubleParker(d.obstacle.id);
+    game.peds.clear();
+    game.peds.target = 0;
+    return { game, counts };
+  };
+  const straight = (e: typeof EDGES[number], a: number, b: number) => {
+    const p = lanePoint(e, a), q = lanePoint(e, b);
+    return p.tx * q.tx + p.tz * q.tz > 0.995;
+  };
+  const twoWay = LEGAL_EDGES.filter((e) => !e.oneway && !isDeadEnd(e.id) && e.len > 80 && straight(e, e.len * 0.2, e.len * 0.8)).sort((a, b) => b.len - a.len)[0];
+  const stopAt = (game: Game, e: typeof EDGES[number], s: number) => {
+    const q = lanePoint(e, s);
+    teleport(game, q.x, q.z, Math.atan2(q.tx, q.tz));
+    run(game, FIXED_DT);
+  };
+  const hold = (game: Game, secs: number, each?: () => void) => {
+    for (let t = 0; t < secs; t += 0.25) { game.player.body.setLinvel({ x: 0, y: 0, z: 0 }, true); run(game, 0.25); each?.(); }
+  };
+  const frame = (e: typeof EDGES[number], x: number, z: number) => {
+    const sA = alongLane(e, x, z), p = lanePoint(e, sA);
+    return { s: sA, lat: (x - p.x) * p.tz - (z - p.z) * p.tx };
+  };
+
+  // Honking: three cars stuck behind you near the junction (no room to get round), for 30 s.
+  {
+    const { game, counts } = setup();
+    const e = twoWay;
+    stopAt(game, e, e.len - 6);
+    const queue = [12, 20, 28].map((b) => game.traffic.spawnOnLane(e.id, e.len - 6 - b));
+    const h0 = queue.reduce((a, c) => a + c.honkCount, 0);
+    hold(game, 30);
+    const horns = queue.reduce((a, c) => a + c.honkCount, 0) - h0;
+    void counts;
+    const passed = queue.filter((c) => game.traffic.cars.includes(c) && frame(e, c.x, c.z).s > e.len - 6).length;
+    console.log(`      30 s stopped in front of 3 cars by the junction: ${horns} toots, ${passed} got round`);
+    check(horns >= 1 && horns <= 10 && passed === 0, 'stuck behind you, cars toot now and then (not a constant blare)');
+  }
+  // Getting round you: mid-block on an empty two-way road.
+  {
+    const { game } = setup();
+    const e = twoWay;
+    const sMe = e.len * 0.5;
+    stopAt(game, e, sMe);
+    const car = game.traffic.spawnOnLane(e.id, sMe - 14);
+    const scr0 = game.stats.scratches;
+    let firstMove = -1, wentRound = false, backIn = false, maxOut = 0;
+    let t = 0;
+    hold(game, 25, () => {
+      t += 0.25;
+      if (!game.traffic.cars.includes(car)) return;
+      const f = frame(e, car.x, car.z);
+      maxOut = Math.max(maxOut, -f.lat);
+      if (car.passing && firstMove < 0) firstMove = t;
+      if (f.s > sMe + 4) wentRound = true;
+      if (wentRound && Math.abs(f.lat) < 0.6) backIn = true;
+    });
+    console.log(`      waited ${firstMove.toFixed(1)} s, swung out ${maxOut.toFixed(1)} m into the other lane, past you ${wentRound}, back in its lane ${backIn}`);
+    check(firstMove > 2 && wentRound && backIn && game.stats.scratches === scr0, 'after waiting a while, a car drives round you and cuts back in in front (without touching you)');
+  }
+  // ...but not with a car coming the other way.
+  {
+    const { game } = setup();
+    const e = twoWay;
+    const sMe = e.len * 0.5;
+    stopAt(game, e, sMe);
+    const car = game.traffic.spawnOnLane(e.id, sMe - 14);
+    const back = LEGAL_EDGES.find((x) => x.seg === e.seg && x.id !== e.id)!;
+    let pulledOut = false;
+    // Keep oncoming traffic coming: a car in the other lane, just up ahead, held there.
+    const oncoming = game.traffic.spawnOnLane(back.id, back.len - sMe - 20);
+    hold(game, 15, () => {
+      oncoming.speed = 0;
+      const p = lanePoint(back, back.len - sMe - 20);
+      oncoming.x = p.x; oncoming.z = p.z;
+      if (car.passing) pulledOut = true;
+    });
+    check(!pulledOut, 'with a car coming the other way, they wait behind you instead');
+  }
+}
+
 console.log('\nRecent popups:', log.slice(-6).join(' | '));
 console.log(failures === 0 ? '\nALL PASS' : `\n${failures} FAILURE(S)`);
 if (failures) throw new Error('smoke test failed');

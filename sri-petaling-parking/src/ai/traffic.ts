@@ -9,7 +9,7 @@ import {
 } from './roadGraph.ts';
 import { PathFollower, type TrackResult } from './pathFollower.ts';
 import { inBay, noseInHeading, type Bay } from '../world/bays.ts';
-import { TALK, BIKE_SIGNAL_LINES, BIKE_WRONGWAY_LINES, FLASH_WRONGWAY, FLASH_AHEAD, FLASH_THANKS, SLOW_PEER, SLOW_RUDE, SLOW_SORRY } from '../game/lines.ts';
+import { TALK, CUT_IN_LINES, BIKE_SIGNAL_LINES, BIKE_WRONGWAY_LINES, FLASH_WRONGWAY, FLASH_AHEAD, FLASH_THANKS, SLOW_PEER, SLOW_RUDE, SLOW_SORRY } from '../game/lines.ts';
 
 // AI cars are kinematic bodies: we compute their motion ourselves (pure pursuit
 // along lanes) and Rapier only uses them to push/stop the player's car.
@@ -142,6 +142,11 @@ export class AICar {
   signalHonkCd = 0;
   /** Motorbikes: leaning into the turn (radians). */
   lean = 0;
+  /** Getting round you: seconds before it tries again, and how long it's waited behind you before trying at all. */
+  passCd = 0;
+  passWait = rand(0.8, 1.25);
+  /** Driving round you right now (it says something as it cuts back in). */
+  passing = false;
   /** Last resort against knots: where it was, and how long it's been within 3 m of there. */
   stuckX = NaN;
   stuckZ = NaN;
@@ -315,6 +320,8 @@ export class Traffic {
   private bikeWrongWay = 0;
   /** How many cars the level wants on the streets (set by spawnInitial; 0 = no cap). */
   private target = 0;
+  /** The player this step. */
+  private player: PlayerInfo | null = null;
   /** 0..1, set per level: traffic speed, following distance, honk patience. */
   aggression = 0;
   private bays: Bay[] = [];
@@ -752,6 +759,7 @@ export class Traffic {
     this.playerX = player.x;
     this.playerZ = player.z;
     this.playerH = player.heading;
+    this.player = player;
     this.recycleT -= dt;
     if (this.recycleT <= 0) {
       this.recycleT = 0.8;
@@ -1120,12 +1128,15 @@ export class Traffic {
       }
       const blocker = this.byId.get(blocked.id);
       const wrongBlocker = !!blocker && blocker.role === 'wrongway' && blocker.onWrong && blocker.state === 'cruise';
+      // You've stopped in the road and they've waited long enough: drive round you if there's room.
+      if (blocked.isPlayer && this.tryPassing(car, dt)) return;
       if (blocked.isPlayer && car.aggressive) return; // a tailgater: see updateTailgate
       if (blocked.isPlayer || wrongBlocker) {
-        if (car.waitT > (wrongBlocker ? 1.2 : 2.5 - 1.6 * this.aggression) && car.honkCd <= 0 && this.globalHonkCd <= 0) {
-          this.honk(car, rand(0.25, 0.6), rand(0.9, 1.25));
-          car.honkCd = rand(3.5, 6) * (1 - 0.45 * this.aggression);
-          this.globalHonkCd = 1.2 - 0.6 * this.aggression;
+        // At a wrong-way driver: lean on it. At you: a short toot now and then, not a constant blare.
+        if (car.waitT > (wrongBlocker ? 1.2 : 3.5 - 1.5 * this.aggression) && car.honkCd <= 0 && this.globalHonkCd <= 0) {
+          this.honk(car, wrongBlocker ? rand(0.25, 0.6) : rand(0.18, 0.4), rand(0.9, 1.25));
+          car.honkCd = (wrongBlocker ? rand(3.5, 6) : rand(6, 10)) * (1 - 0.3 * this.aggression);
+          this.globalHonkCd = wrongBlocker ? 1.2 - 0.6 * this.aggression : 2.2 - 0.8 * this.aggression;
           if (wrongBlocker) blocker.shame += blocker.type.bike ? 0.3 : 0.6;
         }
       } else if (car.waitT > 3 && !car.onWrong) {
@@ -1270,6 +1281,7 @@ export class Traffic {
     this.handleBlocked(car, dt, blocked);
     car.signal = null;
     if (car.type.bike) this.updateBike(car, dt, blocked, player);
+    if (car.passing) this.updatePassing(car);
     if (!car.slow) this.tootAtSlow(car, dt, blocked);
     if (car.aggressive) this.updateTailgate(car, dt, blocked, player);
     if (car.role === 'wrongway') this.updateWrongWay(car, dt, e, blocked);
@@ -1277,6 +1289,92 @@ export class Traffic {
       car.huntCd = 0.15;
       this.tryHunt(car, player);
     }
+  }
+
+  /**
+   * Stuck behind you (you've stopped in the road): after waiting a while,
+   * if the road beside you is clear, swing out round you and cut back in just
+   * in front: the oncoming lane on a two-way road, either side of a wide
+   * one-way street. Needs nothing coming, nobody crossing, and enough street
+   * left to get back in before the junction. True if it's going for it.
+   */
+  private tryPassing(car: AICar, dt: number): boolean {
+    car.passCd -= dt;
+    const pl = this.player;
+    if (!pl || car.passCd > 0 || car.passing || car.type.bike || car.role === 'wrongway' || car.role === 'leaver' || car.state !== 'cruise') return false;
+    const wait = (car.aggressive ? 3 : 7 - 3 * this.aggression) * car.passWait;
+    if (car.waitT < wait || pl.speed > 0.5) return false;
+    car.passCd = 2; // (if it can't now, look again in a bit)
+    const e = EDGES[car.path.currentTag];
+    if (!e || e.wrongWay) return false;
+    // Everything in this lane's frame: distance along it, and sideways (+ = left).
+    const frame = (x: number, z: number) => {
+      const s = alongLane(e, x, z);
+      const p = lanePoint(e, s);
+      return { s, lat: (x - p.x) * p.tz - (z - p.z) * p.tx };
+    };
+    const me = frame(car.x, car.z), you = frame(pl.x, pl.z);
+    const ahead = you.s - me.s;
+    if (ahead < 2 || ahead > 16) return false;
+    // Out fully before your back bumper, stay out till 3 m clear of your front, then back in over 8 m.
+    const pastYou = you.s + pl.halfL + car.halfL + 3;
+    const merge = pastYou + 8;
+    if (merge > e.len - 4) return false; // not enough street left before the junction
+    // Which side: round you to the right (into the oncoming lane) on a two-way road; either side of a one-way one.
+    // As much clearance as the road allows (up to a metre), but at least half a metre.
+    const lo = e.oneway ? -(e.width / 2 - car.halfW - 0.1) : -(e.width - e.offset) + car.halfW + 0.1;
+    const hi = e.oneway ? e.width / 2 - car.halfW - 0.1 : e.offset - car.halfW - 0.1;
+    const sum = pl.halfW + car.halfW;
+    const sides: number[] = [];
+    const right = Math.max(you.lat - sum - 1, lo);
+    if (right <= you.lat - sum - 0.55) sides.push(right);
+    const left = Math.min(you.lat + sum + 1, hi);
+    if (e.oneway && left >= you.lat + sum + 0.55) sides.push(left);
+    const h = Math.atan2(lanePoint(e, me.s).tx, lanePoint(e, me.s).tz);
+    for (const L of sides) {
+      // Nothing beside you or coming the other way along there (cars, people, double-parkers, jams).
+      let free = true;
+      for (const o of this.obstacles) {
+        if (o.id === car.id || o.isPlayer || Math.abs(o.x - car.x) > 70 || Math.abs(o.z - car.z) > 70) continue;
+        const f = frame(o.x, o.z);
+        if (f.s > me.s - 8 && f.s < merge + 30 && Math.abs(f.lat - L) < car.halfW + o.halfW + 1.6) { free = false; break; }
+      }
+      if (!free) continue;
+      // Go: back off to a 6 m gap first (if there's room behind), then out (fully out before
+      // its nose reaches your back bumper), past and back in.
+      const gap = ahead - pl.halfL - car.halfL;
+      let back = Math.max(0, 6 - gap);
+      if (back > 0.2 && this.poseClear(car, car.x - Math.sin(h) * back, car.z - Math.cos(h) * back, h)) car.backT = back / 1.1;
+      else back = 0;
+      const sFrom = me.s - back;
+      const outAt = Math.max(sFrom + 4, you.s - pl.halfL - car.halfL - 0.5);
+      car.path.clear();
+      car.path.push(car.x, car.z, e.id);
+      for (const [s, lat] of [[(sFrom + outAt) / 2, L * 0.55], [outAt, L], [pastYou, L], [merge, 0]] as [number, number][]) {
+        const q = lanePoint(e, s, lat);
+        car.path.push(q.x, q.z, e.id);
+      }
+      this.pushLaneRest(car, e, merge + 1);
+      car.passing = true;
+      car.waitT = 0;
+      car.passCd = 8;
+      return true;
+    }
+    return false;
+  }
+
+  /** Driving round you: once it's past, a toot (and now and then a word) as it cuts back in. */
+  private updatePassing(car: AICar) {
+    const pl = this.player;
+    if (!pl) return;
+    const fx = Math.sin(pl.heading), fz = Math.cos(pl.heading);
+    if ((car.x - pl.x) * fx + (car.z - pl.z) * fz < pl.halfL + car.halfL) return; // not past yet
+    car.passing = false;
+    if (car.honkCd <= 0 && Math.random() < 0.6) {
+      this.honk(car, rand(0.15, 0.3), rand(1, 1.2));
+      car.honkCd = 4;
+    }
+    if (car.sayCd <= 0 && Math.random() < TALK.honked) this.say(car, pick(CUT_IN_LINES), 'angry');
   }
 
   /**
@@ -1947,11 +2045,12 @@ export class Traffic {
     if (car.tailing && player.speed < 2.5) car.tailT += dt;
     else car.tailT = Math.max(0, car.tailT - dt * 2);
     const a = this.aggression;
-    const threshold = car.impatience === 0 ? 2.0 - a : Math.max(1.3 - 0.5 * a, 2.6 - car.impatience * 0.25 - 0.8 * a);
+    // Angrier the longer you dawdle, but a honk every couple of seconds at most, none of them endless.
+    const threshold = car.impatience === 0 ? 3.5 - 0.5 * a : Math.max(3.5 - 0.5 * a, 5 - car.impatience * 0.3 - 0.5 * a);
     if (car.tailing && car.tailT > threshold) {
       car.tailT = 0;
       car.impatience = Math.min(car.impatience + 1, 6);
-      this.honk(car, Math.min(1.2, 0.22 + car.impatience * 0.16), 0.82);
+      this.honk(car, Math.min(0.6, 0.2 + car.impatience * 0.08), 0.82);
       car.honkCd = 1;
       if (car.impatience >= 2) car.flashT = 0.45; // and the high beams
       this.hooks.honkerStress(3 + car.impatience * 1.5, car);

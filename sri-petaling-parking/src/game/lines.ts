@@ -129,3 +129,8 @@ export const BIKE_SIGNAL_LINES = ['Signal apa lambat sangat?!', 'Nak belok ke ta
 export const BIKE_WRONGWAY_LINES = ['Relax la bro, dekat je!', 'Motor boleh la!', 'Jalan ni semua orang punya!', 'Saya dah tepi la!', 'Apa masalah you?!'];
 /** A rider who just took the bay you wanted. */
 export const BIKE_STOLEN_LINES = ['Motor pun nak parking!', 'Muat je bro!', 'Hehe, sorry boss!'];
+
+// ---- Drivers who got round you (src/ai/traffic.ts)
+
+/** Cutting back in just in front of you after you sat in the middle of the road. */
+export const CUT_IN_LINES = ['Tidur ke?!', 'Lembab betul!', 'Jalan bukan tempat berhenti!', 'Belajar drive dulu!'];

@@ -1,0 +1,630 @@
+[
+ {
+  "name": "Hotel Sri Petaling",
+  "cat": "hotel",
+  "x": -310.4,
+  "z": 84.1
+ },
+ {
+  "name": "AA Pharmacy",
+  "cat": "health",
+  "x": -308.1,
+  "z": 242.8
+ },
+ {
+  "name": "Public Bank",
+  "zh": "大众银行",
+  "cat": "bank",
+  "x": -57.9,
+  "z": 86
+ },
+ {
+  "name": "OldTown White Coffee",
+  "cat": "cafe",
+  "x": -155,
+  "z": -225.8
+ },
+ {
+  "name": "McDonald's",
+  "zh": "麦当劳",
+  "cat": "fastfood",
+  "x": -126.2,
+  "z": 39.9
+ },
+ {
+  "name": "CIMB Bank",
+  "cat": "bank",
+  "x": 2.2,
+  "z": 77.9
+ },
+ {
+  "name": "Hong Leong Bank",
+  "zh": "丰隆银行",
+  "cat": "bank",
+  "x": -209,
+  "z": 39.5
+ },
+ {
+  "name": "Digi Express",
+  "cat": "office",
+  "x": -254.8,
+  "z": -17.7
+ },
+ {
+  "name": "Affin Bank",
+  "cat": "bank",
+  "x": 65,
+  "z": 76.2
+ },
+ {
+  "name": "Tealive",
+  "cat": "cafe",
+  "x": 222.6,
+  "z": -216.2
+ },
+ {
+  "name": "Maybank",
+  "cat": "bank",
+  "x": -260.8,
+  "z": -49.7
+ },
+ {
+  "name": "RHB Bank",
+  "cat": "bank",
+  "x": -254.6,
+  "z": 2
+ },
+ {
+  "name": "Reborn Foot Reflexology",
+  "cat": "shop",
+  "x": -245.9,
+  "z": -74.3
+ },
+ {
+  "name": "Mi Na Rae",
+  "cat": "food",
+  "x": 248.5,
+  "z": -92.7
+ },
+ {
+  "name": "TMpoint",
+  "cat": "office",
+  "x": -181.4,
+  "z": 191.2
+ },
+ {
+  "name": "Soon Fatt",
+  "cat": "food",
+  "x": -269.2,
+  "z": 90.3
+ },
+ {
+  "name": "Superstar",
+  "cat": "bar",
+  "x": 203.9,
+  "z": 41.6
+ },
+ {
+  "name": "Best View",
+  "cat": "hotel",
+  "x": 178.4,
+  "z": -222.2
+ },
+ {
+  "name": "Krathong",
+  "cat": "food",
+  "x": -37.7,
+  "z": -9.5
+ },
+ {
+  "name": "Kumpulan Wang Simpanan Pekerja",
+  "cat": "office",
+  "x": 24.7,
+  "z": -191.4
+ },
+ {
+  "name": "Imperial Art Cottage",
+  "cat": "food",
+  "x": -174.7,
+  "z": 129.7
+ },
+ {
+  "name": "loudspeaker karaoke BSP Outlet",
+  "zh": "大嘴巴",
+  "cat": "bar",
+  "x": 118.4,
+  "z": 40.3
+ },
+ {
+  "name": "House of wine",
+  "cat": "bar",
+  "x": 247.8,
+  "z": 111
+ },
+ {
+  "name": "Bugolgi House",
+  "cat": "food",
+  "x": 16.1,
+  "z": -147.8
+ },
+ {
+  "name": "Clan Dimsum Restaurant",
+  "cat": "food",
+  "x": -238.7,
+  "z": 222.8
+ },
+ {
+  "name": "CWA",
+  "cat": "office",
+  "x": -150.5,
+  "z": -232.3
+ },
+ {
+  "name": "KK Super Mart",
+  "cat": "shop",
+  "x": -118.7,
+  "z": -236.7
+ },
+ {
+  "name": "Belle Skin Care Therapy",
+  "cat": "shop",
+  "x": -118.6,
+  "z": -248.5
+ },
+ {
+  "name": "City Home Hotel",
+  "cat": "hotel",
+  "x": -105.7,
+  "z": -230.1
+ },
+ {
+  "name": "Femini Hair Saloon",
+  "cat": "shop",
+  "x": -115.1,
+  "z": -221.4
+ },
+ {
+  "name": "Klinik Mycare",
+  "cat": "health",
+  "x": -98.6,
+  "z": -239.4
+ },
+ {
+  "name": "BrandTop",
+  "cat": "shop",
+  "x": -91.6,
+  "z": -248.5
+ },
+ {
+  "name": "Comfort Foot Reflexology",
+  "cat": "shop",
+  "x": -91.7,
+  "z": -221.5
+ },
+ {
+  "name": "Crazy Kopitiam",
+  "cat": "food",
+  "x": -78.3,
+  "z": -244.3
+ },
+ {
+  "name": "Uncle Jang",
+  "cat": "food",
+  "x": -71.5,
+  "z": -221.4
+ },
+ {
+  "name": "Foot Care Treasure",
+  "cat": "shop",
+  "x": -85.8,
+  "z": -234.6
+ },
+ {
+  "name": "Herbaline Facial Spa",
+  "cat": "shop",
+  "x": -71.4,
+  "z": -234.3
+ },
+ {
+  "name": "TRNCO Sdn Bhd",
+  "cat": "office",
+  "x": -60.8,
+  "z": -248.5
+ },
+ {
+  "name": "84studio",
+  "cat": "shop",
+  "x": -115.5,
+  "z": -170.5
+ },
+ {
+  "name": "The Alley",
+  "cat": "cafe",
+  "x": -122.7,
+  "z": -160.1
+ },
+ {
+  "name": "J57 Mask Store",
+  "cat": "shop",
+  "x": -115.1,
+  "z": -160.6
+ },
+ {
+  "name": "D'glitters",
+  "cat": "shop",
+  "x": -60.8,
+  "z": -238.1
+ },
+ {
+  "name": "Klinik Ong & Cheong",
+  "cat": "health",
+  "x": -91.8,
+  "z": 236.7
+ },
+ {
+  "name": "Klinik Chin",
+  "cat": "health",
+  "x": -313.7,
+  "z": 203.1
+ },
+ {
+  "name": "Dr. Spina",
+  "cat": "health",
+  "x": -311.3,
+  "z": 175.8
+ },
+ {
+  "name": "Klinik Sentral",
+  "cat": "health",
+  "x": -309.8,
+  "z": 108.6
+ },
+ {
+  "name": "Poliklinik Kumpulan Sentral",
+  "cat": "health",
+  "x": -309.8,
+  "z": 41.4
+ },
+ {
+  "name": "Klinik Mediviron",
+  "zh": "马安药房",
+  "cat": "health",
+  "x": -224.8,
+  "z": -83.6
+ },
+ {
+  "name": "Sena Clinic",
+  "cat": "health",
+  "x": -97.6,
+  "z": -76.5
+ },
+ {
+  "name": "Clinic RX",
+  "cat": "health",
+  "x": 118.2,
+  "z": -109.8
+ },
+ {
+  "name": "Bella Clinic",
+  "cat": "health",
+  "x": 146.3,
+  "z": 0.3
+ },
+ {
+  "name": "Yuen Clinic",
+  "cat": "health",
+  "x": 27.1,
+  "z": -133.6
+ },
+ {
+  "name": "EE Clinic",
+  "cat": "health",
+  "x": -115.7,
+  "z": -133.8
+ },
+ {
+  "name": "VIP Tuition Centre",
+  "zh": "VIP超级补习中心",
+  "cat": "office",
+  "x": -185.9,
+  "z": 225.7
+ },
+ {
+  "name": "US Pizza",
+  "cat": "fastfood",
+  "x": -229.2,
+  "z": 223.1
+ },
+ {
+  "name": "99 Speedmart",
+  "cat": "shop",
+  "x": -127.3,
+  "z": 230.7
+ },
+ {
+  "name": "eco-shop",
+  "cat": "shop",
+  "x": -7.3,
+  "z": 233.7
+ },
+ {
+  "name": "Green N' Fresh",
+  "cat": "shop",
+  "x": -297.8,
+  "z": -82.2
+ },
+ {
+  "name": "Xing Fu Tang",
+  "zh": "幸福堂",
+  "cat": "cafe",
+  "x": -115,
+  "z": -112.8
+ },
+ {
+  "name": "The Black Whale",
+  "zh": "黑鲸",
+  "cat": "cafe",
+  "x": -115.5,
+  "z": -123.9
+ },
+ {
+  "name": "Chatto",
+  "zh": "茶社",
+  "cat": "cafe",
+  "x": -122.3,
+  "z": -151.8
+ },
+ {
+  "name": "MiX",
+  "zh": "米克斯",
+  "cat": "shop",
+  "x": 185.6,
+  "z": -221.6
+ },
+ {
+  "name": "99 Speedmart",
+  "cat": "shop",
+  "x": 200.5,
+  "z": -222.4
+ },
+ {
+  "name": "FamilyMart",
+  "cat": "shop",
+  "x": 217.6,
+  "z": -219.6
+ },
+ {
+  "name": "Restaurant Ba Hao Dim Sum 8號點心",
+  "cat": "food",
+  "x": -73.8,
+  "z": -105.3
+ },
+ {
+  "name": "Tomo Vision",
+  "cat": "shop",
+  "x": 101.2,
+  "z": -223.9
+ },
+ {
+  "name": "Jojo Little Kitchen",
+  "cat": "food",
+  "x": 147.6,
+  "z": -39.8
+ },
+ {
+  "name": "Premium Priority Sdn Bhd",
+  "cat": "office",
+  "x": 248.1,
+  "z": -20.7
+ },
+ {
+  "name": "Veggies World Cafe",
+  "cat": "food",
+  "x": -244.8,
+  "z": 127.6
+ },
+ {
+  "name": "Moonlight Cake House",
+  "cat": "cafe",
+  "x": -124.7,
+  "z": -32
+ },
+ {
+  "name": "MR.DIY",
+  "cat": "shop",
+  "x": -120.6,
+  "z": -193.2
+ },
+ {
+  "name": "Pak Hai Kopitiam",
+  "zh": "北海茶餐室",
+  "cat": "food",
+  "x": -78.2,
+  "z": 84.7
+ },
+ {
+  "name": "Sandbox Space Coworking",
+  "cat": "office",
+  "x": 101.4,
+  "z": -121.1
+ },
+ {
+  "name": "Beerbank",
+  "cat": "bar",
+  "x": 170.8,
+  "z": 89.7
+ },
+ {
+  "name": "Restoran Bufet Hotpot Cina",
+  "cat": "food",
+  "x": -83.5,
+  "z": 150.6
+ },
+ {
+  "name": "BK Autoworld",
+  "cat": "shop",
+  "x": -192.8,
+  "z": -230.7
+ },
+ {
+  "name": "Midam Korean Barbeque",
+  "cat": "food",
+  "x": -141.1,
+  "z": -219.7
+ },
+ {
+  "name": "Toys Player Hobby collections",
+  "cat": "shop",
+  "x": -77.5,
+  "z": -150.9
+ },
+ {
+  "name": "Urban Marketplace",
+  "cat": "shop",
+  "x": 134.3,
+  "z": 137.9
+ },
+ {
+  "name": "Bank Islam",
+  "cat": "bank",
+  "x": 232.3,
+  "z": 56.9
+ },
+ {
+  "name": "Sunny Food Republic",
+  "cat": "food",
+  "x": -80.5,
+  "z": 145.5
+ },
+ {
+  "name": "Green Bike Shop",
+  "cat": "shop",
+  "x": -107.7,
+  "z": 207.1
+ },
+ {
+  "name": "Mixue",
+  "zh": "蜜雪冰城",
+  "cat": "cafe",
+  "x": 242.2,
+  "z": -202.4
+ },
+ {
+  "name": "UOB",
+  "zh": "大华银行",
+  "cat": "bank",
+  "x": -2,
+  "z": -189.2
+ },
+ {
+  "name": "7-Eleven",
+  "cat": "shop",
+  "x": -247.4,
+  "z": 38.2
+ },
+ {
+  "name": "Restaurant Facai",
+  "cat": "food",
+  "x": 154.8,
+  "z": 188.7
+ },
+ {
+  "name": "Mr Churros",
+  "cat": "cafe",
+  "x": -402,
+  "z": 258.6
+ },
+ {
+  "name": "Advanced Integrative Health & Wellness",
+  "cat": "health",
+  "x": 119.9,
+  "z": 100
+ },
+ {
+  "name": "BananaBro",
+  "cat": "food",
+  "x": -71.1,
+  "z": 43.2
+ },
+ {
+  "name": "Cite Book Garden",
+  "zh": "城邦阅读花园",
+  "cat": "shop",
+  "x": -184.6,
+  "z": -147.4
+ },
+ {
+  "name": "Ye Look",
+  "cat": "food",
+  "x": -39.5,
+  "z": -78.1
+ },
+ {
+  "name": "SANSUN BBQ",
+  "zh": "三顺烤串",
+  "cat": "food",
+  "x": -193.6,
+  "z": -141.6
+ },
+ {
+  "name": "老清朝中国烧烤",
+  "cat": "food",
+  "x": 87.3,
+  "z": -107.1
+ },
+ {
+  "name": "65° Ondo",
+  "cat": "cafe",
+  "x": 65.5,
+  "z": -190.5
+ },
+ {
+  "name": "Heytea",
+  "zh": "喜茶",
+  "cat": "cafe",
+  "x": -128.3,
+  "z": -220.7
+ },
+ {
+  "name": "Starbucks",
+  "cat": "cafe",
+  "x": -45.9,
+  "z": -189.6
+ },
+ {
+  "name": "Domino's",
+  "cat": "fastfood",
+  "x": -18.9,
+  "z": -221.4
+ },
+ {
+  "name": "Luckin Coffee",
+  "cat": "cafe",
+  "x": -4.1,
+  "z": -221.9
+ },
+ {
+  "name": "Chagee",
+  "cat": "cafe",
+  "x": 13.8,
+  "z": -223.5
+ },
+ {
+  "name": "CU",
+  "cat": "shop",
+  "x": 39.7,
+  "z": -222.4
+ },
+ {
+  "name": "2013 Seafood Restaurant",
+  "cat": "food",
+  "x": 86.1,
+  "z": -47.4
+ },
+ {
+  "name": "The Store",
+  "cat": "shop",
+  "x": 56.5,
+  "z": -5.2
+ }
+]

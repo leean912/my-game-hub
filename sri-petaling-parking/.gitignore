@@ -1,0 +1,8 @@
+node_modules
+dist
+.DS_Store
+*.local
+.env
+.env.*
+# Raw OpenStreetMap downloads (see README: re-download to rebuild a map)
+*.osm

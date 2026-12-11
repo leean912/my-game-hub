@@ -1,0 +1,177 @@
+# Parking Rush (prototype)
+
+A browser 3D parking game set in the real street layouts of Klang Valley commercial centres. Pick a map on the home
+screen: **Sri Petaling** (Bandar Baru Sri Petaling, KL) or **SS15** (Subang Jaya).
+
+Map data © OpenStreetMap contributors (ODbL 1.0), including the names of the real restaurants and shops on their lots. Parking bays, building heights and the names on lots with no business on OpenStreetMap are generated/invented.
+The generated maps are in `src/world/maps/`. To rebuild one, download its OSM extract to `data/<map>.osm` (the raw
+downloads aren't in git: they carry OSM editors' usernames and businesses' contact details):
+
+```bash
+mkdir -p data
+curl -o data/sri-petaling.osm "https://api.openstreetmap.org/api/0.6/map?bbox=101.689,3.066,101.696,3.0725"
+curl -o data/ss15.osm "https://api.openstreetmap.org/api/0.6/map?bbox=101.5843,3.0722,101.5922,3.0798"
+```
+
+then run `node scripts/osm-to-level.ts <map>` and `node scripts/osm-pois.ts <map>` (`<map>` = `sri-petaling` or `ss15`;
+writes `src/world/maps/<map>.json` and `<map>-pois.json`). OpenStreetMap keeps changing, so a fresh download can give a
+slightly different map than the committed one.
+Park as fast as you can (the clock counts up from 0:00) while you deal with double-parkers, honkers, parking thieves and pedestrians crossing between the parked cars.
+
+## Run it
+
+```bash
+cd sri-petaling-parking
+npm install        # first time only
+npm run dev        # then open the URL it prints (usually http://localhost:5173)
+```
+
+| Command | What it does |
+|---|---|
+| `npm run dev` | Dev server with hot reload |
+| `npm test` | Headless smoke test of driving, parking, AI on every map (runs in Node, no browser); one map: `node scripts/smoke-test.ts ss15` |
+| `npm run typecheck` | TypeScript check |
+| `npm run build` | Production build into `dist/` (what you deploy) |
+| `npm run preview` | Serve the production build locally |
+
+## Controls
+
+| Key | Action |
+|---|---|
+| W / ↑ | Accelerate |
+| S / ↓ | Brake, then reverse when stopped |
+| A D / ← → | Steer |
+| Space | Handbrake |
+| C | Toggle chase / top-down camera |
+| R | Rear view: tap to switch on/off, hold to glance back |
+| Q / E | Left / right indicator (press again to cancel) |
+| H | Horn (send wrong-way drivers back; pedestrians say sorry or scold you) |
+| F | Flash headlights: stopped = "go ahead" (people cross, a car pulls out of its bay); moving = "coming through" |
+| Esc | Pause |
+| G | Debug panel (live car tuning, colliders, fps) |
+| 1 2 / Enter | Home screen: pick a map (Enter = the last one you played) |
+| 1 2 3 4 / Enter | Level menu: pick a level; Esc goes back to the maps |
+
+**To park:** get fully inside a glowing green bay, within 10° of straight, stopped, and hold it for 1 second.
+
+**Lawan arus (wrong-way drivers):** cars with flashing headlights (pink on the minimap) drive down the one-way streets
+the wrong way. Block one head-on and honk (H) about three times: it gives up, reverses out with hazards on, and you get +100.
+Other drivers honk at it too, so even if you ignore it, it eventually backs out.
+
+**Pedestrians:** people walk the five-foot ways in front of the shops, browse, go in and out of shops, and squeeze out
+between the parked cars to cross to the shop opposite. Brisk walkers take small gaps in traffic, slow aunties and uncles
+wait for a big one, and phone-zombies barely look. AI drivers stop for them (and the impatient ones toot). Honk (H) and a
+person either says sorry and hurries across, or stops right there and scolds you. Bumping into someone costs −100.
+
+**Flashing (F):** the polite signal. Flash while stopped and people waiting at the kerb wave thanks and cross in front of
+you, and a car waiting to pull out of a bay goes straight away. Flash while moving and people step back or hurry
+across (nobody stops to scold you, unlike the horn), and wrong-way drivers get the hint. Oncoming drivers sometimes flash back.
+
+**Banging into cars:** whatever you hit gets shoved away from you (harder hits push further and an off-centre hit
+spins it a little), and rocks on its springs. Parked cars and double-parkers only budge up to 0.8 m and set off their
+alarm (passers-by tell you off); a moving car's driver stops, leans on the horn and yells at you, then carries on.
+Your own car keeps some of its speed instead of stopping dead, and the camera shakes on hard hits. Each bang is still
+a −40 scratch and adds damage.
+
+**Levels:** 1 Pagi Yang Tenang, 2 Lunch Hour, 3 Dinner Rush, and **4 Nightmare**: Friday night, 1 free bay, 60 cars
+on the road plus 8 snatchers, 14 tailgaters and 14 slow drivers, 70 double-parkers, up to 4 jams at once (the first a
+few seconds in, every one with a long queue), 4 wrong-way drivers and 90 pedestrians.
+
+**Traffic:** 24 / 32 / 40 / 60 moving cars on levels 1-4 (plus the snatchers), and they stay around you: a car that wanders
+more than 250 m away is quietly brought back onto a road 130-210 m from you, out of view, and drives in from there.
+Most of the traffic also starts near you. Snatchers that have taken a bay turn into ordinary parked cars once they've
+settled (and can pull out again later). Cars that pull out of bays add to the traffic for a while; once there are more
+than 8 over the level's number, one well out of view leaves. Through traffic doesn't turn into dead-end streets, short
+gaps between two junctions (a break in a central divider) are crossed one direction at a time, and a car stuck in the
+same spot for 90 s that you can't see quietly leaves, so even Nightmare never locks up for good. Tune the numbers with
+`cruisers` in `src/game/levels.ts`.
+
+**Slow drivers** (Nightmare): drivers crawling along at 6-9 km/h hunting for a spot, stopping now and then to peer at the
+shops ("Mana parking ni…"). Traffic piles up behind them and toots. Honk (or flash) and they hurry up for a few seconds,
+with a sorry or a mouthful. Tune with `slowDrivers` in `src/game/levels.ts`.
+
+**Traffic jams:** every 45-80 s (every ~20 s on Nightmare) something stops dead in a lane near you: a lorry
+unloading, a broken-down car (bonnet up, warning triangle) or a small accident with the two drivers arguing. A queue
+is already stuck behind it, more traffic piles up and honks, and it shows as ⚠ on the minimap. After 30-75 s it
+clears and the queue gets moving. Honk at the blocker and it hurries up a little (and answers back). Tune with
+`jamEvery` / `jamMax` / `jamFirst` / `jamQueue` in `src/game/levels.ts`; the jams live in `src/game/jams.ts`.
+
+**Tailgaters:** some drivers in the traffic are aggressive. If one ends up right behind you while you crawl along looking
+for a bay, it sits on your bumper and honks, flashes and shouts (and your stress goes up), more and more the longer you
+dawdle. It's just traffic on its own route though: speed up or turn off and it drives on. Nobody follows you around.
+
+**Speech bubbles:** everything people say appears over whoever said it: pedestrians, other drivers (over their car) and
+you. A driver shouting at you from off-screen, like the tailgater behind you, gets a bubble pinned to the screen edge
+with an arrow pointing at the car.
+
+**Clock:** there's no time limit. The clock counts up from 0:00 and the faster you park, the bigger the time bonus;
+your fastest park on each level is saved.
+
+**Maps:** the home screen lists the maps with a little plan of each, how many bays and real shops it has, and your stars
+and fastest park there. Pick one and you get its four levels (same difficulty settings on every map); Esc goes back.
+Best scores and times are saved per map. The game remembers the last map you played.
+
+- **Sri Petaling:** the commercial centre inside its ring roads (Jalan Radin Anum / Bagus / Tengah, Jalan Radin).
+- **SS15, Subang Jaya:** the area inside the five points you gave (3.078577, 101.585815 → 3.073456, 101.586395 →
+  3.073407, 101.590660 → 3.076128, 101.590703 → 3.078614, 101.590263), checked against OpenStreetMap. The play area is
+  the rectangle around those points plus 12 m, so the edge roads are drivable; that takes in the far side of Persiaran
+  Jengka and the houses at the north-east corner as well (a slanted edge would have cut Persiaran Jengka in half).
+  246 of its 247 named businesses in the area are on their real lots, including the tenants of SS15 Courtyard and Subang
+  Square along the mall fronts. Two SS15-only tweaks to the generated map: no bays in front of houses, and the shop
+  fronts are set back to make room for the five-foot way (OSM traces the roof line there, which covers the walkway).
+
+**Start points:** every round starts at one of three real spots on the map, picked at random whatever the level.
+Sri Petaling: Jalan Merah Silu (heading east), the west end of Jalan Radin, or Jalan Merah Caga (heading north).
+SS15: Jalan SS 15/4 (the café street, heading north-east), Jalan SS 15/4D (heading west) or Jalan SS 15/3B (heading
+east). The free bays are different every round too. Behind the menu your car waits in a bay near the start, so the
+traffic keeps flowing.
+
+## What's in the prototype (vs. the plan)
+
+| Plan phase | Status |
+|---|---|
+| 0 Setup | ✅ Vite + TypeScript + Three.js + Rapier, folder layout from the plan |
+| 1 Car feel | ✅ Rapier `DynamicRayCastVehicleController`, fixed 60 Hz physics, chase + top-down camera, lil-gui tuning panel |
+| 2 OSM map | ✅ Two whole commercial centres from OpenStreetMap, picked on a home screen: Sri Petaling and SS15 (roads, one-way rules, building footprints, ~95 / ~245 real restaurants, cafés and shops signposted on their own lots, mall tenants along the mall fronts); bays generated along shop fronts |
+| 3 Game loop | ✅ Bays, park detection, count-up clock with best times, states, scoring, HUD, minimap, one-way warning, instant retry |
+| 4 Chaos | ✅ Double-parkers (incl. one-car squeezes), lane-graph traffic that queues properly, aggressive tailgaters mixed into traffic (honk with rising impatience when stuck behind you, never follow you), parking thieves with indicators, cars leaving bays, wrong-way drivers you can honk back out, pedestrians crossing between parked cars |
+| 5 Art | ⏳ Box cars, but shophouses with five-foot ways, signboards, mamak tables, 3 times of day |
+| 6 Sound | 🟡 Synthesised with Web Audio (engine, horns, crash, voices, clicks). Swap for real CC0 sounds + Howler later |
+| 7 Mobile | ❌ No touch controls yet |
+| 8 Levels | 🟡 4 levels with stars, best score and fastest time saved in the browser. Every level has only 1–3 free bays; difficulty comes from double-parkers, tailgaters, slow drivers, jams, traffic aggression and spot-snatchers (level 4, Nightmare, at night, turns everything up) |
+| 9 Launch | ❌ |
+
+## Where things live
+
+```
+src/
+  main.ts              boot + game loop (fixed-step physics, interpolated rendering)
+  core/                physics wrapper, input, camera, debug panel, math
+  vehicle/             player car (physics + tuning values), car meshes, car types
+  world/               maps.ts (the list of maps: data, real shops, start points), mapData.ts (the current map,
+                       setMap), buildWorld.ts (meshes + colliders), bays, bay markers, five-foot ways
+  ai/                  road graph, path follower, traffic (cruisers, tailgaters and slow drivers, thieves, leavers, wrong-way drivers)
+  game/                levels.ts (level presets), game.ts (rules, scoring, states)
+  ui/                  HUD, menus, minimap
+  audio/               synthesised sound effects
+scripts/smoke-test.ts  headless test of the game rules
+```
+
+**Easy things to tweak**
+
+- Level difficulty: `src/game/levels.ts` (free bays, double-parkers, snatchers, tailgaters, slow drivers, jams, aggression, pedestrians, time of day).
+- Real shop names: `node scripts/osm-pois.ts <map>` re-reads `data/<map>.osm` and rewrites
+  `src/world/maps/<map>-pois.json` (name, Chinese name, kind, position; branch suffixes like "SS15" or
+  "@ SS15 Courtyard" are trimmed for the signboard). Each business is signposted on the lot it's mapped in
+  (`placeBusinesses` in `src/world/buildWorld.ts`); a big building with several businesses inside is a mall and gets a
+  row of boards, one per tenant. To add a place that's missing, add it on openstreetmap.org, re-download the area to
+  `data/<map>.osm` and re-run the script.
+- Start points: `starts` for each map in `src/world/maps.ts` is a list of GPS coordinates (lat, lng, straight from
+  Google Maps) plus which way to face on a two-way road; each is snapped onto the right lane automatically. Each round
+  picks one at random.
+- Adding a map: download the area from openstreetmap.org (Export, or
+  `https://api.openstreetmap.org/api/0.6/map?bbox=<west>,<south>,<east>,<north>`) to `data/<id>.osm`, add its play area
+  to `AREAS` in `scripts/osm-to-level.ts`, run both scripts with the id, add an entry to `MAPS` in `src/world/maps.ts`
+  and the id to the `test` script in `package.json`.
+- Car feel: press **G** in-game, drag sliders, click "copy car values", paste into `carParams` in `src/vehicle/playerCar.ts`. Slider changes are also remembered in your browser.
+- Map data: generated by the scripts above; don't edit the JSON by hand.

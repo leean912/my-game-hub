@@ -1,0 +1,925 @@
+// Headless test of the game rules on one of the real maps: runs the real
+// Game class with Rapier in Node (no rendering, no building colliders).
+// Usage: node scripts/smoke-test.ts [map]     map = sri-petaling (default) | ss15
+// (npm test runs it for every map.)
+import * as THREE from 'three';
+import { initRapier, Physics, FIXED_DT } from '../src/core/physics.ts';
+import { Game, type GameEvents } from '../src/game/game.ts';
+import { quatFromHeading } from '../src/core/math.ts';
+import { MAP, MAP_DEF, ROADS, frameAt, polylineLength, projectOnPolyline, setMap } from '../src/world/mapData.ts';
+import { EDGES, LEGAL_EDGES, NODES, alongLane, isDeadEnd, lanePoint, nextEdge, outgoing } from '../src/ai/roadGraph.ts';
+import { noseInHeading } from '../src/world/bays.ts';
+import { NO_CONTROLS, type CarControls } from '../src/vehicle/playerCar.ts';
+import type { AICar } from '../src/ai/traffic.ts';
+import { KERB_H } from '../src/world/mapData.ts';
+import { RUNS, runPoint } from '../src/world/sidewalks.ts';
+import { SCOLD_LINES, SORRY_LINES, THANKS_LINES, type Ped } from '../src/ai/pedestrians.ts';
+import { latLngToXZ } from '../src/world/startPoints.ts';
+import { shopSignPlan } from '../src/world/buildWorld.ts';
+import { LEVELS } from '../src/game/levels.ts';
+import { MAPS } from '../src/world/maps.ts';
+
+const mapId = process.argv[2] ?? MAPS[0].id;
+if (!setMap(mapId)) throw new Error(`unknown map "${mapId}" (maps: ${MAPS.map((m) => m.id).join(', ')})`);
+
+const R = await initRapier();
+const log: string[] = [];
+let failures = 0;
+const check = (ok: boolean, msg: string) => {
+  console.log(`${ok ? 'PASS' : 'FAIL'}  ${msg}`);
+  if (!ok) failures++;
+};
+
+function makeGame() {
+  const physics = new Physics(R);
+  physics.addStaticBox(0, -0.5, 0, 2000, 0.5, 2000, 'ground');
+  const counts: Record<string, number> = {};
+  const events: GameEvents = {
+    popup: (t) => { log.push(t); counts.popup = (counts.popup ?? 0) + 1; },
+    sound: (n) => { counts[n] = (counts[n] ?? 0) + 1; },
+    horn: () => { counts.horn = (counts.horn ?? 0) + 1; },
+    voice: (k) => { counts['voice:' + k] = (counts['voice:' + k] ?? 0) + 1; },
+    alarm: () => { counts.alarm = (counts.alarm ?? 0) + 1; },
+    stateChanged: (s) => { counts['state:' + s] = (counts['state:' + s] ?? 0) + 1; },
+  };
+  const game = new Game(physics, new THREE.Scene(), events);
+  return { game, physics, counts };
+}
+
+function run(game: Game, seconds: number, controls: CarControls | ((t: number) => CarControls) = NO_CONTROLS) {
+  const steps = Math.round(seconds / FIXED_DT);
+  for (let i = 0; i < steps; i++) {
+    const c = typeof controls === 'function' ? controls(i * FIXED_DT) : controls;
+    game.fixedUpdate(FIXED_DT, c);
+  }
+}
+
+/** Count pairs of AI cars whose rectangles overlap (separating-axis test). */
+function countOverlaps(cars: AICar[]) {
+  let n = 0;
+  for (const a of cars) {
+    for (const b of cars) {
+      if (b.id <= a.id || Math.abs(b.x - a.x) > 6 || Math.abs(b.z - a.z) > 6) continue;
+      const dx = b.x - a.x, dz = b.z - a.z;
+      let overlap = true;
+      for (const h of [a.heading, b.heading]) {
+        for (const [ax, az] of [[Math.sin(h), Math.cos(h)], [Math.cos(h), -Math.sin(h)]]) {
+          const proj = (c: AICar) => Math.abs(Math.sin(c.heading) * ax + Math.cos(c.heading) * az) * c.halfL +
+            Math.abs(Math.cos(c.heading) * ax - Math.sin(c.heading) * az) * c.halfW;
+          if (Math.abs(dx * ax + dz * az) > proj(a) + proj(b) - 0.15) overlap = false;
+        }
+      }
+      if (overlap) n++;
+    }
+  }
+  return n;
+}
+
+function teleport(game: Game, x: number, z: number, heading: number) {
+  const b = game.player.body;
+  b.setTranslation({ x, y: 0.8, z }, true);
+  b.setRotation(quatFromHeading(heading), true);
+  b.setLinvel({ x: 0, y: 0, z: 0 }, true);
+  b.setAngvel({ x: 0, y: 0, z: 0 }, true);
+}
+
+/** Put an aggressive driver (a tailgater) `back` metres behind the player in their lane, clearing other traffic nearby. */
+function tailgaterBehind(game: Game, back: number) {
+  const px = game.player.x, pz = game.player.z, h = game.player.heading;
+  for (const c of game.traffic.cars.slice()) if (Math.hypot(c.x - px, c.z - pz) < 70) game.traffic.remove(c);
+  const lane = LEGAL_EDGES.map((e) => ({ e, pr: projectOnPolyline(e.pts, px, pz) }))
+    .filter(({ e, pr }) => { const q = lanePoint(e, pr.s); return pr.d < 2.5 && q.tx * Math.sin(h) + q.tz * Math.cos(h) > 0.7; })
+    .sort((a, b) => a.pr.d - b.pr.d)[0].e;
+  const car = game.traffic.spawnOnLane(lane.id, Math.max(0, alongLane(lane, px, pz) - back));
+  car.aggressive = true;
+  car.gapPref = 0.6;
+  car.speedMul = 1.3;
+  return car;
+}
+
+/** A spot off the roads (inside a building footprint) where an idle player bothers nobody. */
+function outOfTheWay() {
+  const b = MAP.buildings.find((x) => x.play && x.pts.length >= 4 && (x.kind === 'commercial' || x.kind === 'retail'))!;
+  const cx = b.pts.reduce((a, p) => a + p[0], 0) / b.pts.length, cz = b.pts.reduce((a, p) => a + p[1], 0) / b.pts.length;
+  return { x: cx, z: cz };
+}
+
+/** Middle of the biggest building in play: open ground in the tests (no building colliders here), far from any parked car. */
+function openGround() {
+  const area = (P: [number, number][]) => Math.abs(P.reduce((a, p, i) => { const q = P[(i + 1) % P.length]; return a + p[0] * q[1] - q[0] * p[1]; }, 0) / 2);
+  const b = MAP.buildings.filter((x) => x.play).sort((a, c) => area(c.pts) - area(a.pts))[0];
+  return { x: b.pts.reduce((a, p) => a + p[0], 0) / b.pts.length, z: b.pts.reduce((a, p) => a + p[1], 0) / b.pts.length };
+}
+
+/** A straight stretch of a one-way road at least `len` m long: midpoint and direction. */
+function straightOneWay(len: number) {
+  for (const s of MAP.segments) {
+    if (!s.ai || !s.oneway) continue;
+    const L = polylineLength(s.pts);
+    if (L < len) continue;
+    const m = frameAt(s.pts, L / 2), a = frameAt(s.pts, L / 2 - len / 2 + 2), b = frameAt(s.pts, L / 2 + len / 2 - 2);
+    if (a.tx * m.tx + a.tz * m.tz > 0.995 && b.tx * m.tx + b.tz * m.tz > 0.995) return { seg: s, ...m };
+  }
+  throw new Error('no straight one-way road found');
+}
+
+console.log(`map ${MAP_DEF.name}: ${MAP.segments.length} road segments, ${EDGES.length} AI lanes, ${MAP.bays.length} bays, ${MAP.spawns.length} spawns`);
+
+// 1. Driving feel (no traffic, so it's deterministic).
+{
+  const { game } = makeGame();
+  game.loadLevel(0, true);
+  game.traffic.clear();
+  run(game, 3.2);
+  check(game.state === 'playing', `countdown ends in playing state (got ${game.state})`);
+  const x0 = game.player.x, z0 = game.player.z, h = game.player.heading;
+  run(game, 3, { throttle: 1, brake: 0, steer: 0, handbrake: false });
+  const kmh = game.player.speed() * 3.6;
+  const moved = (game.player.x - x0) * Math.sin(h) + (game.player.z - z0) * Math.cos(h);
+  console.log(`      after 3 s full throttle: ${kmh.toFixed(1)} km/h, moved ${moved.toFixed(1)} m forward`);
+  check(kmh > 25 && kmh < 70, 'reaches a sensible speed');
+  check(moved > 5, 'drives forward');
+  run(game, 2.5, { throttle: 0, brake: 1, steer: 0, handbrake: false });
+  check(game.player.forwardSpeed() < 0.5, `brakes to a stop (fwd ${game.player.forwardSpeed().toFixed(2)} m/s)`);
+  run(game, 2, { throttle: 0, brake: 1, steer: 0, handbrake: false });
+  check(game.player.forwardSpeed() < -1, `holding brake when stopped reverses (fwd ${game.player.forwardSpeed().toFixed(2)} m/s)`);
+  const open = openGround();
+  teleport(game, open.x, open.z, 0);
+  run(game, 0.5);
+  let minX = Infinity, maxX = -Infinity;
+  run(game, 9, (t) => {
+    minX = Math.min(minX, game.player.x); maxX = Math.max(maxX, game.player.x);
+    return { throttle: t < 1.2 ? 0.6 : 0.25, brake: 0, steer: 1, handbrake: false };
+  });
+  console.log(`      full-lock turning circle diameter ≈ ${(maxX - minX).toFixed(1)} m`);
+  check(maxX - minX > 6 && maxX - minX < 16, 'turning circle is car-like');
+}
+
+// 2 + 3. Park detection in a real (angled) bay; a skewed car doesn't count.
+for (const skew of [0, 0.3]) {
+  const { game, counts } = makeGame();
+  game.loadLevel(0, true);
+  game.traffic.clear();
+  run(game, 3.2);
+  if (skew === 0) check(game.elapsed > 0.1 && game.elapsed < 0.4, `the clock starts from 0 after the countdown (${game.elapsed.toFixed(2)} s)`);
+  const bay = game.bays.find((b) => !b.occupied && !b.blocked)!;
+  teleport(game, bay.x, bay.z, noseInHeading(bay) + skew);
+  run(game, 2.0);
+  if (skew === 0) {
+    check(game.state === 'result' && !!game.result?.win, `parking in a free bay on ${bay.street} wins (status "${game.park.status}")`);
+    if (game.result) console.log(`      "${game.result.title}" score ${game.result.total}, stars ${game.result.stars}, time ${game.result.time.toFixed(2)} s`);
+    check(!!game.result && game.result.time > 1 && game.result.time < 2.5 && game.result.title.includes('0:0'), 'the result shows how long it took to park');
+    check((counts.success ?? 0) === 1, 'success sound fired once');
+  } else {
+    check(game.state === 'playing', `car at 17° is not parked (status "${game.park.status}")`);
+  }
+}
+
+// 4. Driving against a real one-way street: a warning on the HUD, but no fine.
+{
+  const { game, counts } = makeGame();
+  game.loadLevel(0, true);
+  game.traffic.clear();
+  run(game, 3.2);
+  const r = straightOneWay(50);
+  teleport(game, r.x - r.tx * 20, r.z - r.tz * 20, Math.atan2(-r.tx, -r.tz));
+  // start from the far end, facing against the arrows
+  teleport(game, r.x + r.tx * 18, r.z + r.tz * 18, Math.atan2(-r.tx, -r.tz));
+  run(game, 3, { throttle: 1, brake: 0, steer: 0, handbrake: false });
+  check(game.wrongWay && !('saman' in game.stats) && !log.some((l) => /saman/i.test(l)) && !(counts.whistle ?? 0), `driving the wrong way down ${r.seg.name || 'a one-way street'}: warning shown, no saman`);
+}
+
+// 5. Driving into a parked car counts as a scratch.
+{
+  const { game } = makeGame();
+  game.loadLevel(1, true);
+  game.traffic.clear();
+  run(game, 3.2);
+  // (With open road where you start: on a narrow street 7.5 m out can be the bay opposite.)
+  const bay = game.bays.find((b) => b.parked && !b.blocked && !b.aiAvoid &&
+    game.bays.every((o) => Math.hypot(o.x - (b.x - b.ux * 7.5), o.z - (b.z - b.uz * 7.5)) > 4))!;
+  teleport(game, bay.x - bay.ux * 7.5, bay.z - bay.uz * 7.5, noseInHeading(bay));
+  run(game, 2.5, { throttle: 1, brake: 0, steer: 0, handbrake: false });
+  check(game.stats.scratches >= 1, `ramming a parked car scratches (${game.stats.scratches}, damage ${game.stats.damage.toFixed(0)}%)`);
+}
+
+const JUNCTIONS = Object.values(NODES).filter((n) => !n.terminal);
+
+// 6. Chaos level with an idle player: traffic behind honks, AI stays sane, no time limit.
+{
+  const { game, counts } = makeGame();
+  game.loadLevel(2, true);
+  const roles = new Map<string, number>();
+  for (const c of game.traffic.cars) roles.set(c.role, (roles.get(c.role) ?? 0) + 1);
+  console.log(`      level 3 start: ${game.traffic.cars.length} AI (${[...roles].map(([k, v]) => `${v} ${k}`).join(', ')}), ${game.doubleParkers.length} double-parkers, ${game.freeCount} free bays`);
+  check(game.doubleParkers.length >= 30, 'double-parkers placed on real streets');
+  check(game.traffic.cars.filter((c) => c.aggressive).length === game.level.tailgaters, `${game.level.tailgaters} aggressive drivers (tailgaters) mixed into the traffic`);
+  const states = new Set<string>();
+  let offroad = 0, samples = 0, overlaps = 0;
+  for (let t = 0; t < 156; t += 0.5) {
+    run(game, 0.5);
+    for (const c of game.traffic.cars) {
+      states.add(`${c.role}:${c.state}`);
+      if (!Number.isFinite(c.x) || !Number.isFinite(c.z)) throw new Error('AI position is NaN');
+      if (c.state === 'cruise') {
+        samples++;
+        // On a road, or in a junction (turning across its corner is fine).
+        const h = ROADS.nearest(c.x, c.z, true);
+        const onRoad = !!h && h.dist <= h.seg.width / 2 + 3;
+        if (!onRoad && !JUNCTIONS.some((n) => Math.hypot(n.x - c.x, n.z - c.z) < n.r + 8)) offroad++;
+      }
+    }
+    overlaps += countOverlaps(game.traffic.cars.filter((c) => c.state !== 'parked' && c.state !== 'leave-wait'));
+  }
+  console.log(`      states seen: ${[...states].sort().join(' ')}`);
+  console.log(`      cruise samples ${samples}: off-road ${offroad}; overlap samples ${overlaps}; horns ${counts.horn ?? 0}, stress ${game.stats.stress.toFixed(0)}`);
+  check(offroad <= samples * 0.01, 'cruising AI stays on the roads');
+  check(overlaps === 0, 'AI cars never overlap');
+  check((counts.horn ?? 0) > 0, 'traffic stuck behind the idle player honks');
+  check(game.state === 'playing' && game.elapsed > 150, `no time limit: the clock just counts up (state ${game.state}, ${game.elapsed.toFixed(0)} s)`);
+}
+
+// 7. Menu idle: AI keeps running and respawning for two minutes.
+{
+  const { game } = makeGame();
+  game.loadLevel(1, false);
+  run(game, 120);
+  check(game.state === 'menu', 'menu background sim runs for 2 minutes');
+  const moving = game.traffic.cars.filter((c) => c.speed > 0.5).length;
+  console.log(`      ${game.traffic.cars.length} AI cars, ${moving} moving right now`);
+  check(game.traffic.cars.length >= 15, 'traffic keeps respawning');
+}
+
+// 8. The player blocks a one-way lane: cars queue behind, never through each other.
+{
+  const { game } = makeGame();
+  game.loadLevel(1, true);
+  run(game, 3.2);
+  const lane = LEGAL_EDGES.filter((e) => e.oneway && e.len > 70).sort((a, b) => b.len - a.len)[0];
+  const p = lanePoint(lane, lane.len - 8);
+  teleport(game, p.x, p.z, Math.atan2(p.tx, p.tz));
+  // Clear the street first (we're about to put six cars on it ourselves).
+  const back = lanePoint(lane, lane.len - 45);
+  for (const c of game.traffic.cars.slice()) if (Math.hypot(c.x - back.x, c.z - back.z) < 60) game.traffic.remove(c);
+  for (let k = 0; k < 6; k++) game.traffic.spawnOnLane(lane.id, lane.len - 22 - k * 9);
+  let stacked = 0, maxQueue = 0;
+  for (let t = 0; t < 30; t += 0.25) {
+    game.player.body.setLinvel({ x: 0, y: 0, z: 0 }, true);
+    run(game, 0.25);
+    const cars = game.traffic.cars.filter((c) => c.state !== 'parked' && c.state !== 'leave-wait');
+    const byId = new Map(cars.map((c) => [c.id, c] as const));
+    const queued = cars.filter((c) => {
+      let id = c.blockedBy;
+      for (let k = 0; k < 30 && id > 0; k++) id = byId.get(id)?.blockedBy ?? -1;
+      return id === 0;
+    });
+    maxQueue = Math.max(maxQueue, queued.length);
+    stacked += countOverlaps(cars);
+  }
+  console.log(`      blocked ${lane.name || 'a one-way street'}: longest queue behind the player ${maxQueue} cars, overlapping samples ${stacked}`);
+  check(maxQueue >= 4, 'a queue formed behind the blocking player');
+  check(stacked === 0, 'queued cars never drive into each other');
+}
+
+// 9. Wrong-way driver: block it head-on, honk, and it reverses out.
+{
+  const { game } = makeGame();
+  game.loadLevel(0, true);
+  game.traffic.clear();
+  run(game, 3.2);
+  // The shortest one-way street of 100-180 m that a wrong-way driver can turn into.
+  let W = EDGES[0], ww: AICar | null = null;
+  for (const e of EDGES.filter((x) => x.wrongWay && x.len > 100 && x.len < 180).sort((a, b) => a.len - b.len)) {
+    W = e;
+    const p = lanePoint(W, W.len * 0.8);
+    teleport(game, p.x, p.z, Math.atan2(-p.tx, -p.tz)); // facing the legal way, i.e. head-on
+    run(game, FIXED_DT);
+    ww = game.traffic.spawnWrongWay(game.player, W.seg);
+    if (ww) break;
+  }
+  check(!!ww, `wrong-way driver spawned for ${W.name || 'a one-way street'}`);
+  if (ww) {
+    let t = 0;
+    while (t < 60 && !(ww.onWrong && ww.speed < 0.05 && Math.hypot(ww.x - game.player.x, ww.z - game.player.z) < 12)) { run(game, 0.25); t += 0.25; }
+    console.log(`      it stopped ${(Math.hypot(ww.x - game.player.x, ww.z - game.player.z) - 4.1).toFixed(1)} m from the player's bumper after ${t.toFixed(1)} s`);
+    check(ww.onWrong && ww.speed < 0.05, 'it drives in against the arrows and stops head-on in front of the player');
+    for (let i = 0; i < 3; i++) { game.playerHonk(); run(game, 0.4); }
+    check(ww.state === 'retreat', `three honks make it give up (state ${ww.state}, frustration ${ww.shame.toFixed(1)})`);
+    check(game.stats.sentBack === 1, 'player gets the +100 credit');
+    for (t = 0; t < 40 && ww.state === 'retreat'; t += 0.25) run(game, 0.25);
+    const e = EDGES[ww.path.currentTag];
+    check(ww.state === 'cruise' && ww.role === 'cruiser' && !!e && !e.wrongWay, `reversed out and leaves legally (${ww.state}, lane ${e?.name || '?'})`);
+    check(game.stats.scratches === 0, 'no contact with the player');
+  }
+}
+
+// 10. Nobody stops it: traffic honks it back out, nothing overlaps, nothing jams forever.
+{
+  const { game } = makeGame();
+  game.loadLevel(2, true);
+  run(game, 3.2);
+  const o = outOfTheWay();
+  teleport(game, o.x, o.z, 0);
+  let ww: AICar | null = null;
+  for (let tries = 0; tries < 40 && !ww; tries++) { ww = game.traffic.spawnWrongWay(game.player); run(game, 0.25); }
+  check(!!ww, 'wrong-way driver spawned in busy traffic');
+  let overlaps = 0, stuckLong = 0;
+  const wrongSince = new Map<number, number>();
+  for (let t = 0; t < 90; t += 0.25) {
+    game.player.body.setLinvel({ x: 0, y: 0, z: 0 }, true);
+    run(game, 0.25);
+    overlaps += countOverlaps(game.traffic.cars.filter((c) => c.state !== 'parked' && c.state !== 'leave-wait'));
+    for (const c of game.traffic.cars) {
+      // stuck = on the wrong lane and not moving, continuously
+      if (c.role === 'wrongway' && c.onWrong && c.speed < 0.3) {
+        if (!wrongSince.has(c.id)) wrongSince.set(c.id, t);
+        if (t - wrongSince.get(c.id)! > 45) stuckLong++;
+      } else wrongSince.delete(c.id);
+    }
+  }
+  console.log(`      wrong-way driver ended as ${ww?.role}/${ww?.state}, frustration ${ww?.shame.toFixed(1)}; overlap samples ${overlaps}`);
+  check(stuckLong === 0, 'no wrong-way driver sits stuck on the wrong lane for 45 s+');
+  check(overlaps === 0, 'no cars drive into each other around wrong-way drivers');
+}
+
+// 11. Every level: only 1-3 free bays, snatchers race for them, new ones keep opening up.
+for (let li = 0; li < 3; li++) {
+  const { game } = makeGame();
+  game.loadLevel(li, true);
+  const lv = game.level;
+  const startFree = game.bays.filter((b) => !b.occupied && !b.blocked).length;
+  check(startFree === lv.freeBays, `level ${lv.id}: starts with exactly ${lv.freeBays} free (got ${startFree})`);
+  run(game, 3.2);
+  const o = outOfTheWay();
+  teleport(game, o.x, o.z, 0);
+  let noSpotT = 0, worstNoSpot = 0, overlaps = 0;
+  const steals = new Set<number>();
+  let tried = 0;
+  // (Two minutes; on calm level 1, where two snatchers roam a 600 m map, up to four if they haven't found a bay yet.)
+  for (let t = 0; t < 120 || (lv.id === 1 && tried === 0 && steals.size === 0 && t < 240); t += 0.25) {
+    game.player.body.setLinvel({ x: 0, y: 0, z: 0 }, true);
+    run(game, 0.25);
+    const available = game.bays.filter((b) => (!b.occupied && !b.blocked) || b.leaving).length;
+    noSpotT = available === 0 ? noSpotT + 0.25 : 0;
+    worstNoSpot = Math.max(worstNoSpot, noSpotT);
+    for (const c of game.traffic.cars) {
+      if (c.role === 'hunter' && c.state === 'parked') steals.add(c.id);
+      if (c.role === 'hunter' && (c.state === 'signal' || c.state === 'park')) tried++;
+    }
+    overlaps += countOverlaps(game.traffic.cars.filter((c) => c.state !== 'parked' && c.state !== 'leave-wait'));
+    if (game.state !== 'playing') break;
+  }
+  console.log(`      level ${lv.id}: ${steals.size} bays snatched in 2 min, longest spell with no spot in play ${worstNoSpot.toFixed(1)} s, overlaps ${overlaps}`);
+  // Level 1 is the calm one (2 snatchers on a 600 m map): they must at least go for a bay.
+  if (lv.id === 1) check(tried > 0 || steals.size > 0, `level ${lv.id}: snatchers go for bays`);
+  else check(steals.size >= 1, `level ${lv.id}: snatchers grab bays`);
+  check(worstNoSpot < 12, `level ${lv.id}: a new spot opens up soon after the last one goes`);
+  check(overlaps === 0, `level ${lv.id}: no AI cars overlap`);
+}
+
+// 12. Pedestrians: they walk the five-foot ways, cross between parked cars, AI
+//     cars never hit them, honks get a sorry or a scolding, bumping one costs.
+{
+  const { game, counts } = makeGame();
+  game.loadLevel(2, true);
+  run(game, 3.2);
+  // Stand the player behind the longest shop row that has shops across the street.
+  const row = RUNS.filter((r) => r.opposite.length).sort((a, b) => b.len - a.len)[0];
+  const spot = runPoint(row, (row.s0 + row.s1) / 2, row.inner + row.depth + 6);
+  teleport(game, spot.x, spot.z, 0);
+  game.peds.populate(game.level.pedestrians, game.level.pedCross, spot.x, spot.z);
+  const P = game.peds;
+  check(P.peds.length === game.level.pedestrians && P.peds.every((p) => p.y === KERB_H && p.state === 'walk'), `${P.peds.length} pedestrians start on the five-foot ways`);
+  const kinds = new Set(P.peds.map((p) => p.kind));
+  check(kinds.size >= 3, `a mix of walkers (${[...kinds].join(', ')})`);
+  let hits = 0;
+  for (let t = 0; t < 60; t += 0.25) {
+    game.player.body.setLinvel({ x: 0, y: 0, z: 0 }, true);
+    run(game, 0.25);
+    for (const p of P.peds) {
+      for (const c of game.traffic.cars) {
+        if (Math.abs(c.x - p.x) > 4 || Math.abs(c.z - p.z) > 4) continue;
+        const rx = p.x - c.x, rz = p.z - c.z, sn = Math.sin(c.heading), cs = Math.cos(c.heading);
+        if (Math.abs(rx * sn + rz * cs) < c.halfL - 0.08 && Math.abs(rx * cs - rz * sn) < c.halfW - 0.08) hits++;
+      }
+    }
+  }
+  console.log(`      ${P.stats.crossings} street crossings in 60 s, ${P.peds.length} people around, AI-car contacts ${hits}`);
+  check(P.stats.crossings >= 10, 'people cross the street to the shops opposite');
+  check(hits === 0, 'AI cars never drive into pedestrians');
+
+  // Honking: line someone up in front of the car, crossing, and honk.
+  const honkAt = (rude: boolean) => {
+    const p = P.peds.find((q: Ped) => q.state === 'cross' && q.reactCd <= 0 && q.gestureT <= 0);
+    if (!p) return null;
+    p.rude = rude;
+    const c = runPoint(p.run, p.crossS - 7, 0);
+    teleport(game, c.x, c.z, Math.atan2(c.tx, c.tz));
+    run(game, 1 / 60);
+    game.playerHonk();
+    // (Only the nearest few react, so someone else may have been closer.)
+    return p.bubble ? { text: p.bubble, mul: p.mul, gesture: p.gesture } : null;
+  };
+  let rudeR: ReturnType<typeof honkAt> = null, niceR: ReturnType<typeof honkAt> = null;
+  for (let t = 0; t < 60 && !(rudeR && niceR); t += 0.5) {
+    if (!rudeR) rudeR = honkAt(true);
+    else niceR = honkAt(false);
+    run(game, 0.5);
+  }
+  check(!!rudeR && SCOLD_LINES.includes(rudeR.text) && rudeR.gesture === 'scold' && (counts['voice:angry'] ?? 0) > 0, `a rude one stops and scolds you ("${rudeR?.text}")`);
+  check(!!niceR && SORRY_LINES.includes(niceR.text) && niceR.mul > 1.5 && (counts['voice:sorry'] ?? 0) > 0, `a polite one says sorry and hurries ("${niceR?.text}")`);
+
+  // Drive into someone crossing.
+  let bumped = false;
+  for (let t = 0; t < 40 && !bumped; t += 0.5) {
+    const p = P.peds.find((q: Ped) => q.state === 'cross' && q.gestureT <= 0);
+    if (p) {
+      // 4 m up the street from them, in line with where they are across it.
+      const mid = runPoint(p.run, p.crossS, 0);
+      const out = (p.x - mid.x) * mid.nx + (p.z - mid.z) * mid.nz;
+      const c = runPoint(p.run, p.crossS - 4, out);
+      const h = Math.atan2(c.tx, c.tz);
+      teleport(game, c.x, c.z, h);
+      game.player.body.setLinvel({ x: Math.sin(h) * 6, y: 0, z: Math.cos(h) * 6 }, true);
+      run(game, 0.6);
+      bumped = game.stats.bumped > 0;
+    } else run(game, 0.5);
+  }
+  check(bumped && log.some((l) => l.includes('pedestrian')), `hitting a pedestrian is a −100 bump (bumped ${game.stats.bumped})`);
+}
+
+// 13. Tailgaters are just aggressive traffic. One that ends up behind you
+//     while you crawl along honks, flashes and shouts; once you've parked it
+//     drives on, and nobody sits behind your bay honking.
+{
+  const { game, counts } = makeGame();
+  let bay: ReturnType<typeof game.bays.find> = undefined;
+  let lane = LEGAL_EDGES[0], s0 = 0;
+  for (let tries = 0; tries < 40 && !bay; tries++) {
+    game.loadLevel(2, true);
+    const px = game.player.x, pz = game.player.z;
+    lane = LEGAL_EDGES.reduce((a, e) => (projectOnPolyline(e.pts, px, pz).d < projectOnPolyline(a.pts, px, pz).d ? e : a));
+    s0 = alongLane(lane, px, pz);
+    bay = game.bays.find((b) => b.lane === lane.id && b.s > s0 + 30 && b.s < s0 + 90 && !b.blocked && !b.aiAvoid);
+  }
+  check(!!bay, 'found a bay ahead of the start for the tailgater test');
+  if (bay) {
+    (game as unknown as { removeParked(b: typeof bay): void }).removeParked(bay);
+    const place = (x: number, z: number, h: number) => {
+      const b = game.player.body;
+      b.setTranslation({ x, y: 0.55, z }, true);
+      b.setRotation(quatFromHeading(h), true);
+      b.setLinvel({ x: 0, y: 0, z: 0 }, true);
+      b.setAngvel({ x: 0, y: 0, z: 0 }, true);
+    };
+    while (game.state !== 'playing') run(game, FIXED_DT);
+    const tg = tailgaterBehind(game, 25);
+    // Crawl up the street looking for the bay (2 m/s), then swing nose-in.
+    let tailing = false, honks0 = tg.honkCount, said = '';
+    const sEnd = bay.s - 6;
+    for (let s = s0; s < sEnd; s += 2 * FIXED_DT) {
+      const q = lanePoint(lane, s);
+      place(q.x, q.z, Math.atan2(q.tx, q.tz));
+      run(game, FIXED_DT);
+      tailing ||= tg.tailing;
+      if (tg.bubble) said = tg.bubble;
+    }
+    const honked = tg.honkCount - honks0;
+    console.log(`      crawling ${(sEnd - s0).toFixed(0)} m: tailgater on your bumper ${tailing}, honked ${honked}×, said "${said}", stress ${game.stats.stress.toFixed(0)}`);
+    check(tailing && honked >= 2 && said !== '' && game.stats.stress > 0, 'an aggressive driver stuck behind you honks and shouts while you dawdle');
+    const a = lanePoint(lane, sEnd), c = lanePoint(lane, bay.s);
+    const h0 = Math.atan2(a.tx, a.tz), h1 = noseInHeading(bay);
+    const dh = Math.atan2(Math.sin(h1 - h0), Math.cos(h1 - h0));
+    for (let u = 0; u <= 1; u += FIXED_DT / 3) {
+      place((1 - u) ** 2 * a.x + 2 * u * (1 - u) * c.x + u * u * bay.x, (1 - u) ** 2 * a.z + 2 * u * (1 - u) * c.z + u * u * bay.z, h0 + dh * u);
+      run(game, FIXED_DT);
+    }
+    for (let k = 0; k < 600 && game.state === 'playing'; k++) { place(bay.x, bay.z, h1); run(game, FIXED_DT); }
+    check(game.state === 'result', 'parked');
+    const start = { x: tg.x, z: tg.z };
+    // Honks at you: from anyone within 25 m of your bay who is queued behind you or tailgating.
+    let atYou = 0;
+    const horns0 = counts.horn ?? 0;
+    for (let k = 0; k < 80; k++) {
+      const before = new Map(game.traffic.cars.map((x) => [x, x.honkCount]));
+      run(game, 0.25);
+      for (const x of game.traffic.cars) {
+        if (x.honkCount > (before.get(x) ?? 0) && (x.tailing || x.blockedBy === 0) && Math.hypot(x.x - bay.x, x.z - bay.z) < 25) atYou++;
+      }
+    }
+    const moved = Math.hypot(tg.x - start.x, tg.z - start.z);
+    console.log(`      after the win: the tailgater drove on ${moved.toFixed(0)} m (${tg.role}:${tg.state}); honks at you ${atYou} (all horns on the map ${(counts.horn ?? 0) - horns0})`);
+    check(moved > 20 || !game.traffic.cars.includes(tg), 'after you park, the tailgater just drives on');
+    check(atYou === 0, 'and nobody honks at you');
+  }
+}
+
+// 14. Start points: every round starts at one of the real spots (random, any
+//     level), in a legal lane facing with the traffic, nobody waiting behind
+//     you, with a clear road ahead.
+{
+  const pins = MAP_DEF.starts.map((sp) => ({ name: sp.name, ...latLngToXZ(sp.lat, sp.lng) }));
+  for (let i = 0; i < LEVELS.length; i++) {
+    const { game } = makeGame();
+    const seen = new Set<string>();
+    let allOk = true, worst = '';
+    for (let k = 0; k < 8; k++) {
+      game.loadLevel(i, true);
+      const p = game.player;
+      const pin = pins.map((q) => ({ q, d: Math.hypot(p.x - q.x, p.z - q.z) })).sort((a, b) => a.d - b.d)[0];
+      seen.add(pin.q.name);
+      const lane = LEGAL_EDGES.map((e) => ({ e, d: projectOnPolyline(e.pts, p.x, p.z).d })).sort((a, b) => a.d - b.d)[0];
+      const q = lanePoint(lane.e, alongLane(lane.e, p.x, p.z));
+      const aligned = Math.sin(p.heading) * q.tx + Math.cos(p.heading) * q.tz;
+      const dpNear = game.doubleParkers.filter((d) => Math.hypot(d.obstacle.x - p.x, d.obstacle.z - p.z) < 25).length;
+      const carsNear = game.traffic.cars.filter((c) => Math.hypot(c.x - p.x, c.z - p.z) < 30).length;
+      const ok = pin.d < 10 && lane.d < 0.5 && aligned > 0.99 && dpNear === 0 && carsNear === 0;
+      if (!ok) { allOk = false; worst = `${pin.q.name}: ${pin.d.toFixed(1)} m from the pin, lane ${lane.d.toFixed(2)} m, aligned ${aligned.toFixed(2)}, ${dpNear} double-parkers, ${carsNear} cars close`; }
+    }
+    check(allOk, `level ${i + 1}: every start is on one of the real spots, in lane, facing with traffic, nobody behind you${worst ? ` (${worst})` : ''}`);
+    check(seen.size >= 2, `level ${i + 1}: the start is random (${[...seen].join(', ')})`);
+    while (game.state !== 'playing') run(game, FIXED_DT);
+    const p = game.player;
+    const x0 = p.x, z0 = p.z;
+    run(game, 2.5, { throttle: 1, brake: 0, steer: 0, handbrake: false });
+    const moved = Math.hypot(p.x - x0, p.z - z0);
+    // (Traffic is busy now: a car crossing the junction just ahead is fine; the road just mustn't be blocked.)
+    check(moved > 8, `level ${i + 1}: you can drive off from the start (drove ${moved.toFixed(0)} m)`);
+  }
+}
+
+// 15. Flashing your headlights (F), and drivers talking in bubbles over their cars.
+{
+  const { game, counts } = makeGame();
+  game.loadLevel(2, true);
+  run(game, 3.2);
+  const row = RUNS.filter((r) => r.opposite.length).sort((a, b) => b.len - a.len)[0];
+  const spot = runPoint(row, (row.s0 + row.s1) / 2, row.inner + row.depth + 6);
+  teleport(game, spot.x, spot.z, 0);
+  game.peds.populate(game.level.pedestrians, 0.9, spot.x, spot.z);
+  const P = game.peds;
+  const clearCars = (x: number, z: number) => {
+    for (const c of game.traffic.cars.slice()) if (Math.hypot(c.x - x, c.z - z) < 90) game.traffic.remove(c);
+  };
+  /** Put the car `back` metres up the street from where `p` crosses, facing them, at `speed`, and flash. */
+  const flashAt = (p: Ped, back: number, speed: number) => {
+    const c = runPoint(p.run, p.crossS - back, 0);
+    const h = Math.atan2(c.tx, c.tz);
+    teleport(game, c.x, c.z, h);
+    run(game, 1 / 60);
+    game.player.body.setLinvel({ x: Math.sin(h) * speed, y: 0, z: Math.cos(h) * speed }, true);
+    game.playerFlash();
+    game.player.body.setLinvel({ x: 0, y: 0, z: 0 }, true);
+  };
+  const waiting = (q: Ped) => (q.state === 'kerb' || q.state === 'toKerb') && q.reactCd <= 0 && q.gestureT <= 0;
+
+  // Stopped + flash = "go ahead": they wave thanks and cross.
+  let waved: { text: string; gesture: string; crossed: boolean } | null = null;
+  for (let t = 0; t < 60 && !waved; t += 0.5) {
+    const p = P.peds.find((q) => q.state === 'kerb' && waiting(q));
+    if (p) {
+      clearCars(p.x, p.z);
+      p.rude = false;
+      flashAt(p, 10, 0);
+      if (p.bubble && p.gesture === 'wave') {
+        const text = p.bubble;
+        let crossed = false;
+        for (let k = 0; k < 20 && !crossed; k++) { run(game, 0.25); crossed = p.state === 'cross' || p.state === 'onto'; }
+        waved = { text, gesture: 'wave', crossed };
+      }
+    }
+    run(game, 0.7);
+  }
+  check(!!waved && THANKS_LINES.includes(waved.text) && waved.crossed, `stopped + flash = "go ahead": they wave thanks and cross ("${waved?.text}")`);
+
+  // Moving + flash = "coming through": they step back, or hurry if already crossing. Nobody stops to scold.
+  let stepped: string | null = null, hurried: { mul: number; gesture: string; state: string } | null = null;
+  for (let t = 0; t < 60 && !(stepped && hurried); t += 0.5) {
+    const k = P.peds.find(waiting);
+    if (!stepped && k) {
+      clearCars(k.x, k.z);
+      k.rude = false;
+      k.bubble = null;
+      flashAt(k, 12, 6);
+      if (k.bubble && k.state === 'back' && k.gesture !== 'scold') stepped = k.bubble;
+    }
+    run(game, 0.7);
+    const c = P.peds.find((q) => q.state === 'cross' && q.reactCd <= 0 && q.gestureT <= 0);
+    if (!hurried && c) {
+      c.rude = true;
+      c.bubble = null;
+      flashAt(c, 12, 6);
+      // (Only the nearest few in the beam react: someone else may have been closer.)
+      if (c.bubble) hurried = { mul: c.mul, gesture: c.gesture, state: c.state };
+    }
+    run(game, 0.7);
+  }
+  check(!!stepped, `moving + flash = "coming through": people at the kerb step back ("${stepped}")`);
+  check(!!hurried && hurried.mul >= 1.8 && hurried.gesture !== 'scold' && hurried.state === 'cross', `and even rude ones already crossing hurry instead of stopping to scold (×${hurried?.mul})`);
+
+  // A car waiting to pull out of a bay: flash it out.
+  const p0 = { x: game.player.x, z: game.player.z };
+  (game as unknown as { startLeaver(a: number, b: number): void }).startLeaver(0, 200);
+  const lv = game.traffic.cars.find((c) => c.role === 'leaver' && c.state === 'leave-wait');
+  if (lv && lv.bay) {
+    clearCars(lv.x + 200, lv.z + 200);
+    // Stop in the lane 10 m short of the bay, facing it.
+    const b = lv.bay;
+    const q = lanePoint(EDGES[b.lane], b.s);
+    teleport(game, q.x - q.tx * 10, q.z - q.tz * 10, Math.atan2(q.tx, q.tz));
+    run(game, 1 / 60);
+    game.playerFlash();
+    run(game, 0.3);
+    check(lv.state === 'leave-out' && lv.bubble !== null && lv.bubbleKind === 'sorry', `a car waiting to pull out goes as soon as you flash it ("${lv.bubble}", ${lv.state} after 0.3 s instead of 2+ s)`);
+  } else check(false, `a leaver started near (${p0.x.toFixed(0)}, ${p0.z.toFixed(0)})`);
+}
+
+// 16. Drivers talk in bubbles over their cars, never in the middle of the screen.
+{
+  const { game } = makeGame();
+  game.loadLevel(2, true);
+  run(game, 3.2);
+  const tg = tailgaterBehind(game, 20);
+  const before = log.length;
+  let talking = 0, said = '';
+  for (let t = 0; t < 20; t += 0.25) {
+    game.player.body.setLinvel({ x: 0, y: 0, z: 0 }, true);
+    run(game, 0.25);
+    if (tg.bubble) { talking++; said = tg.bubble; }
+  }
+  const quoted = log.slice(before).filter((l) => l.includes('"'));
+  check(talking > 0, `the tailgater behind you shouts from its own car ("${said}")`);
+  check(quoted.length === 0, `no driver lines in the middle of the screen (${quoted.length ? quoted[0] : 'none'})`);
+  const sp = game.speakers(1);
+  check(sp.some((s) => s.pin && s.key.startsWith('c')), 'speech bubbles come with the car that is talking');
+}
+
+// 17. The map's real businesses (OpenStreetMap) on their own shop lots.
+{
+  const plan = shopSignPlan();
+  const eats = (p: { cat: string }) => ['food', 'cafe', 'fastfood', 'bar'].includes(p.cat);
+  const food = plan.placed.filter(eats).length, foodAll = food + plan.missing.filter(eats).length;
+  console.log(`      ${plan.placed.length} of ${plan.inArea} mapped businesses on a signboard (${plan.upstairs.length} upstairs); missing: ${plan.missing.map((p) => p.name).join(', ') || 'none'}`);
+  check(plan.placed.length >= plan.inArea * 0.9, `most real shops get their sign (${plan.placed.length}/${plan.inArea})`);
+  check(food === foodAll, `every restaurant, café and bar is on a signboard (${food}/${foodAll})`);
+}
+
+// 18. Banging into cars: they get shoved, rock on their springs, and somebody reacts.
+{
+  const { game, physics, counts } = makeGame();
+  game.loadLevel(0, true);
+  run(game, 3.2);
+  const hit = (x: number, z: number, h: number, v: number) => {
+    teleport(game, x, z, h);
+    game.player.body.setLinvel({ x: Math.sin(h) * v, y: 0, z: Math.cos(h) * v }, true);
+  };
+  // A parked car, rammed nose-on at 25 km/h.
+  const bay = game.bays.find((b) => b.parked && !b.blocked && !b.aiAvoid)!;
+  const pc = bay.parked!;
+  const home = { x: pc.x, z: pc.z };
+  hit(bay.x - bay.ux * 7.5, bay.z - bay.uz * 7.5, noseInHeading(bay), 7);
+  let rock = 0;
+  for (let k = 0; k < 90; k++) {
+    run(game, FIXED_DT);
+    const sh = (game as unknown as { shoves: Map<object, { roll: number; pitch: number }> }).shoves.get(bay);
+    if (sh) rock = Math.max(rock, Math.abs(sh.roll) + Math.abs(sh.pitch));
+  }
+  const moved = Math.hypot(pc.x - home.x, pc.z - home.z);
+  const col = physics.world.getCollider(pc.colliderHandle).translation();
+  console.log(`      parked car: shoved ${moved.toFixed(2)} m, rocked ${(rock * 57.3).toFixed(1)}°, alarms ${counts.alarm ?? 0}`);
+  check(moved > 0.1 && moved <= 0.81 && rock > 0.02 && Math.hypot(col.x - pc.x, col.z - pc.z) < 0.01, 'a rammed parked car gets shoved (a little), rocks, and its collider moves with it');
+  check((counts.alarm ?? 0) >= 1, 'and its alarm goes off');
+
+  // An AI car waiting in its lane, rammed from behind at 32 km/h.
+  const e = EDGES.find((x) => !x.wrongWay && x.oneway && x.len > 80)!;
+  const at = lanePoint(e, 40);
+  for (const c of game.traffic.cars.slice()) if (Math.hypot(c.x - at.x, c.z - at.z) < 50) game.traffic.remove(c);
+  const ai = game.traffic.spawnOnLane(e.id, 40);
+  ai.speed = 0;
+  ai.knockT = 3; // sitting still so we're sure to reach it
+  const q = lanePoint(e, 33);
+  const a0 = { x: ai.x, z: ai.z }, honks = ai.honkCount;
+  hit(q.x, q.z, Math.atan2(q.tx, q.tz), 9);
+  let aiRock = 0;
+  for (let k = 0; k < 90; k++) { run(game, FIXED_DT); aiRock = Math.max(aiRock, Math.abs(ai.tiltPitch) + Math.abs(ai.tiltRoll)); }
+  const pushed = Math.hypot(ai.x - a0.x, ai.z - a0.z);
+  console.log(`      AI car: shoved ${pushed.toFixed(2)} m, rocked ${(aiRock * 57.3).toFixed(1)}°, honked ${ai.honkCount - honks}×, "${ai.bubble}"`);
+  check(pushed > 0.5 && aiRock > 0.02, 'a rammed AI car gets shoved and rocks');
+  check(ai.honkCount > honks && !!ai.bubble, 'and the driver honks and yells at you');
+  check(countOverlaps(game.traffic.cars) === 0, 'shoved cars never end up inside other cars');
+
+  // A double-parker, rammed from behind (if the run-up clips a parked car first, try the next one).
+  let dpMoved = 0, meshOk = false;
+  for (const dp of game.doubleParkers.slice(0, 4)) {
+    const o = dp.obstacle, d0 = { x: o.x, z: o.z };
+    // From behind, 0.6 m out toward the middle of the lane so you don't clip the parked cars it's beside.
+    const mid = lanePoint(EDGES[dp.lane], dp.s);
+    const ml = Math.hypot(mid.x - o.x, mid.z - o.z) || 1;
+    const sx = ((mid.x - o.x) / ml) * 0.6, sz = ((mid.z - o.z) / ml) * 0.6;
+    hit(o.x + sx - Math.sin(o.heading) * 7, o.z + sz - Math.cos(o.heading) * 7, o.heading, 8);
+    run(game, 1.5);
+    dpMoved = Math.hypot(o.x - d0.x, o.z - d0.z);
+    meshOk = Math.hypot(dp.mesh.root.position.x - o.x, dp.mesh.root.position.z - o.z) < 0.01;
+    if (dpMoved > 0.1) break;
+  }
+  check(dpMoved > 0.1 && dpMoved <= 0.81 && meshOk, `a rammed double-parker shifts too (${dpMoved.toFixed(2)} m), and traffic sees where it now is`);
+}
+
+// 19. Random traffic jams: something stops in a lane, a queue builds up behind
+//     it (and honks), honking at it hurries it up, and when it clears traffic gets going again.
+{
+  const { game, counts } = makeGame();
+  game.loadLevel(1, true);
+  run(game, 3.2);
+  const o = outOfTheWay();
+  teleport(game, o.x, o.z, 0);
+  run(game, FIXED_DT); // (so the game knows where you now are)
+  (game as unknown as { jamT: number }).jamT = Infinity; // just the one we start here
+  const before = game.traffic.cars.length;
+  // Like in a round: somewhere 45-170 m from you.
+  let jam = null as ReturnType<typeof game.jams.start>;
+  for (let k = 0; k < 10 && !jam; k++) jam = game.jams.start(game.player.x, game.player.z, { kind: 'lorry', queue: 5 });
+  const inLane = jam ? game.traffic.cars.filter((c) => c.path.currentTag === jam!.lane).length : 0;
+  check(!!jam && inLane >= 3, `a jam starts with a queue already behind it (${jam?.kind} on ${jam?.street}, ${jam?.queued} added, ${inLane} in the lane)`);
+  // Its queue borrows far-off cars, out of sight: otherwise every jam would add ~6 cars to the streets.
+  check(game.traffic.cars.length <= before + 1, `jams don't flood the streets with extra cars (${before} -> ${game.traffic.cars.length})`);
+  if (jam) {
+    const lane = jam.lane;
+    const horns0 = counts.horn ?? 0;
+    jam.t = 1e9; // hold it while we look
+    run(game, 15);
+    const stuckBehind = game.traffic.cars.filter((c) => c.path.currentTag === lane && c.speed < 0.2);
+    check(stuckBehind.length >= 3 && (counts.horn ?? 0) > horns0, `traffic queues behind it and honks (${stuckBehind.length} stopped, ${(counts.horn ?? 0) - horns0} horns)`);
+    check(countOverlaps(game.traffic.cars) === 0, 'nobody drives into the jam or each other');
+    // Honk at it from right behind.
+    const b = jam.blockers[0];
+    const e = EDGES[lane];
+    const q = lanePoint(e, b.s - b.type.length / 2 - 9);
+    for (const c of game.traffic.cars.slice()) if (Math.hypot(c.x - q.x, c.z - q.z) < 6) game.traffic.remove(c);
+    teleport(game, q.x, q.z, Math.atan2(q.tx, q.tz));
+    jam.t = 40;
+    run(game, FIXED_DT);
+    game.playerHonk();
+    check(jam.t < 37 && !!b.bubble, `honking at it hurries it up (40 -> ${jam.t.toFixed(0)} s), and the driver answers back ("${b.bubble}")`);
+    // Let it clear.
+    teleport(game, o.x, o.z, 0);
+    jam.t = 0.1;
+    const queue = stuckBehind.filter((c) => game.traffic.cars.includes(c));
+    const start = queue.map((c) => ({ x: c.x, z: c.z }));
+    run(game, 25);
+    const moved = queue.filter((c, i) => !game.traffic.cars.includes(c) || Math.hypot(c.x - start[i].x, c.z - start[i].z) > 15).length;
+    check(!game.jams.active.includes(jam) && moved >= Math.min(3, queue.length), `when it clears, the lorry drives off and the queue gets going (${moved}/${queue.length} moved on)`);
+  }
+  // And on their own, jams keep coming during a round.
+  const { game: g2, counts: c2 } = makeGame();
+  g2.loadLevel(2, true);
+  void c2;
+  let seen = 0;
+  const ids = new Set<number>();
+  for (let t = 0; t < 120; t += 1) { run(g2, 1); for (const j of g2.jams.active) ids.add(j.id); }
+  seen = ids.size;
+  check(seen >= 2, `random jams show up during a round (${seen} in 2 minutes on level 3)`);
+}
+
+// 20. Switching maps (the home screen): everything derived from the map is rebuilt, nothing stale is left.
+{
+  const other = MAPS.find((m) => m.id !== mapId)!;
+  const lanes0 = EDGES.length, runs0 = RUNS.length;
+  setMap(other.id);
+  const switched = MAP_DEF === other && MAP === other.data && EDGES.length !== lanes0 && RUNS.length !== runs0 && RUNS.every((r) => r.seg < MAP.segments.length);
+  check(switched, `switching to ${other.name} rebuilds the lanes and five-foot ways (${lanes0} -> ${EDGES.length} lanes, ${runs0} -> ${RUNS.length} walkways)`);
+  const { game } = makeGame();
+  game.loadLevel(1, true);
+  const pins = other.starts.map((sp) => latLngToXZ(sp.lat, sp.lng));
+  const atStart = pins.some((p) => Math.hypot(p.x - game.player.x, p.z - game.player.z) < 25);
+  run(game, 20);
+  const legal = game.traffic.cars.every((c) => { const e = EDGES[c.path.currentTag]; return !e || c.role === 'wrongway' || !e.wrongWay; });
+  const inMap = game.traffic.cars.every((c) => c.x > MAP.bounds.x0 - 5 && c.x < MAP.bounds.x1 + 5 && c.z > MAP.bounds.z0 - 5 && c.z < MAP.bounds.z1 + 5);
+  check(atStart && legal && inMap && game.state === 'playing', `a round on ${other.name} starts at one of its own start points, traffic drives its streets (${game.traffic.cars.length} cars)`);
+  setMap(mapId);
+  check(EDGES.length === lanes0 && RUNS.length === runs0, `and switching back to ${MAP_DEF.name} gives the same map again`);
+}
+
+// 21. Nightmare (level 4): wall-to-wall traffic, slow drivers, jams everywhere.
+//     Slow drivers crawl and stop to peer at the shops, traffic behind them
+//     toots, honking hurries them up; and with all that the streets still
+//     never lock up for good.
+{
+  const NM = LEVELS.findIndex((l) => l.name === 'Nightmare');
+  const nm = LEVELS[NM];
+  const { game, counts } = makeGame();
+  game.loadLevel(NM, true);
+  const slow = game.traffic.cars.filter((c) => c.slow);
+  console.log(`      Nightmare start: ${game.traffic.cars.length} AI, ${slow.length} slow, ${game.traffic.cars.filter((c) => c.aggressive).length} tailgaters, ${game.doubleParkers.length} double-parkers, ${game.freeCount} free bay`);
+  check(NM === LEVELS.length - 1 && nm.cruisers > LEVELS[NM - 1].cruisers && nm.jamMax > LEVELS[NM - 1].jamMax && nm.doubleParkers > LEVELS[NM - 1].doubleParkers && nm.slowDrivers > 0,
+    'Nightmare is the last level, with more cars, jams and double-parkers than Dinner Rush, plus slow drivers');
+  check(game.traffic.cars.length >= nm.cruisers + nm.hunters && game.doubleParkers.length >= nm.doubleParkers * 0.85, `the streets fill up (${game.traffic.cars.length} cars, ${game.doubleParkers.length}/${nm.doubleParkers} double-parkers)`);
+  check(slow.length === nm.slowDrivers && slow.every((c) => !c.aggressive && c.role === 'cruiser'), `${nm.slowDrivers} slow drivers mixed into the traffic`);
+
+  // Through traffic never turns into a dead end when it has a choice.
+  let intoDead = 0, choices = 0;
+  for (const e of LEGAL_EDGES) {
+    const opts = outgoing(e.to).filter((o) => !(o.seg === e.seg && o.to === e.from));
+    if (!opts.some((o) => !isDeadEnd(o.id)) || !opts.some((o) => isDeadEnd(o.id))) continue;
+    choices++;
+    for (let k = 0; k < 20; k++) if (isDeadEnd(nextEdge(e)!.id)) intoDead++;
+  }
+  check(intoDead === 0, `through traffic doesn't turn into dead ends (${choices} junctions with a dead end off them)`);
+
+  // Out of everyone's way, let it run: slow drivers crawl, jams come and go, nothing freezes.
+  run(game, 3.2);
+  const o = openGround();
+  teleport(game, o.x, o.z, 0);
+  const seen = new Map<number, { x: number; z: number; t: number }[]>();
+  const jams = new Set<number>();
+  let t = 0, peered = 0, overlaps = 0, maxCars = 0, frozen = 0, frozenAt = '';
+  let slowV = 0, slowN = 0, restV = 0, restN = 0;
+  const peering = new Set<number>();
+  while (t < 180) {
+    run(game, 0.5);
+    t += 0.5;
+    for (const j of game.jams.active) jams.add(j.id);
+    maxCars = Math.max(maxCars, game.traffic.cars.length);
+    for (const c of game.traffic.cars) {
+      if (c.slow && c.peerT > 0) peering.add(c.id);
+      if (c.state === 'cruise' && c.blockedBy === -1 && c.knockT <= 0) {
+        if (c.slow && c.hurryT <= 0 && c.peerT <= 0) { slowV += c.speed; slowN++; } else if (!c.slow && c.role === 'cruiser') { restV += c.speed; restN++; }
+      }
+      const h = seen.get(c.id) ?? [];
+      h.push({ x: c.x, z: c.z, t });
+      while (h[0].t < t - 120) h.shift();
+      seen.set(c.id, h);
+      if (c.state === 'cruise' && h[0].t <= t - 119.5 && h.every((p) => Math.hypot(p.x - c.x, p.z - c.z) < 3)) {
+        frozen++;
+        frozenAt = `${EDGES[c.path.currentTag]?.name} (${c.x.toFixed(0)}, ${c.z.toFixed(0)})`;
+      }
+    }
+    overlaps += countOverlaps(game.traffic.cars.filter((c) => c.state !== 'parked' && c.state !== 'leave-wait'));
+  }
+  peered = peering.size;
+  const kmh = (v: number, n: number) => (n ? (v / n) * 3.6 : 0);
+  console.log(`      3 min: ${jams.size} jams, up to ${maxCars} cars, horns ${counts.horn ?? 0}; open road: slow drivers ${kmh(slowV, slowN).toFixed(0)} km/h vs ${kmh(restV, restN).toFixed(0)} km/h, ${peered} stopped to peer`);
+  check(kmh(slowV, slowN) < 0.6 * kmh(restV, restN) && peered >= 3, 'slow drivers crawl along and stop now and then to peer at the shops');
+  check(jams.size >= 5, `jams everywhere (${jams.size} in 3 minutes)`);
+  check(maxCars <= nm.cruisers + nm.hunters + 20, `extra cars (pulled out of bays, jam lorries) don't pile up forever (max ${maxCars})`);
+  check(overlaps === 0, 'AI cars never overlap');
+  check(frozen === 0, `no car is stuck in the same spot for 2 minutes${frozen ? ` (${frozen} samples, e.g. ${frozenAt})` : ''}`);
+}
+
+// 22. Slow drivers up close: traffic behind toots at them, honking hurries them up.
+{
+  const { game } = makeGame();
+  game.loadLevel(LEVELS.findIndex((l) => l.name === 'Nightmare'), true);
+  (game as unknown as { jamT: number }).jamT = Infinity;
+  (game as unknown as { leaverT: number }).leaverT = Infinity;
+  run(game, 3.2);
+  const lane = LEGAL_EDGES.filter((e) => e.oneway && !isDeadEnd(e.id)).sort((a, b) => b.len - a.len)[0];
+  const clearAll = () => {
+    for (const c of game.traffic.cars.slice()) game.traffic.remove(c);
+    for (const d of game.doubleParkers.slice()) (game as unknown as { removeDoubleParker(id: number): void }).removeDoubleParker(d.obstacle.id);
+  };
+  const makeSlow = (s: number) => {
+    const c = game.traffic.spawnOnLane(lane.id, s);
+    c.slow = true;
+    c.aggressive = false;
+    c.speedMul = 0.35;
+    c.gapPref = 2.2;
+    c.peerCd = 99; // no stopping for this bit
+    return c;
+  };
+  // Watch from inside a building nearby (no building colliders in the tests): close
+  // enough that nothing gets recycled away, and nowhere near a bay (that would be a win).
+  const lm = lanePoint(lane, lane.len / 2);
+  const spot = MAP.buildings.filter((b) => b.play).map((b) => ({
+    x: b.pts.reduce((a, p) => a + p[0], 0) / b.pts.length, z: b.pts.reduce((a, p) => a + p[1], 0) / b.pts.length,
+  })).filter((c) => MAP.bays.every((b) => Math.hypot(b.x - c.x, b.z - c.z) > 12))
+    .sort((a, b) => Math.hypot(a.x - lm.x, a.z - lm.z) - Math.hypot(b.x - lm.x, b.z - lm.z))[0];
+  teleport(game, spot.x, spot.z, 0);
+  run(game, FIXED_DT);
+  clearAll();
+  const slowCar = makeSlow(16);
+  const behind = game.traffic.spawnOnLane(lane.id, 6);
+  let toots = 0;
+  const h0 = behind.honkCount;
+  for (let t = 0; t < 12 && game.traffic.cars.includes(behind) && behind.path.currentTag === lane.id; t += 0.5) {
+    run(game, 0.5);
+    toots = behind.honkCount - h0;
+  }
+  check(toots > 0, `stuck crawling behind a slow driver on ${lane.name}, the car behind toots (${toots} times)`);
+  // You, right behind one: honk.
+  clearAll();
+  const s2 = makeSlow(lane.len / 2);
+  const q = lanePoint(lane, lane.len / 2 - 10);
+  teleport(game, q.x, q.z, Math.atan2(q.tx, q.tz));
+  run(game, FIXED_DT);
+  const v0 = s2.speed;
+  game.playerHonk();
+  check(game.state === 'playing' && s2.hurryT > 0 && !!s2.bubble && !!game.playerBubble, `honk at a slow driver and it hurries up ("${s2.bubble}"; you: "${game.playerBubble}")`);
+  run(game, 3);
+  check(s2.speed > v0 + 1, `and actually speeds up (${(v0 * 3.6).toFixed(0)} -> ${(s2.speed * 3.6).toFixed(0)} km/h)`);
+  void slowCar;
+}
+
+console.log('\nRecent popups:', log.slice(-6).join(' | '));
+console.log(failures === 0 ? '\nALL PASS' : `\n${failures} FAILURE(S)`);
+if (failures) throw new Error('smoke test failed');

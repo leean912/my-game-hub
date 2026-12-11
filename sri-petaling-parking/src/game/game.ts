@@ -1,0 +1,1086 @@
+import type * as THREE from 'three';
+import type { Physics, ColliderTag } from '../core/physics.ts';
+import { chance, clamp, pick, quatFromHeading, rand, shuffle, wrapAngle } from '../core/math.ts';
+import { PlayerCar, NO_CONTROLS, type CarControls } from '../vehicle/playerCar.ts';
+import { PED_ID_BASE, SKID_DECEL, TILT_W, TILT_ZETA, Traffic, overlapDepth, type AICar, type Obstacle, type PlayerInfo } from '../ai/traffic.ts';
+import { ParkedInstances, buildCarMesh, disposeCarMesh, setLights, type CarMesh } from '../vehicle/carMesh.ts';
+import { CAR_COLORS, carHeight, randomCarType, type CarType } from '../vehicle/carTypes.ts';
+import { bayLocal, createBays, inBay, noseInHeading, type Bay } from '../world/bays.ts';
+import { BAY_DEPTH, MAP, MAP_DEF, ROADS } from '../world/mapData.ts';
+import type { MapDef } from '../world/maps.ts';
+import { EDGES, LEGAL_EDGES, lanePoint } from '../ai/roadGraph.ts';
+import { LEVELS, type LevelDef } from './levels.ts';
+import { startSpawn } from '../world/startPoints.ts';
+import { Pedestrians, type Ped, type VoiceKind } from '../ai/pedestrians.ts';
+import { PedInstances } from '../world/pedMesh.ts';
+import { JAM_LABEL, Jams, type Jam } from './jams.ts';
+
+export type GameState = 'menu' | 'countdown' | 'playing' | 'paused' | 'result';
+export type SoundName = 'crash' | 'success' | 'fail' | 'count' | 'go' | 'stolen' | 'freed';
+export type PopupKind = 'good' | 'bad' | 'info' | 'warn';
+
+/** Side effects the game asks for. The browser wires these to the HUD and audio. */
+export interface GameEvents {
+  popup(text: string, kind: PopupKind, big?: boolean): void;
+  sound(name: SoundName, intensity?: number): void;
+  horn(x: number, z: number, duration: number, pitch: number): void;
+  /** A pedestrian said something (scolding, sorry, a yelp). */
+  voice(kind: VoiceKind, x: number, z: number, pitch: number): void;
+  /** A parked car you rammed: its alarm goes off. */
+  alarm(x: number, z: number): void;
+  stateChanged(state: GameState): void;
+}
+
+/** Someone saying something right now, for the speech-bubble layer. */
+export interface Speaker {
+  key: string;
+  /** Where the bubble's tail points (world position, above the head or roof). */
+  x: number;
+  y: number;
+  z: number;
+  text: string;
+  /** angry = red, sorry = green (polite / thanks), player = what you say. */
+  kind: 'angry' | 'sorry' | 'player';
+  /** Seconds left (the bubble fades out at the end). */
+  life: number;
+  /** A driver: keep the bubble on screen, pinned to the edge, while the car is off-screen nearby. */
+  pin: boolean;
+}
+
+export interface DoubleParker {
+  /** Lane it's stopped in, how far along, and which side it hugs (+1 left). */
+  lane: number;
+  s: number;
+  side: 1 | -1;
+  obstacle: Obstacle;
+  mesh: CarMesh;
+  colliderHandle: number;
+  type: CarType;
+}
+
+/** A parked car or double-parker you've rammed: still sliding and/or rocking on its springs. */
+interface Shove {
+  bay?: Bay;
+  dp?: DoubleParker;
+  type: CarType;
+  x: number;
+  z: number;
+  h: number;
+  vx: number;
+  vz: number;
+  w: number;
+  roll: number;
+  pitch: number;
+  vr: number;
+  vp: number;
+}
+
+/** A rammed parked car moves at most this far from where it was parked (m), and turns at most this much. */
+const MAX_PUSH = 0.8;
+const MAX_TWIST = 0.18;
+/** How far a shoved car may scrape into a neighbour as it slides past (m). */
+const SCRAPE = 0.12;
+
+export interface ResultInfo {
+  win: boolean;
+  title: string;
+  reason: string;
+  total: number;
+  stars: number;
+  lines: { label: string; value: number }[];
+  best: number;
+  newBest: boolean;
+  /** Seconds it took to park, and the best (lowest) time on this level. 0 = none. */
+  time: number;
+  bestTime: number;
+  newBestTime: boolean;
+}
+
+/** m:ss.s */
+export function fmtTime(t: number) {
+  const m = Math.floor(t / 60);
+  const s = t - m * 60;
+  return `${m}:${s < 10 ? '0' : ''}${s.toFixed(1)}`;
+}
+
+/** Time bonus: 1500 points for an instant park, 10 fewer per second, never below 0. */
+const timeBonus = (t: number) => Math.max(0, Math.round(1500 - t * 10));
+
+export const SCRATCH_FORCE = 22000;
+const PARK_HOLD = 1.0;
+const PARK_MAX_ANGLE = 10;
+const PARK_MAX_SPEED = 0.3;
+
+const HONKER_LINES = ['Eh, move la!', 'Jalan la bro!', 'Aiyo, park or not?', 'Cepat sikit!', 'Green light already!', 'Ini jalan bapak you ka?'];
+// What other drivers say (in speech bubbles over their cars).
+const BLOCKED_LINES = ['Oi! Gerak la!', 'Tidur ke?', 'Move la bro!', 'Jalan la!', 'Aiyo, block jalan pulak…'];
+const PED_HONK_LINES = ['Lintas cepat sikit!', 'Tengok kiri kanan la!', 'Aiyo, jalan la!'];
+const DP_LINES = ['Siapa park sini?!', 'Double park lagi!', 'Alihkan kereta la!'];
+const WRONGWAY_HONK_LINES = ['Bagi la jalan!', 'Shortcut je!', 'Tepi sikit!'];
+const STOLEN_LINES = ['Siapa cepat dia dapat!', 'Sorry bro, my spot!', 'Hehe, rezeki!'];
+const FOILED_LINES = ['Cis!', 'Aiya, kena potong…', 'Lain kali!'];
+const RETREAT_LINES = ['Ok lah, ok lah…', 'Aiyo, I reverse la', 'Sorry, sorry!'];
+const RAMMED_LINES = ['Woi! Langgar kereta aku!', 'Buta ke?!', 'Aiyoyo, my car!', 'Bayar ganti rugi!', 'Tengok depan la!', 'Lesen beli ke?!'];
+const WITNESS_LINES = ['Eh! Kereta orang tu!', 'Aiyo, langgar kereta!', 'Woi, hati-hati la!', 'Siapa punya kereta tu?!'];
+/** What you shout at a slow driver crawling along in front of you when you honk. */
+const PLAYER_SLOW_LINES = ['Cepat sikit la!', 'Jalan la, uncle!', 'Gerak la!', 'Nak parking ke tak?!'];
+/** What you shout at a wrong-way driver when you honk. */
+const PLAYER_WRONGWAY_LINES = ['Balik la! Wrong way!', 'Lawan arus! Undur!', 'One-way la bro!'];
+
+export class Game {
+  state: GameState = 'menu';
+  levelIndex = 0;
+  level: LevelDef = LEVELS[0];
+  /** The round's clock: counts up from 0 once the countdown says JOM. */
+  elapsed = 0;
+  countdown = 0;
+  bays: Bay[] = [];
+  readonly player: PlayerCar;
+  readonly traffic: Traffic;
+  /** Random traffic jams (lorry unloading, breakdown, accident). */
+  readonly jams: Jams;
+  readonly parkedInst: ParkedInstances;
+  readonly peds: Pedestrians;
+  readonly pedInst: PedInstances;
+  doubleParkers: DoubleParker[] = [];
+  stats = { scratches: 0, damage: 0, stress: 0, sentBack: 0, bumped: 0 };
+  park = { bay: null as Bay | null, hold: 0, status: '', angleErr: 0 };
+  nearestFree: Bay | null = null;
+  freeCount = 0;
+  wrongWay = false;
+  result: ResultInfo | null = null;
+  /** Debug: stop the clock. */
+  infiniteTime = false;
+
+  private physics: Physics;
+  private scene: THREE.Object3D;
+  private events: GameEvents;
+  private dpObstacles: Obstacle[] = [];
+  private extraObs: Obstacle[] = [];
+  private scratchCd = 0;
+  private crashSoundCd = 0;
+  private leaverT = 0;
+  private lawanArusT = 0; // countdown to the next wrong-way NPC
+  private replenishT = 0;
+  private huntWarnCd = 0;
+  private lastCount = 0;
+  /** What you're saying (speech bubble over your car). */
+  playerBubble: string | null = null;
+  private playerBubbleT = 0;
+  private flashCd = 0;
+  private speakerList: Speaker[] = [];
+  /** Cars you've rammed that are still sliding / rocking, where each was before, and cooldowns. */
+  private shoves = new Map<Bay | DoubleParker, Shove>();
+  private homes = new Map<Bay | DoubleParker, { x: number; z: number; h: number }>();
+  private knockCd = new Map<object, number>();
+  private alarmCd = new Map<object, number>();
+  private simTime = 0;
+  /** Countdown to the next random traffic jam. */
+  private jamT = 0;
+  /** Player's velocity going into this physics step (the contact response has already changed it after). */
+  private preVx = 0;
+  private preVz = 0;
+
+  constructor(physics: Physics, scene: THREE.Object3D, events: GameEvents) {
+    this.physics = physics;
+    this.scene = scene;
+    this.events = events;
+    this.player = new PlayerCar(physics);
+    scene.add(this.player.object);
+    this.parkedInst = new ParkedInstances(createBays().length);
+    scene.add(this.parkedInst.group);
+    this.traffic = new Traffic(physics, scene, {
+      horn: (car, d, p) => this.onHorn(car, d, p),
+      stolen: (bay, car) => this.onStolen(bay, car),
+      aborted: (bay, car) => this.onAborted(bay, car),
+      leaving: (bay) => this.onLeaving(bay),
+      bayFreed: () => {},
+      wrongWayEntered: (car, street) => this.onWrongWayEntered(car, street),
+      wrongWayRetreat: (car, byPlayer) => this.onWrongWayRetreat(car, byPlayer),
+      hunting: (bay, car) => this.onHunting(bay, car),
+      doubleParkerGivesUp: (id) => this.removeDoubleParker(id),
+      honkerStress: (amount) => {
+        if (this.state === 'playing') this.stats.stress = Math.min(100, this.stats.stress + amount);
+      },
+      // Drivers sound a bit lower and muffled (they're inside their cars).
+      settled: (car, bay) => this.parkSnatcher(car, bay),
+      said: (car, kind) => this.events.voice(kind, car.x, car.z, 0.78 + (car.id % 5) * 0.05),
+    });
+    this.jams = new Jams(scene, physics, this.traffic, {
+      started: (j) => this.onJamStarted(j),
+      cleared: (j) => this.onJamCleared(j),
+      said: (x, z, kind) => this.events.voice(kind, x, z, 0.82),
+    });
+    this.peds = new Pedestrians({
+      said: (p, kind) => this.events.voice(kind, p.x, p.z, p.voice),
+      bumped: (p, hard) => this.onPedBumped(p, hard),
+    });
+    this.pedInst = new PedInstances(140);
+    scene.add(this.pedInst.group);
+  }
+
+  // ---------------------------------------------------------------- setup
+
+  /** Build a fresh round. `countdown` = false leaves it idling behind the menu. */
+  loadLevel(index: number, countdown: boolean) {
+    this.levelIndex = clamp(index, 0, LEVELS.length - 1);
+    this.level = LEVELS[this.levelIndex];
+    this.clearRound();
+
+    this.bays = createBays();
+    this.traffic.setBays(this.bays);
+    // Every round starts at one of the real start points, picked at random.
+    const spawn = startSpawn(pick(MAP_DEF.starts)) ?? pick(MAP.spawns);
+    this.player.reset(spawn.x, spawn.z, spawn.heading);
+
+    // Every bay is taken except a handful, spread out and not right at the start.
+    for (const b of this.bays) this.addParked(b);
+    const opened: Bay[] = [];
+    for (const b of shuffle(this.bays.slice())) {
+      if (opened.length >= this.level.freeBays) break;
+      if (Math.hypot(b.x - spawn.x, b.z - spawn.z) < 80) continue;
+      if (opened.some((o) => Math.hypot(o.x - b.x, o.z - b.z) < 70)) continue;
+      this.removeParked(b);
+      opened.push(b);
+    }
+    this.placeDoubleParkers(this.level.doubleParkers);
+    // Behind the menu nobody is driving: wait in a bay near the start instead of
+    // sitting in the lane, where the traffic would queue up behind an empty car.
+    if (!countdown) this.parkPlayerNear(spawn.x, spawn.z);
+    this.parkedInst.flush();
+
+    this.traffic.setAggression(this.level.aggression);
+    // The first jam a little while into the round (none behind the menu).
+    this.jamT = countdown ? this.level.jamFirst * rand(0.75, 1.25) : Infinity;
+    this.traffic.setTailgaters(this.level.tailgaters);
+    this.traffic.setSlowDrivers(this.level.slowDrivers);
+    this.traffic.spawnInitial(this.level.cruisers, this.level.hunters, spawn);
+    this.peds.setBays(this.bays);
+    this.peds.populate(this.level.pedestrians, this.level.pedCross, spawn.x, spawn.z);
+
+    this.stats = { scratches: 0, damage: 0, stress: 0, sentBack: 0, bumped: 0 };
+    this.park = { bay: null, hold: 0, status: '', angleErr: 0 };
+    this.elapsed = 0;
+    this.countdown = 3;
+    this.lastCount = 4;
+    this.leaverT = this.level.leaverEvery * rand(0.4, 0.8);
+    this.replenishT = 0;
+    this.huntWarnCd = 0;
+    this.lawanArusT = rand(6, 10); // first one shows up early
+    this.result = null;
+    this.updateNearestFree();
+    this.setState(countdown ? 'countdown' : 'menu');
+  }
+
+  private clearRound() {
+    this.jams.clear();
+    this.shoves.clear();
+    this.homes.clear();
+    this.knockCd.clear();
+    this.alarmCd.clear();
+    this.playerBubble = null;
+    this.playerBubbleT = 0;
+    this.traffic.clear();
+    this.peds.clear();
+    for (const b of this.bays) if (b.parked) this.physics.removeCollider(b.parked.colliderHandle);
+    this.parkedInst.clear();
+    for (const dp of this.doubleParkers) {
+      this.physics.removeCollider(dp.colliderHandle);
+      disposeCarMesh(dp.mesh);
+    }
+    this.doubleParkers = [];
+    this.dpObstacles = [];
+  }
+
+  private addParked(bay: Bay) {
+    const type = randomCarType();
+    const color = pick(CAR_COLORS);
+    const base = noseInHeading(bay);
+    const heading = wrapAngle((chance(0.7) ? base : base + Math.PI) + rand(-0.05, 0.05));
+    const depth = BAY_DEPTH / 2 - type.length / 2 - 0.2 + rand(-0.1, 0.1);
+    const across = rand(-0.1, 0.1);
+    const x = bay.x + bay.ux * depth - bay.uz * across;
+    const z = bay.z + bay.uz * depth + bay.ux * across;
+    this.placeParked(bay, type, color, x, z, heading);
+  }
+
+  /**
+   * A snatcher has settled into the bay it took: from now on it's just a
+   * parked car like the others (cheap to draw, and it may pull out again
+   * later), not an AI car.
+   */
+  private parkSnatcher(car: AICar, bay: Bay) {
+    if (bay.parked) return;
+    this.traffic.remove(car);
+    this.placeParked(bay, car.type, car.color, car.x, car.z, car.heading);
+    this.parkedInst.flush();
+  }
+
+  private placeParked(bay: Bay, type: CarType, color: number, x: number, z: number, heading: number) {
+    const instance = this.parkedInst.add(type, color, x, z, heading);
+    const h = carHeight(type);
+    const col = this.physics.addStaticBox(x, 0.15 + (h - 0.15) / 2, z, type.width / 2, (h - 0.15) / 2, type.length / 2, 'parked', heading);
+    bay.parked = { type, color, x, z, heading, instance, colliderHandle: col.handle };
+    bay.occupied = true;
+  }
+
+  /** Put the player's car in the nearest taken bay (its parked car makes way); the bay stays taken. */
+  private parkPlayerNear(x: number, z: number) {
+    let best: Bay | null = null, bestD = Infinity;
+    for (const b of this.bays) {
+      if (!b.parked || b.blocked || b.aiAvoid) continue;
+      const d = Math.hypot(b.x - x, b.z - z);
+      if (d < bestD) { bestD = d; best = b; }
+    }
+    if (!best) return;
+    this.removeParked(best);
+    best.occupied = true;
+    const depth = BAY_DEPTH / 2 - 2.3;
+    this.player.reset(best.x + best.ux * depth, best.z + best.uz * depth, noseInHeading(best));
+  }
+
+  private removeParked(bay: Bay) {
+    if (!bay.parked) return;
+    this.parkedInst.remove(bay.parked.instance);
+    this.physics.removeCollider(bay.parked.colliderHandle);
+    bay.parked = null;
+    bay.occupied = false;
+  }
+
+  /**
+   * Cars stopped in the lane with hazards on, in front of legal bays. They sit
+   * half across the bay mouths on one-way streets, leaving just enough room for
+   * traffic to squeeze past (two-way roads would push traffic into the
+   * oncoming lane, which the AI doesn't do, so they're skipped).
+   */
+  private placeDoubleParkers(n: number) {
+    const lanes = LEGAL_EDGES.filter((e) => e.oneway && e.len > 30 && this.bays.some((b) => b.lane === e.id));
+    const unblockedFree = () => this.bays.filter((b) => !b.occupied && !b.blocked).length;
+    let attempts = 0;
+    while (this.doubleParkers.length < n && attempts++ < 500 && lanes.length) {
+      const prev = this.doubleParkers[this.doubleParkers.length - 1];
+      const e = pick(lanes);
+      // Sometimes one directly opposite the previous one: a one-car-wide squeeze (wide streets only).
+      const squeeze = !!prev && chance(0.35) && EDGES[prev.lane].width >= 6;
+      const lane = squeeze ? EDGES[prev.lane] : e;
+      const side: 1 | -1 = squeeze ? (-prev.side as 1 | -1) : chance(0.5) ? 1 : -1;
+      const s = squeeze ? prev.s + rand(-1, 1) : rand(14, lane.len - 14);
+      if (s < 12 || s > lane.len - 12) continue;
+      // Only on straight stretches: on a curve, passing cars' corners wouldn't fit.
+      const t0 = lanePoint(lane, s - 7), t1 = lanePoint(lane, s), t2 = lanePoint(lane, s + 7);
+      if (t0.tx * t1.tx + t0.tz * t1.tz < 0.995 || t2.tx * t1.tx + t2.tz * t1.tz < 0.995) continue;
+      // Hug the kerb side, 0.45 m into the bay mouths, leaving at least 1.15 m of
+      // lane either side of the lane line so traffic can squeeze past.
+      let type = randomCarType();
+      for (let k = 0; k < 3 && lane.width / 2 + 0.45 - type.width < 1.15; k++) type = randomCarType();
+      const lat = lane.width / 2 + 0.45 - type.width / 2;
+      if (lat - type.width / 2 < 1.15) continue;
+      if (this.doubleParkers.some((d) => d.lane === lane.id && d.side === side && Math.abs(d.s - s) < 7)) continue;
+      // Not on top of (or right in front of) the player's start.
+      const at = lanePoint(lane, s);
+      if (Math.hypot(at.x - this.player.x, at.z - this.player.z) < 25) continue;
+      // Keep clear of the free bays, so snatchers (and you) can still get into them.
+      if (this.bays.some((b) => !b.occupied && b.lane === lane.id && b.side === side && Math.abs(b.s - s) < 10)) continue;
+      const blocks = this.bays.filter((b) => b.lane === lane.id && b.side === side && Math.abs(b.s - s) < type.length / 2 + 0.9);
+      const freeBlocked = blocks.filter((b) => !b.occupied && !b.blocked).length;
+      if (freeBlocked > 0 && unblockedFree() - freeBlocked < this.level.freeBays) continue;
+
+      const p = lanePoint(lane, s, side * lat);
+      const heading = Math.atan2(p.tx, p.tz) + rand(-0.04, 0.04);
+      const mesh = buildCarMesh(type, pick(CAR_COLORS));
+      mesh.root.position.set(p.x, 0, p.z);
+      mesh.root.rotation.order = 'YXZ';
+      mesh.root.rotation.y = heading;
+      this.scene.add(mesh.root);
+      const h = carHeight(type);
+      const col = this.physics.addStaticBox(p.x, 0.15 + (h - 0.15) / 2, p.z, type.width / 2, (h - 0.15) / 2, type.length / 2, 'car', heading);
+      const obstacle: Obstacle = { id: -100 - this.doubleParkers.length, x: p.x, z: p.z, heading, halfW: type.width / 2, halfL: type.length / 2, isPlayer: false };
+      const dp: DoubleParker = { lane: lane.id, s, side, obstacle, mesh, colliderHandle: col.handle, type };
+      this.doubleParkers.push(dp);
+      this.dpObstacles.push(obstacle);
+      this.markDoubleParker(dp);
+    }
+  }
+
+  /** Flag the bays a double-parker blocks, and the ones AI shouldn't try to swing into/out of. */
+  private markDoubleParker(dp: DoubleParker) {
+    const lane = EDGES[dp.lane];
+    for (const b of this.bays) {
+      if (b.lane !== dp.lane) continue;
+      const d = Math.abs(b.s - dp.s);
+      if (b.side === dp.side && d < dp.obstacle.halfL + 0.9) b.blocked = true;
+      // On narrow streets it gets in the way of cars swinging in/out on BOTH sides.
+      if ((b.side === dp.side || lane.width < 6.5) && d < 9) b.aiAvoid = true;
+    }
+  }
+
+  /** After enough honking, a double-parker finally drives off. */
+  private removeDoubleParker(id: number) {
+    const i = this.doubleParkers.findIndex((d) => d.obstacle.id === id);
+    if (i < 0) return;
+    const dp = this.doubleParkers[i];
+    this.shoves.delete(dp);
+    this.physics.removeCollider(dp.colliderHandle);
+    disposeCarMesh(dp.mesh);
+    this.doubleParkers.splice(i, 1);
+    this.dpObstacles = this.dpObstacles.filter((o) => o.id !== id);
+    for (const b of this.bays) { b.blocked = false; b.aiAvoid = false; }
+    for (const d of this.doubleParkers) this.markDoubleParker(d);
+    if (this.state === 'playing' && this.near(dp.obstacle.x, dp.obstacle.z, 60)) this.events.popup('All that honking worked: the double-parker drove off', 'info');
+  }
+
+  // ---------------------------------------------------------------- state
+
+  private setState(s: GameState) {
+    this.state = s;
+    this.events.stateChanged(s);
+  }
+
+  pause() {
+    if (this.state === 'playing' || this.state === 'countdown') this.setState('paused');
+  }
+
+  resume() {
+    if (this.state === 'paused') this.setState(this.countdown > 0 ? 'countdown' : 'playing');
+  }
+
+  toMenu() {
+    this.setState('menu');
+  }
+
+  playerInfo(): PlayerInfo {
+    const p = this.player;
+    const v = p.body.linvel();
+    return { id: 0, x: p.x, z: p.z, heading: p.heading, halfW: p.halfW, halfL: p.halfL, isPlayer: true, speed: p.speed(), vx: v.x, vz: v.z };
+  }
+
+  // ---------------------------------------------------------------- simulation
+
+  fixedUpdate(dt: number, controls: CarControls) {
+    if (this.state === 'paused') return;
+    const playing = this.state === 'playing';
+    this.player.fixedUpdate(dt, playing ? controls : NO_CONTROLS);
+    const info = this.playerInfo();
+    this.peds.update(dt, { player: info, cars: this.traffic.obstacles });
+    const extra = this.extraObs;
+    extra.length = 0;
+    for (const o of this.dpObstacles) extra.push(o);
+    for (const o of this.peds.obstacles()) extra.push(o);
+    for (const o of this.jams.obstacles()) extra.push(o);
+    this.traffic.update(dt, info, extra);
+    this.updateShoves(dt);
+    this.jams.update(dt, this.player.x, this.player.z);
+    this.simTime += dt;
+    const pv = this.player.body.linvel();
+    this.preVx = pv.x;
+    this.preVz = pv.z;
+    this.physics.step();
+    this.player.captureState();
+    this.scratchCd -= dt;
+    this.crashSoundCd -= dt;
+    this.flashCd -= dt;
+    if (this.playerBubbleT > 0) {
+      this.playerBubbleT -= dt;
+      if (this.playerBubbleT <= 0) this.playerBubble = null;
+    }
+    this.handleContacts();
+    this.updateNearestFree();
+
+    if (this.state === 'countdown') {
+      this.countdown -= dt;
+      const n = Math.ceil(this.countdown);
+      if (n < this.lastCount && n > 0) {
+        this.lastCount = n;
+        this.events.sound('count');
+      }
+      if (this.countdown <= 0) {
+        this.countdown = 0;
+        this.setState('playing');
+        this.events.sound('go');
+        this.events.popup('JOM! Find a bay!', 'good', true);
+      }
+    }
+    if (this.state !== 'playing') return;
+
+    if (!this.infiniteTime) this.elapsed += dt;
+    this.updateJams(dt);
+    this.checkWrongWay();
+    this.checkParking(dt);
+    this.updateLeavers(dt);
+    this.updateLawanArus(dt);
+  }
+
+  private handleContacts() {
+    const me = this.player.collider.handle;
+    this.physics.queue.drainContactForceEvents((e) => {
+      const h1 = e.collider1(), h2 = e.collider2();
+      const other = h1 === me ? h2 : h2 === me ? h1 : -1;
+      if (other < 0) return;
+      const tag = this.physics.tagOf(other);
+      if (tag === 'car' || tag === 'parked') {
+        const d = e.maxForceDirection();
+        this.knockCar(other, d.x, d.z);
+      }
+      const f = e.totalForceMagnitude();
+      if (f < SCRATCH_FORCE) return;
+      this.registerHit(f, tag);
+    });
+  }
+
+  /**
+   * You drove into another car: it gets shoved away from you (about half your
+   * closing speed, spinning a little if you hit it off-centre), rocks on its
+   * springs, and somebody reacts: the driver stops, honks and yells, or a
+   * parked car's alarm goes off and a passer-by tells you off.
+   */
+  private knockCar(handle: number, fx: number, fz: number) {
+    const p = this.player;
+    const ai = this.traffic.cars.find((c) => c.colliderHandle === handle);
+    const dp = ai ? undefined : this.doubleParkers.find((d) => d.colliderHandle === handle);
+    const bay = ai || dp ? undefined : this.bays.find((b) => b.parked?.colliderHandle === handle);
+    const key = ai ?? dp ?? bay;
+    if (!key) return;
+    let ox: number, oz: number, oh: number, ovx = 0, ovz = 0;
+    if (ai) {
+      const mh = ai.reverse ? ai.heading + Math.PI : ai.heading;
+      ox = ai.x; oz = ai.z; oh = ai.heading;
+      ovx = Math.sin(mh) * ai.speed + ai.kvx;
+      ovz = Math.cos(mh) * ai.speed + ai.kvz;
+    } else if (dp) {
+      ox = dp.obstacle.x; oz = dp.obstacle.z; oh = dp.obstacle.heading;
+    } else {
+      const pc = bay!.parked!;
+      ox = pc.x; oz = pc.z; oh = pc.heading;
+    }
+    // Push direction: along the contact force, pointing from you to them.
+    let nx = fx, nz = fz, l = Math.hypot(nx, nz);
+    if (l < 0.3) { nx = ox - p.x; nz = oz - p.z; l = Math.hypot(nx, nz) || 1; }
+    nx /= l;
+    nz /= l;
+    if (nx * (ox - p.x) + nz * (oz - p.z) < 0) { nx = -nx; nz = -nz; }
+    const closing = (this.preVx - ovx) * nx + (this.preVz - ovz) * nz;
+    if (closing < 0.5) return; // just touching
+    if ((this.knockCd.get(key) ?? -1) > this.simTime) return;
+    this.knockCd.set(key, this.simTime + 0.25);
+
+    const u = closing * 0.5; // similar weights: it takes about half your speed
+    const rx = (p.x - ox) * 0.5, rz = (p.z - oz) * 0.5; // roughly where you hit it, from its centre
+    const w = clamp((rz * nx - rx * nz) * u * 0.35, -1.2, 1.2);
+    const amp = clamp(closing * 0.016, 0.005, 0.13);
+    const lx = nx * Math.cos(oh) - nz * Math.sin(oh), lz = nx * Math.sin(oh) + nz * Math.cos(oh); // push in its own frame
+    const roll = lx * amp, pitch = -lz * amp;
+    let gaveWay = true;
+    if (ai) {
+      this.traffic.knock(ai, nx * u, nz * u, w, roll, pitch, closing > 1.2 ? 1.4 : 0.5);
+      if (closing > 1.2) {
+        this.traffic.say(ai, pick(RAMMED_LINES), 'angry', 2.8);
+        this.traffic.honkBack(ai);
+      }
+    } else {
+      const target = (dp ?? bay)!;
+      const home = this.homes.get(target) ?? { x: ox, z: oz, h: oh };
+      this.homes.set(target, home);
+      let sh = this.shoves.get(target);
+      if (!sh) {
+        sh = { bay, dp, type: dp ? dp.type : bay!.parked!.type, x: ox, z: oz, h: oh, vx: 0, vz: 0, w: 0, roll: 0, pitch: 0, vr: 0, vp: 0 };
+        this.shoves.set(target, sh);
+      }
+      sh.vx += nx * u;
+      sh.vz += nz * u;
+      sh.w = clamp(sh.w + w, -1.2, 1.2);
+      sh.vr += roll * TILT_W;
+      sh.vp += pitch * TILT_W;
+      gaveWay = Math.hypot(ox - home.x, oz - home.z) < MAX_PUSH * 0.8;
+      if (closing > 1.5 && (this.alarmCd.get(target) ?? -1) < this.simTime) {
+        this.alarmCd.set(target, this.simTime + 6);
+        this.events.alarm(ox, oz);
+        this.witness(ox, oz);
+      }
+    }
+    // It gave way, so you keep rolling a bit instead of stopping dead like against a wall.
+    if (gaveWay && closing > 1.5) {
+      const v = p.body.linvel();
+      p.body.setLinvel({ x: v.x + nx * closing * 0.3, y: v.y, z: v.z + nz * closing * 0.3 }, true);
+    }
+  }
+
+  /** Somebody walking past tells you off for ramming a parked car. */
+  private witness(x: number, z: number) {
+    let best: Ped | null = null, bestD = 14;
+    for (const q of this.peds.peds) {
+      const d = Math.hypot(q.x - x, q.z - z);
+      if (d < bestD && !q.bubble) { best = q; bestD = d; }
+    }
+    if (!best) return;
+    best.say(pick(WITNESS_LINES), 'angry', 2.4);
+    best.faceH = Math.atan2(x - best.x, z - best.z);
+    this.events.voice('angry', best.x, best.z, best.voice);
+  }
+
+  /** Rammed parked cars / double-parkers: skid to a stop near their spot, rock, settle. */
+  private updateShoves(dt: number) {
+    let flush = false;
+    for (const [target, sh] of this.shoves) {
+      const home = this.homes.get(target)!;
+      const sp = Math.hypot(sh.vx, sh.vz);
+      if (sp > 0 || sh.w !== 0) {
+        let nx = sh.x + sh.vx * dt, nz = sh.z + sh.vz * dt, nh = sh.h + sh.w * dt;
+        const dx = nx - home.x, dz = nz - home.z, d = Math.hypot(dx, dz);
+        if (d > MAX_PUSH) { nx = home.x + (dx / d) * MAX_PUSH; nz = home.z + (dz / d) * MAX_PUSH; sh.vx = sh.vz = 0; }
+        if (sh.bay) {
+          // Only a little deeper into its bay (else it'd end up across the five-foot way).
+          const ux = sh.bay.ux, uz = sh.bay.uz;
+          const deep = (nx - home.x) * ux + (nz - home.z) * uz;
+          if (deep > 0.5) { nx -= ux * (deep - 0.5); nz -= uz * (deep - 0.5); sh.vx = sh.vz = 0; }
+        }
+        const dh = wrapAngle(nh - home.h);
+        if (Math.abs(dh) > MAX_TWIST) { nh = home.h + Math.sign(dh) * MAX_TWIST; sh.w = 0; }
+        if (this.roomFor(target, sh, nx, nz, nh)) {
+          sh.x = nx;
+          sh.z = nz;
+          sh.h = nh;
+        } else sh.vx = sh.vz = sh.w = 0;
+        const left = Math.max(0, sp - SKID_DECEL * dt);
+        const f = sp > 0 ? left / sp : 0;
+        sh.vx *= f;
+        sh.vz *= f;
+        sh.w *= Math.exp(-4 * dt);
+        if (Math.abs(sh.w) < 0.02) sh.w = 0;
+      }
+      const k = TILT_W * TILT_W, c = 2 * TILT_ZETA * TILT_W;
+      sh.vr += (-k * sh.roll - c * sh.vr) * dt;
+      sh.vp += (-k * sh.pitch - c * sh.vp) * dt;
+      sh.roll += sh.vr * dt;
+      sh.pitch += sh.vp * dt;
+      const settled = sh.vx === 0 && sh.vz === 0 && sh.w === 0 &&
+        Math.abs(sh.roll) + Math.abs(sh.pitch) + (Math.abs(sh.vr) + Math.abs(sh.vp)) * 0.1 < 1e-3;
+      if (settled) sh.roll = sh.pitch = 0;
+      // Put the car (collider, AI obstacle, mesh) where it now is.
+      const handle = sh.dp ? sh.dp.colliderHandle : sh.bay!.parked!.colliderHandle;
+      const col = this.physics.world.getCollider(handle);
+      if (col) {
+        col.setTranslation({ x: sh.x, y: col.translation().y, z: sh.z });
+        col.setRotation(quatFromHeading(sh.h));
+      }
+      if (sh.dp) {
+        const o = sh.dp.obstacle;
+        o.x = sh.x;
+        o.z = sh.z;
+        o.heading = sh.h;
+        sh.dp.mesh.root.position.set(sh.x, 0, sh.z);
+        sh.dp.mesh.root.rotation.set(sh.pitch, sh.h, sh.roll);
+      } else {
+        const pc = sh.bay!.parked!;
+        pc.x = sh.x;
+        pc.z = sh.z;
+        pc.heading = sh.h;
+        this.parkedInst.pose(pc.instance, pc.type, sh.x, sh.z, sh.h, sh.pitch, sh.roll);
+        flush = true;
+      }
+      if (settled) this.shoves.delete(target);
+    }
+    if (flush) this.parkedInst.flush();
+  }
+
+  /**
+   * Can a shoved car move here without going into another car or a person?
+   * (You don't count: you're pushing it.) Something it already touches, like a
+   * double-parker's neighbours, only blocks it if the move would dig in deeper
+   * than a scrape.
+   */
+  private roomFor(target: Bay | DoubleParker, sh: Shove, x: number, z: number, h: number) {
+    const hw = sh.type.width / 2, hl = sh.type.length / 2;
+    const worse = (ox: number, oz: number, oh: number, ow: number, ol: number) => {
+      const now = overlapDepth(x, z, h, hw, hl, ox, oz, oh, ow, ol);
+      // (A few cm of scraping along a neighbour is fine; ploughing into it isn't.)
+      return now > Math.max(SCRAPE, overlapDepth(sh.x, sh.z, sh.h, hw, hl, ox, oz, oh, ow, ol)) + 1e-3;
+    };
+    for (const b of this.bays) {
+      if (b === target || !b.parked || Math.abs(b.x - x) > 9 || Math.abs(b.z - z) > 9) continue;
+      const pc = b.parked;
+      if (worse(pc.x, pc.z, pc.heading, pc.type.width / 2, pc.type.length / 2)) return false;
+    }
+    for (const o of this.traffic.obstacles) {
+      if (o.isPlayer || (sh.dp && o === sh.dp.obstacle) || Math.abs(o.x - x) > 9 || Math.abs(o.z - z) > 9) continue;
+      if (worse(o.x, o.z, o.heading, o.halfW, o.halfL)) return false;
+    }
+    return true;
+  }
+
+  private registerHit(force: number, tag: ColliderTag | undefined) {
+    if (tag === 'ground' || tag === 'kerb') return;
+    const intensity = clamp((force - SCRATCH_FORCE) / 250000, 0, 1);
+    if (this.crashSoundCd <= 0) {
+      this.events.sound('crash', 0.25 + intensity * 0.75);
+      this.crashSoundCd = 0.15;
+    }
+    if (this.state !== 'playing' || this.scratchCd > 0) return;
+    this.scratchCd = 0.7;
+    this.stats.scratches++;
+    this.stats.damage = Math.min(100, this.stats.damage + 4 + intensity * 30);
+    const what = tag === 'car' || tag === 'parked' ? 'Calar! You scratched a car' : tag === 'pillar' ? 'Hit a pillar!' : 'Bang!';
+    this.events.popup(`${what}  −40`, 'bad');
+    if (this.stats.damage >= 100) this.endRound('Car wrecked!', 'Too many bangs. The tow truck is on its way.');
+  }
+
+  /** Driving against the arrows on a one-way street: just a warning on the HUD (no fine). */
+  private checkWrongWay() {
+    const p = this.player;
+    const v = p.body.linvel();
+    const fwd = p.forwardSpeed();
+    const road = ROADS.onRoad(p.x, p.z, true);
+    this.wrongWay = !!road && road.seg.oneway && fwd > 1.5 && v.x * road.tx + v.z * road.tz < -1.5;
+  }
+
+  private checkParking(dt: number) {
+    const p = this.player;
+    const f = p.forward();
+    const fl = Math.hypot(f.x, f.z) || 1;
+    const fx = f.x / fl, fz = f.z / fl;
+    const lx = fz, lz = -fx;
+    const bay = this.bays.find((b) => inBay(b, p.x, p.z)) ?? null;
+    this.park.bay = bay;
+    if (!bay) {
+      this.park.hold = 0;
+      this.park.status = '';
+      return;
+    }
+    if (bay.occupied) {
+      this.park.hold = 0;
+      this.park.status = 'This bay is taken';
+      return;
+    }
+    let inside = true;
+    for (const sl of [-1, 1]) {
+      for (const sw of [-1, 1]) {
+        const x = p.x + fx * p.halfL * sl + lx * p.halfW * sw;
+        const z = p.z + fz * p.halfL * sl + lz * p.halfW * sw;
+        if (!inBay(bay, x, z, 0.15)) inside = false;
+      }
+    }
+    const along = fx * bay.ux + fz * bay.uz; // +1 nose into the bay, -1 reversed in
+    const angleErr = (Math.acos(Math.min(1, Math.abs(along))) * 180) / Math.PI;
+    const still = p.speed() < PARK_MAX_SPEED;
+    this.park.angleErr = angleErr;
+    if (!inside) this.park.status = 'Get fully inside the lines';
+    else if (angleErr > PARK_MAX_ANGLE) this.park.status = `Straighten up (${angleErr.toFixed(0)}°)`;
+    else if (!still) this.park.status = 'Stop the car';
+    else this.park.status = 'Hold it…';
+
+    if (inside && angleErr <= PARK_MAX_ANGLE && still) this.park.hold += dt;
+    else this.park.hold = 0;
+
+    if (this.park.hold >= PARK_HOLD) {
+      const reversedIn = along < 0; // nose points back out to the lane
+      this.win(bay, angleErr, Math.abs(bayLocal(bay, p.x, p.z).a), reversedIn);
+    }
+  }
+
+  /** Every so often, send a wrong-way driver down one of the one-way streets. */
+  private updateLawanArus(dt: number) {
+    if (this.level.wrongWayEvery <= 0) return;
+    this.lawanArusT -= dt;
+    if (this.lawanArusT > 0) return;
+    if (this.traffic.wrongWayCount() >= this.level.wrongWayMax || !this.traffic.spawnWrongWay(this.player)) {
+      this.lawanArusT = 2; // no room right now, try again shortly
+      return;
+    }
+    this.lawanArusT = this.level.wrongWayEvery * rand(0.8, 1.2);
+  }
+
+  /** The player pressed the horn (H). */
+  playerHonk() {
+    if (this.state !== 'playing') return;
+    const p = this.player;
+    if (this.traffic.playerHonk(p.x, p.z, p.heading) > 0) this.playerSay(pick(PLAYER_WRONGWAY_LINES));
+    else if (this.traffic.hurrySlow(p.x, p.z, p.heading) > 0) this.playerSay(pick(PLAYER_SLOW_LINES));
+    this.peds.honk(p.x, p.z, p.heading, true);
+    this.jams.honk(p.x, p.z, p.heading);
+  }
+
+  /** Every so often a new jam starts somewhere near you. */
+  private updateJams(dt: number) {
+    this.jamT -= dt;
+    if (this.jamT > 0) return;
+    const queue = Math.floor(rand(this.level.jamQueue / 2, this.level.jamQueue + 1));
+    if (this.jams.active.length >= this.level.jamMax || !this.jams.start(this.player.x, this.player.z, { queue })) {
+      this.jamT = 5; // no room right now, try again shortly
+      return;
+    }
+    this.jamT = this.level.jamEvery * rand(0.7, 1.3);
+  }
+
+  private onJamStarted(j: Jam) {
+    if (this.state === 'playing' && this.near(j.x, j.z, 260)) this.events.popup(`🚧 Jam on ${j.street}: ${JAM_LABEL[j.kind]}`, 'warn');
+  }
+
+  private onJamCleared(j: Jam) {
+    if (this.state === 'playing' && this.near(j.x, j.z, 200)) this.events.popup(`🚗 ${j.street} is moving again`, 'info');
+  }
+
+  /**
+   * The player flashed their headlights (F). Stopped (or crawling): "go
+   * ahead", people at the kerb cross and cars waiting to pull out go.
+   * Moving: "coming through", people make way, wrong-way drivers get the hint.
+   */
+  playerFlash() {
+    if (this.state !== 'playing' && this.state !== 'countdown') return;
+    this.player.flash();
+    if (this.state !== 'playing' || this.flashCd > 0) return;
+    this.flashCd = 0.6; // mashing F doesn't count as more flashes
+    const p = this.player;
+    const giveWay = p.speed() < 2.5;
+    this.peds.flash(p.x, p.z, p.heading, giveWay);
+    this.traffic.playerFlash(p.x, p.z, p.heading, giveWay);
+  }
+
+  /** You say something (speech bubble over your car). */
+  private playerSay(text: string) {
+    this.playerBubble = text;
+    this.playerBubbleT = 2.2;
+  }
+
+  /** The player's car ran into a pedestrian. */
+  private onPedBumped(_p: Ped, hard: boolean) {
+    if (!hard || this.state !== 'playing') return;
+    this.stats.bumped++;
+    this.events.sound('crash', 0.15);
+    this.events.popup('Aduh! You bumped into a pedestrian  −100', 'bad', true);
+  }
+
+  /**
+   * Keep a few spots in play. When one gets taken (by a snatcher or anyone),
+   * another parked car pulls out a few seconds later somewhere else. On top of
+   * that, every so often a car near you leaves, so there's something to chop.
+   */
+  private updateLeavers(dt: number) {
+    this.huntWarnCd -= dt;
+    this.replenishT -= dt;
+    // A bay being vacated counts as in play for a while, but not if that car is stuck.
+    const available = this.bays.filter((b) => (!b.occupied && !b.blocked) || (b.leaving && this.traffic.now - b.leavingSince < 15)).length;
+    if (available < this.level.freeBays && this.replenishT <= 0) {
+      this.startLeaver(40, 220);
+      this.replenishT = rand(3, 6);
+    }
+    if (this.level.leaverEvery <= 0) return;
+    this.leaverT -= dt;
+    if (this.leaverT > 0) return;
+    this.leaverT = this.level.leaverEvery * rand(0.7, 1.3);
+    // Keep it scarce: never more than 3 spots in play (2 on the 1-bay level).
+    if (available < Math.min(3, this.level.freeBays + 1)) this.startLeaver(15, 90);
+  }
+
+  /** A parked car starts pulling out, preferably between `near` and `far` metres from the player. */
+  private startLeaver(near: number, far: number) {
+    const p = this.player;
+    const cands = this.bays.filter((b) => b.parked && !b.aiAvoid && !b.leaving && b.reservedBy < 0);
+    const inRange = cands.filter((b) => {
+      const d = Math.hypot(b.x - p.x, b.z - p.z);
+      return d > near && d < far;
+    });
+    const bay = inRange.length ? pick(inRange) : cands.length ? pick(cands) : null;
+    if (!bay || !bay.parked) return;
+    this.shoves.delete(bay);
+    const pc = bay.parked;
+    this.parkedInst.remove(pc.instance);
+    this.parkedInst.flush();
+    this.physics.removeCollider(pc.colliderHandle);
+    bay.parked = null; // still `occupied` until the car has pulled out
+    bay.leaving = true;
+    this.traffic.spawnLeaver(bay, pc.type, pc.color, pc.x, pc.z, pc.heading);
+  }
+
+  private updateNearestFree() {
+    let best: Bay | null = null;
+    let bestD = Infinity;
+    let free = 0;
+    const p = this.player;
+    for (const b of this.bays) {
+      if (b.occupied) continue;
+      free++;
+      if (b.blocked) continue;
+      const d = Math.hypot(b.x - p.x, b.z - p.z);
+      if (d < bestD) { bestD = d; best = b; }
+    }
+    this.nearestFree = best;
+    this.freeCount = free;
+  }
+
+  // ---------------------------------------------------------------- scoring
+
+  private win(bay: Bay, angleErr: number, lateral: number, reversedIn: boolean) {
+    bay.occupied = true;
+    const acc = clamp(1 - (angleErr / PARK_MAX_ANGLE) * 0.5 - (lateral / 0.45) * 0.5, 0, 1);
+    const lines = [
+      { label: 'Parked!', value: 500 },
+      { label: `Time ${fmtTime(this.elapsed)} (faster = more)`, value: timeBonus(this.elapsed) },
+      { label: `Alignment ${Math.round(acc * 100)}%`, value: Math.round(acc * 300) },
+    ];
+    if (reversedIn) lines.push({ label: 'Reverse-parking pro', value: 150 });
+    if (this.stats.scratches) lines.push({ label: `Scratches × ${this.stats.scratches}`, value: -40 * this.stats.scratches });
+    if (this.stats.bumped) lines.push({ label: `Pedestrians bumped × ${this.stats.bumped}`, value: -100 * this.stats.bumped });
+    if (this.stats.sentBack) lines.push({ label: `Wrong-way drivers sent back × ${this.stats.sentBack}`, value: 100 * this.stats.sentBack });
+    if (this.stats.stress >= 1) lines.push({ label: 'Honker stress', value: -Math.round(this.stats.stress * 2) });
+    const total = Math.max(0, lines.reduce((a, l) => a + l.value, 0));
+    const stars = total >= 1150 ? 3 : total >= 850 ? 2 : 1;
+    const title = `${reversedIn ? 'Parked like a pro' : 'Parked'} in ${fmtTime(this.elapsed)}!`;
+    this.finish({ win: true, title, reason: `${bay.street}, bay ${bay.id + 1}`, total, stars, lines });
+  }
+
+  private endRound(title: string, reason: string) {
+    this.finish({ win: false, title, reason, total: 0, stars: 0, lines: [] });
+  }
+
+  private finish(r: Omit<ResultInfo, 'best' | 'newBest' | 'time' | 'bestTime' | 'newBestTime'>) {
+    const id = this.level.id;
+    let best = bestScore(id);
+    const newBest = r.win && r.total > best;
+    if (newBest) {
+      best = r.total;
+      try {
+        localStorage.setItem(saveKey('best', id), String(r.total));
+        localStorage.setItem(saveKey('stars', id), String(Math.max(r.stars, bestStars(id))));
+      } catch { /* storage unavailable */ }
+    }
+    const time = r.win ? this.elapsed : 0;
+    let bt = bestTime(id);
+    const newBestTime = r.win && !this.infiniteTime && (bt === 0 || time < bt);
+    if (newBestTime) {
+      bt = time;
+      try { localStorage.setItem(saveKey('time', id), time.toFixed(2)); } catch { /* ignore */ }
+    }
+    this.result = { ...r, best, newBest, time, bestTime: bt, newBestTime };
+    this.events.sound(r.win ? 'success' : 'fail');
+    this.setState('result');
+  }
+
+  // ---------------------------------------------------------------- traffic hooks
+
+  private near(x: number, z: number, d: number) {
+    return Math.hypot(this.player.x - x, this.player.z - z) < d;
+  }
+
+  private onHorn(car: AICar, duration: number, pitch: number) {
+    this.events.horn(car.x, car.z, duration, pitch);
+    this.peds.honk(car.x, car.z, car.heading, false);
+    if (this.state !== 'playing') return;
+    // The driver says something too, in a bubble over their car.
+    if (car.tailing) {
+      this.traffic.say(car, pick(HONKER_LINES), 'angry', 2.2);
+      return;
+    }
+    if (car.sayCd > 0 || !this.near(car.x, car.z, 60) || chance(0.4)) return;
+    const b = car.blockedBy;
+    const lines = car.role === 'wrongway' ? WRONGWAY_HONK_LINES
+      : b === 0 ? BLOCKED_LINES
+      : b <= PED_ID_BASE ? PED_HONK_LINES
+      : b <= -100 ? DP_LINES
+      : null;
+    if (lines) this.traffic.say(car, pick(lines), 'angry');
+  }
+
+  private onStolen(bay: Bay, car: AICar) {
+    if (this.state !== 'playing') return;
+    if (this.near(bay.x, bay.z, 45) || bay === this.nearestFree) {
+      this.events.popup('Bay stolen! 😤', 'bad', true);
+      this.events.sound('stolen');
+      this.traffic.say(car, pick(STOLEN_LINES), 'angry', 3);
+    }
+  }
+
+  private onHunting(bay: Bay, _car: AICar) {
+    if (this.state !== 'playing' || this.huntWarnCd > 0) return;
+    if (bay === this.nearestFree || this.near(bay.x, bay.z, 40)) {
+      this.events.popup(bay.leaving ? '⚠ A snatcher is waiting to chop that bay!' : '⚠ Snatcher going for that bay! Hurry!', 'warn');
+      this.huntWarnCd = 4;
+    }
+  }
+
+  private onAborted(bay: Bay, car: AICar) {
+    if (this.state === 'playing' && this.near(bay.x, bay.z, 20)) {
+      this.events.popup('Ha! You blocked the thief', 'good');
+      this.traffic.say(car, pick(FOILED_LINES), 'angry');
+    }
+  }
+
+  private onWrongWayEntered(car: AICar, street: string) {
+    if (this.state === 'playing' && this.near(car.x, car.z, 90)) {
+      this.events.popup(`⚠ Wrong-way driver on ${street}! Block it + honk (H)`, 'warn', true);
+    }
+  }
+
+  private onWrongWayRetreat(car: AICar, byPlayer: boolean) {
+    if (this.state !== 'playing') return;
+    if (byPlayer) {
+      this.stats.sentBack++;
+      this.events.popup('Lawan arus driver backed off!  +100', 'good', true);
+      this.events.sound('freed');
+      this.traffic.say(car, pick(RETREAT_LINES), 'sorry', 3);
+    } else if (this.near(car.x, car.z, 50)) {
+      this.traffic.say(car, pick(RETREAT_LINES), 'sorry', 3);
+    }
+  }
+
+  private onLeaving(bay: Bay) {
+    if (this.state === 'playing' && this.near(bay.x, bay.z, 70)) {
+      this.events.popup('A car is leaving. Chop the bay!', 'info');
+      this.events.sound('freed');
+    }
+  }
+
+  // ---------------------------------------------------------------- visuals
+
+  /** Everyone talking right now (pedestrians, drivers, you), for the speech bubbles. */
+  speakers(alpha: number): Speaker[] {
+    const out = this.speakerList;
+    out.length = 0;
+    for (const p of this.peds.peds) {
+      if (!p.bubble) continue;
+      out.push({
+        key: `p${p.id}`, x: p.px + (p.x - p.px) * alpha, y: p.py + (p.y - p.py) * alpha + 1.95 * p.look.height, z: p.pz + (p.z - p.pz) * alpha,
+        text: p.bubble, kind: p.bubbleKind === 'sorry' ? 'sorry' : 'angry', life: p.bubbleT, pin: false,
+      });
+    }
+    for (const c of this.traffic.cars) {
+      if (!c.bubble) continue;
+      out.push({
+        key: `c${c.id}`, x: c.px + (c.x - c.px) * alpha, y: carHeight(c.type) + 0.3, z: c.pz + (c.z - c.pz) * alpha,
+        text: c.bubble, kind: c.bubbleKind, life: c.bubbleT, pin: true,
+      });
+    }
+    this.jams.speakers(out);
+    if (this.playerBubble) {
+      const o = this.player.object.position;
+      out.push({ key: 'me', x: o.x, y: o.y + 1.15, z: o.z, text: this.playerBubble, kind: 'player', life: this.playerBubbleT, pin: true });
+    }
+    return out;
+  }
+
+  syncVisuals(alpha: number, time: number) {
+    this.player.syncVisual(alpha, time);
+    this.traffic.syncVisuals(alpha, time);
+    this.pedInst.sync(this.peds.peds, alpha, time);
+    this.jams.syncVisuals(time);
+    const blink = Math.floor(time * 2.6) % 2 === 0;
+    for (const dp of this.doubleParkers) setLights(dp.mesh, { head: 0, left: blink, right: blink });
+  }
+}
+
+/** Saved records are per map and level (Sri Petaling keeps its keys from before there were maps: spp-best-1...). */
+const saveKey = (what: 'best' | 'stars' | 'time', levelId: number, map: MapDef = MAP_DEF) => `spp-${what}-${map.saveKey}${levelId}`;
+const loadNum = (key: string) => {
+  try { return Number(localStorage.getItem(key) ?? 0) || 0; } catch { return 0; }
+};
+
+export function bestStars(levelId: number, map: MapDef = MAP_DEF): number {
+  return loadNum(saveKey('stars', levelId, map));
+}
+
+/** Fastest park on a level in seconds (0 = never parked). */
+export function bestTime(levelId: number, map: MapDef = MAP_DEF): number {
+  return loadNum(saveKey('time', levelId, map));
+}
+
+export function bestScore(levelId: number, map: MapDef = MAP_DEF): number {
+  return loadNum(saveKey('best', levelId, map));
+}

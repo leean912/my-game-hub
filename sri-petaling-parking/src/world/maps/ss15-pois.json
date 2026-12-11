@@ -1,0 +1,1594 @@
+[
+ {
+  "name": "Starbucks",
+  "cat": "cafe",
+  "x": 249.6,
+  "z": 215.8
+ },
+ {
+  "name": "mo-ka-ta",
+  "cat": "food",
+  "x": 180.7,
+  "z": -30.1
+ },
+ {
+  "name": "McDonald's",
+  "zh": "麦当劳",
+  "cat": "fastfood",
+  "x": 249.2,
+  "z": 254
+ },
+ {
+  "name": "Sinbad",
+  "cat": "food",
+  "x": 183.6,
+  "z": -197.2
+ },
+ {
+  "name": "Q Bistro",
+  "cat": "food",
+  "x": 32.1,
+  "z": -240.1
+ },
+ {
+  "name": "Nasi Kandar Pelita",
+  "cat": "food",
+  "x": -186,
+  "z": -72.4
+ },
+ {
+  "name": "7-Eleven",
+  "cat": "shop",
+  "x": -78.8,
+  "z": -122.9
+ },
+ {
+  "name": "Club pool plus pub",
+  "cat": "bar",
+  "x": 154.1,
+  "z": -125.6
+ },
+ {
+  "name": "Little Bally Cafe",
+  "cat": "bar",
+  "x": 28.1,
+  "z": 73.8
+ },
+ {
+  "name": "7-Eleven",
+  "cat": "shop",
+  "x": 85.6,
+  "z": -166.1
+ },
+ {
+  "name": "Meeples",
+  "cat": "cafe",
+  "x": 196,
+  "z": 253.6
+ },
+ {
+  "name": "KFC",
+  "cat": "fastfood",
+  "x": 6.9,
+  "z": -243.4
+ },
+ {
+  "name": "Well Cook Gourmet",
+  "cat": "food",
+  "x": 156.7,
+  "z": 362.9
+ },
+ {
+  "name": "New Ting Ho",
+  "cat": "food",
+  "x": 141.2,
+  "z": 362.3
+ },
+ {
+  "name": "Baba Ali Enterprise",
+  "cat": "shop",
+  "x": 163.6,
+  "z": 362.5
+ },
+ {
+  "name": "Imperial China Restaurant",
+  "cat": "food",
+  "x": -300.6,
+  "z": 248.8
+ },
+ {
+  "name": "Restoran Wong Soon Kee",
+  "cat": "food",
+  "x": 114.4,
+  "z": 362.5
+ },
+ {
+  "name": "ecovape",
+  "cat": "shop",
+  "x": -166.1,
+  "z": 167.8
+ },
+ {
+  "name": "Heavy Tools Cycle",
+  "cat": "shop",
+  "x": -97.5,
+  "z": 378.5
+ },
+ {
+  "name": "Pott Glasses",
+  "cat": "shop",
+  "x": 45.5,
+  "z": 55.7
+ },
+ {
+  "name": "IELTS Test Venue",
+  "cat": "office",
+  "x": 251.4,
+  "z": 88.9
+ },
+ {
+  "name": "Ozz Vampo",
+  "cat": "shop",
+  "x": -103.6,
+  "z": 360.3
+ },
+ {
+  "name": "Vintage Moonriver",
+  "cat": "shop",
+  "x": 148.2,
+  "z": -179
+ },
+ {
+  "name": "Aboong",
+  "cat": "cafe",
+  "x": 142.3,
+  "z": 214.9
+ },
+ {
+  "name": "SS15 Courtyard",
+  "cat": "shop",
+  "x": -192.3,
+  "z": -194.6,
+  "mall": true
+ },
+ {
+  "name": "Lim Fried Chicken",
+  "cat": "food",
+  "x": 162.3,
+  "z": -10.8
+ },
+ {
+  "name": "Texas Chicken",
+  "cat": "fastfood",
+  "x": -176.9,
+  "z": -159.1
+ },
+ {
+  "name": "Fei Fan Hotpot",
+  "zh": "飛凡火鍋",
+  "cat": "food",
+  "x": -176.3,
+  "z": -173.7
+ },
+ {
+  "name": "Xin Chin San",
+  "cat": "food",
+  "x": 19.8,
+  "z": 348.7
+ },
+ {
+  "name": "Sinar Project",
+  "cat": "office",
+  "x": -186.6,
+  "z": -233.7
+ },
+ {
+  "name": "Silva Tandoori Corner",
+  "cat": "food",
+  "x": -107.1,
+  "z": 217.9
+ },
+ {
+  "name": "Burger King",
+  "cat": "fastfood",
+  "x": 251.4,
+  "z": 60.5
+ },
+ {
+  "name": "De Uptown Hotel",
+  "cat": "hotel",
+  "x": 251.7,
+  "z": 44.8
+ },
+ {
+  "name": "myNEWS.com",
+  "cat": "shop",
+  "x": 149.3,
+  "z": 214.8
+ },
+ {
+  "name": "Pizza Hut",
+  "cat": "food",
+  "x": 122.5,
+  "z": 215.1
+ },
+ {
+  "name": "Chilly Pan Mee",
+  "cat": "food",
+  "x": 62.9,
+  "z": 215.6
+ },
+ {
+  "name": "Bank Simpanan Nasional",
+  "cat": "bank",
+  "x": 42.6,
+  "z": 215.6
+ },
+ {
+  "name": "99 Speedmart",
+  "cat": "shop",
+  "x": -18.1,
+  "z": 215.5
+ },
+ {
+  "name": "Affin Bank",
+  "cat": "bank",
+  "x": -4.4,
+  "z": 215.6
+ },
+ {
+  "name": "KK Super Mart",
+  "cat": "shop",
+  "x": -118.6,
+  "z": 217.6
+ },
+ {
+  "name": "Public Bank",
+  "zh": "大众银行",
+  "cat": "bank",
+  "x": -187.7,
+  "z": 248.8
+ },
+ {
+  "name": "Maybank",
+  "cat": "bank",
+  "x": -52.2,
+  "z": 249.1
+ },
+ {
+  "name": "BIG Pharmacy",
+  "cat": "health",
+  "x": -81.7,
+  "z": 253.1
+ },
+ {
+  "name": "CIMB Bank",
+  "cat": "bank",
+  "x": 101.3,
+  "z": 252.2
+ },
+ {
+  "name": "RHB Bank",
+  "cat": "bank",
+  "x": 128.4,
+  "z": 252.4
+ },
+ {
+  "name": "Mee Tarik Jalan Sultan",
+  "cat": "food",
+  "x": -169.5,
+  "z": 111.3
+ },
+ {
+  "name": "Canai Cafe",
+  "cat": "food",
+  "x": -184.9,
+  "z": 78.9
+ },
+ {
+  "name": "Nomad Malaysia",
+  "cat": "office",
+  "x": -306.1,
+  "z": 363.7
+ },
+ {
+  "name": "Good Taste Restaurant",
+  "cat": "food",
+  "x": 289.8,
+  "z": 349.3
+ },
+ {
+  "name": "7-Eleven",
+  "cat": "shop",
+  "x": 320.9,
+  "z": 352.1
+ },
+ {
+  "name": "Stoned & Co. Subang Flagship Store",
+  "cat": "shop",
+  "x": -195.5,
+  "z": 173.6
+ },
+ {
+  "name": "Maybank",
+  "cat": "bank",
+  "x": 157.7,
+  "z": 251.9
+ },
+ {
+  "name": "FamilyMart",
+  "cat": "shop",
+  "x": 251.5,
+  "z": 69.9
+ },
+ {
+  "name": "Medan Selera Pasar Moden",
+  "cat": "food",
+  "x": -70.5,
+  "z": 133.9
+ },
+ {
+  "name": "Akitek AKIPRIMA",
+  "zh": "立腾建筑设计集团",
+  "cat": "office",
+  "x": 176.5,
+  "z": -173.1
+ },
+ {
+  "name": "Chatto",
+  "zh": "茶社",
+  "cat": "cafe",
+  "x": 37,
+  "z": 251.3
+ },
+ {
+  "name": "US Pizza",
+  "cat": "fastfood",
+  "x": 42.9,
+  "z": 251.8
+ },
+ {
+  "name": "Liang Sandwich Bar / Shihlin Taiwan Street Snacks",
+  "zh": "粮全其美/士林台湾小吃",
+  "cat": "cafe",
+  "x": 49.9,
+  "z": 251.7
+ },
+ {
+  "name": "TMpoint",
+  "cat": "shop",
+  "x": 184,
+  "z": 254
+ },
+ {
+  "name": "MiX",
+  "zh": "米克斯",
+  "cat": "shop",
+  "x": 10.6,
+  "z": 253.6
+ },
+ {
+  "name": "Jaya Grocer",
+  "cat": "shop",
+  "x": -193,
+  "z": -214.8
+ },
+ {
+  "name": "myNEWS.com",
+  "cat": "shop",
+  "x": -215,
+  "z": -35
+ },
+ {
+  "name": "Jibril",
+  "cat": "food",
+  "x": -111.4,
+  "z": 26.3
+ },
+ {
+  "name": "UnboxmoU",
+  "cat": "cafe",
+  "x": -53.8,
+  "z": 25.7
+ },
+ {
+  "name": "Dobi Queen",
+  "cat": "shop",
+  "x": 31.8,
+  "z": -232.5
+ },
+ {
+  "name": "Mount Xplorer Outdoor Gear",
+  "cat": "shop",
+  "x": 121.2,
+  "z": -188.5
+ },
+ {
+  "name": "B&S Distribution",
+  "cat": "shop",
+  "x": 121.2,
+  "z": -194.8
+ },
+ {
+  "name": "VapeXprezz",
+  "cat": "shop",
+  "x": -178.7,
+  "z": 78.8
+ },
+ {
+  "name": "Almatab",
+  "cat": "office",
+  "x": -165.4,
+  "z": 78.7
+ },
+ {
+  "name": "Barefoot Reflexology",
+  "cat": "health",
+  "x": -158.3,
+  "z": 78.6
+ },
+ {
+  "name": "Pejabat Kebajikan Masyarakat Cawangan Subang Jaya",
+  "cat": "office",
+  "x": -151.2,
+  "z": 78.5
+ },
+ {
+  "name": "Signature Kitchen",
+  "cat": "shop",
+  "x": -144.5,
+  "z": 78.4
+ },
+ {
+  "name": "Nasi Lemak Burung Hantu",
+  "cat": "food",
+  "x": -139.6,
+  "z": 111.3
+ },
+ {
+  "name": "Wartek",
+  "cat": "food",
+  "x": -144.5,
+  "z": 160.8
+ },
+ {
+  "name": "Yike Beauty",
+  "cat": "shop",
+  "x": -144.2,
+  "z": 149
+ },
+ {
+  "name": "MasterLine Manshop",
+  "cat": "shop",
+  "x": -144.8,
+  "z": 178.4
+ },
+ {
+  "name": "Joe's Barbershop",
+  "cat": "shop",
+  "x": -144.3,
+  "z": 136.4
+ },
+ {
+  "name": "The Barber Lab",
+  "cat": "shop",
+  "x": -144.7,
+  "z": 154.2
+ },
+ {
+  "name": "KGB",
+  "cat": "fastfood",
+  "x": -166,
+  "z": 25.9
+ },
+ {
+  "name": "Touch Pets",
+  "cat": "shop",
+  "x": -173.4,
+  "z": 25.9
+ },
+ {
+  "name": "Poliklinik Subang",
+  "cat": "health",
+  "x": -185.5,
+  "z": 27
+ },
+ {
+  "name": "Klinik Pergigian DentiStar",
+  "cat": "health",
+  "x": -185.3,
+  "z": 31.3
+ },
+ {
+  "name": "Gao Ren Guan",
+  "zh": "高人馆",
+  "cat": "food",
+  "x": -43.3,
+  "z": -135
+ },
+ {
+  "name": "Beer Mad Bar",
+  "cat": "bar",
+  "x": -30.9,
+  "z": -143.4
+ },
+ {
+  "name": "Klinik Keluarga Lee",
+  "cat": "health",
+  "x": -50.1,
+  "z": -129.8
+ },
+ {
+  "name": "Pusat Akuarium Batu Karang Laut",
+  "cat": "shop",
+  "x": -56.3,
+  "z": -125.3
+ },
+ {
+  "name": "Harry's Place",
+  "cat": "bar",
+  "x": -64.3,
+  "z": -121.3
+ },
+ {
+  "name": "Yippies Flowers & Trading",
+  "cat": "shop",
+  "x": -71.6,
+  "z": -114.4
+ },
+ {
+  "name": "X Cut Hair and Beauty Studio",
+  "cat": "shop",
+  "x": -72.2,
+  "z": -121.8
+ },
+ {
+  "name": "Eng Teck Hokkien Mee",
+  "zh": "新青山福建面",
+  "cat": "food",
+  "x": -91.8,
+  "z": -121
+ },
+ {
+  "name": "DIY Hardware Loong City Hardware",
+  "cat": "shop",
+  "x": -112,
+  "z": -121.8
+ },
+ {
+  "name": "Nasi Kandar Restoran Alisha Maju",
+  "cat": "food",
+  "x": -105,
+  "z": -122.6
+ },
+ {
+  "name": "Northern Village Noodles",
+  "cat": "food",
+  "x": -185.1,
+  "z": -123.5
+ },
+ {
+  "name": "ah Muk Cha Chaan Teng",
+  "zh": "阿木冰室",
+  "cat": "food",
+  "x": -171.5,
+  "z": -123.9
+ },
+ {
+  "name": "Klinik Medilove",
+  "zh": "仁爱医务所",
+  "cat": "health",
+  "x": -178.5,
+  "z": -123.7
+ },
+ {
+  "name": "MOOV Pilates",
+  "cat": "shop",
+  "x": -163.9,
+  "z": -176.9
+ },
+ {
+  "name": "Omega Pork Noodle",
+  "zh": "Omega 猪肉粉",
+  "cat": "food",
+  "x": -194.1,
+  "z": -159.7
+ },
+ {
+  "name": "Anytime Fitness",
+  "cat": "shop",
+  "x": -164,
+  "z": -190.4
+ },
+ {
+  "name": "Hanbing Korean Dessert Cafe",
+  "cat": "food",
+  "x": -164.9,
+  "z": -163.6
+ },
+ {
+  "name": "Canton Boy",
+  "cat": "food",
+  "x": -198.5,
+  "z": -224.5
+ },
+ {
+  "name": "Kairos Specialty Coffee",
+  "cat": "cafe",
+  "x": -180.4,
+  "z": -210.1
+ },
+ {
+  "name": "nasi lemak shop.",
+  "cat": "food",
+  "x": -174.5,
+  "z": -219
+ },
+ {
+  "name": "The Core Hotel",
+  "cat": "hotel",
+  "x": -39.6,
+  "z": -144.6
+ },
+ {
+  "name": "Lov3uu Homemade Nyonya Kuih",
+  "cat": "cafe",
+  "x": 108.2,
+  "z": -83.8
+ },
+ {
+  "name": "Naj & Belle Cafe",
+  "cat": "cafe",
+  "x": -198.8,
+  "z": -199.8
+ },
+ {
+  "name": "MR.DIY",
+  "cat": "shop",
+  "x": -183.2,
+  "z": -168.2
+ },
+ {
+  "name": "Strudel Bakery House",
+  "cat": "cafe",
+  "x": -178.3,
+  "z": -197.1
+ },
+ {
+  "name": "Rakuzen SS15",
+  "cat": "food",
+  "x": -203,
+  "z": -242.8
+ },
+ {
+  "name": "Superme",
+  "cat": "shop",
+  "x": 47.6,
+  "z": -11.4
+ },
+ {
+  "name": "Signature Noodle Noodle",
+  "cat": "food",
+  "x": 9,
+  "z": -18.6
+ },
+ {
+  "name": "Shen Heong Seafood Restaurant",
+  "cat": "food",
+  "x": -84.3,
+  "z": 4.4
+ },
+ {
+  "name": "RELIANT FRESH MARKET",
+  "cat": "shop",
+  "x": 33.3,
+  "z": 2.7
+ },
+ {
+  "name": "PUSAT KECANTIKAN KERETA",
+  "cat": "shop",
+  "x": 22.6,
+  "z": 11.4
+ },
+ {
+  "name": "Sin Li Laundry & Dry Cleaning",
+  "cat": "shop",
+  "x": 38.5,
+  "z": -0.2
+ },
+ {
+  "name": "Ykm Niaga Enterprise",
+  "cat": "shop",
+  "x": 43,
+  "z": 3.9
+ },
+ {
+  "name": "Honor",
+  "cat": "shop",
+  "x": 44,
+  "z": -5.1
+ },
+ {
+  "name": "Gigi Coffee",
+  "cat": "cafe",
+  "x": -91.9,
+  "z": 29.1
+ },
+ {
+  "name": "Restoran Gold Chilli",
+  "cat": "food",
+  "x": -166.5,
+  "z": 173.7
+ },
+ {
+  "name": "Restoran Darussalam",
+  "cat": "food",
+  "x": -165.9,
+  "z": 185.6
+ },
+ {
+  "name": "PosiTeeth Dental",
+  "cat": "health",
+  "x": -173.6,
+  "z": 109.9
+ },
+ {
+  "name": "Beacon Mart",
+  "cat": "shop",
+  "x": -144.5,
+  "z": 142.6
+ },
+ {
+  "name": "Peak.KL",
+  "cat": "shop",
+  "x": -144.6,
+  "z": 130.4
+ },
+ {
+  "name": "J & J Sales & Services",
+  "cat": "shop",
+  "x": -143.8,
+  "z": 124.7
+ },
+ {
+  "name": "7-Eleven",
+  "cat": "shop",
+  "x": -148.1,
+  "z": 218.2
+ },
+ {
+  "name": "2nd Street Bundle Shop",
+  "cat": "shop",
+  "x": -159.9,
+  "z": 217.1
+ },
+ {
+  "name": "Ali, Muthu & Ah Hock",
+  "cat": "food",
+  "x": -195.2,
+  "z": -46.7
+ },
+ {
+  "name": "Restoran Al Shamiah",
+  "cat": "food",
+  "x": -185.9,
+  "z": -48
+ },
+ {
+  "name": "the pink elephant Thai BBQ & Steamboat",
+  "cat": "food",
+  "x": -173.9,
+  "z": -48.4
+ },
+ {
+  "name": "Ninja Van SS 15 Outlet",
+  "cat": "office",
+  "x": -179.5,
+  "z": -47.6
+ },
+ {
+  "name": "SHI GUANG Kopitiam",
+  "cat": "food",
+  "x": -165.6,
+  "z": -74.9
+ },
+ {
+  "name": "Moonalisa",
+  "cat": "food",
+  "x": -173,
+  "z": -74.8
+ },
+ {
+  "name": "Beef Bowl",
+  "cat": "food",
+  "x": -158.2,
+  "z": -74.9
+ },
+ {
+  "name": "Luckin Kitchen",
+  "zh": "外婆家中餐馆",
+  "cat": "food",
+  "x": -145.1,
+  "z": -75.9
+ },
+ {
+  "name": "Chillax Liquor & Wine",
+  "cat": "bar",
+  "x": -131.9,
+  "z": -76.2
+ },
+ {
+  "name": "(Lao Jie Fang) Old Street Friends White Coffee",
+  "zh": "老街坊",
+  "cat": "food",
+  "x": -10.6,
+  "z": -103.6
+ },
+ {
+  "name": "Jang Sa Jang Deopbap Restaurant",
+  "cat": "food",
+  "x": 6.6,
+  "z": -138
+ },
+ {
+  "name": "Soi 55 Thai Kitchen",
+  "cat": "food",
+  "x": 7.1,
+  "z": -160.2
+ },
+ {
+  "name": "Mega Kulim Pharmacy",
+  "cat": "health",
+  "x": -111,
+  "z": 74.8
+ },
+ {
+  "name": "AA Pharmacy",
+  "cat": "health",
+  "x": -142,
+  "z": 252.9
+ },
+ {
+  "name": "CARiNG Pharmacy",
+  "cat": "health",
+  "x": -75.8,
+  "z": 253
+ },
+ {
+  "name": "Watsons",
+  "cat": "shop",
+  "x": 110.5,
+  "z": 212.7
+ },
+ {
+  "name": "RT Pastry House",
+  "cat": "cafe",
+  "x": -154.2,
+  "z": 253.6
+ },
+ {
+  "name": "TK Bakery",
+  "cat": "cafe",
+  "x": -136.2,
+  "z": 251.7
+ },
+ {
+  "name": "Ning's Cake",
+  "cat": "cafe",
+  "x": 251.2,
+  "z": 36.2
+ },
+ {
+  "name": "Lol Soon Kee Desserts",
+  "cat": "cafe",
+  "x": 251.8,
+  "z": 17
+ },
+ {
+  "name": "SJ Delicious Chinese Dish Restaurant",
+  "cat": "food",
+  "x": 251.4,
+  "z": 29.6
+ },
+ {
+  "name": "JM Education Group",
+  "cat": "office",
+  "x": 251.6,
+  "z": 10.5
+ },
+ {
+  "name": "Brothers",
+  "cat": "food",
+  "x": 250.2,
+  "z": 3.6
+ },
+ {
+  "name": "Pressto SS15",
+  "cat": "shop",
+  "x": 63.5,
+  "z": 254.9
+ },
+ {
+  "name": "Cuci Express Laundry",
+  "cat": "shop",
+  "x": 28.2,
+  "z": 354.9
+ },
+ {
+  "name": "Unique Laundry",
+  "cat": "shop",
+  "x": 8.3,
+  "z": -128.9
+ },
+ {
+  "name": "Mama Jo Launderette",
+  "cat": "shop",
+  "x": -188.6,
+  "z": -226.7
+ },
+ {
+  "name": "Hair Moment Salon",
+  "cat": "shop",
+  "x": 120.4,
+  "z": -230.8
+ },
+ {
+  "name": "Spazio Hair Studio",
+  "cat": "shop",
+  "x": -136,
+  "z": 216.8
+ },
+ {
+  "name": "Zetro Salon",
+  "cat": "shop",
+  "x": 182.3,
+  "z": 212.7
+ },
+ {
+  "name": "Big Brooklyn Pizza",
+  "cat": "food",
+  "x": 216.6,
+  "z": 249
+ },
+ {
+  "name": "Lloyd's Pizza",
+  "cat": "food",
+  "x": 229.6,
+  "z": 214.5
+ },
+ {
+  "name": "Domino's",
+  "cat": "fastfood",
+  "x": 18.2,
+  "z": 254
+ },
+ {
+  "name": "myPizzaLab SS15",
+  "cat": "food",
+  "x": -37.6,
+  "z": 2.2
+ },
+ {
+  "name": "Chachi Mexican Street Food",
+  "cat": "food",
+  "x": 216.4,
+  "z": 256.4
+ },
+ {
+  "name": "Cuckoo Ss15",
+  "cat": "shop",
+  "x": -173.5,
+  "z": -208
+ },
+ {
+  "name": "Panasonic",
+  "cat": "shop",
+  "x": -171.8,
+  "z": 217.3
+ },
+ {
+  "name": "Guardian",
+  "cat": "health",
+  "x": -189.1,
+  "z": -172.5
+ },
+ {
+  "name": "Watsons",
+  "cat": "health",
+  "x": -171.2,
+  "z": -174.4
+ },
+ {
+  "name": "My SJ Hotel",
+  "cat": "hotel",
+  "x": -118.4,
+  "z": 74.4
+ },
+ {
+  "name": "Max Hotel",
+  "cat": "hotel",
+  "x": 2.5,
+  "z": 255.2
+ },
+ {
+  "name": "128 Thai",
+  "cat": "food",
+  "x": -32.8,
+  "z": -81.2
+ },
+ {
+  "name": "Lezzetto Ice Cream",
+  "cat": "cafe",
+  "x": -26.3,
+  "z": -87.4
+ },
+ {
+  "name": "Lim Brother Auto Cars Care Center",
+  "cat": "shop",
+  "x": 15.3,
+  "z": -91.4
+ },
+ {
+  "name": "Bee Ho Steamboat",
+  "cat": "food",
+  "x": -2.1,
+  "z": -116.5
+ },
+ {
+  "name": "Bangkok Curry Fish Head Restaurant",
+  "cat": "food",
+  "x": -10.3,
+  "z": -66.7
+ },
+ {
+  "name": "DT Mart",
+  "cat": "shop",
+  "x": 35.4,
+  "z": -220.1
+ },
+ {
+  "name": "Chitose Japanese Restaurant",
+  "cat": "food",
+  "x": -19.6,
+  "z": -91.9
+ },
+ {
+  "name": "SJ Stationery",
+  "cat": "shop",
+  "x": 35.4,
+  "z": -150
+ },
+ {
+  "name": "Flower Lane Florist",
+  "cat": "shop",
+  "x": 6.9,
+  "z": -152.1
+ },
+ {
+  "name": "QCPLUS Egg and Grocery",
+  "cat": "shop",
+  "x": 35.3,
+  "z": -186
+ },
+ {
+  "name": "Mala Paradise",
+  "cat": "food",
+  "x": 6.9,
+  "z": -207.3
+ },
+ {
+  "name": "MK Banana Leaf Restaurant",
+  "cat": "food",
+  "x": 8.6,
+  "z": -213.4
+ },
+ {
+  "name": "Hybrid Zone",
+  "cat": "shop",
+  "x": 35,
+  "z": -227.2
+ },
+ {
+  "name": "GST DIY",
+  "cat": "shop",
+  "x": -39.9,
+  "z": -166.3
+ },
+ {
+  "name": "UNIMAS Kuala Lumpur Learning Centre",
+  "cat": "office",
+  "x": 183.6,
+  "z": -135.5
+ },
+ {
+  "name": "Tian Tian Hot Pot",
+  "zh": "天天小火锅麻辣烫",
+  "cat": "food",
+  "x": -132.5,
+  "z": -123.9
+ },
+ {
+  "name": "DACO PETSMART",
+  "cat": "shop",
+  "x": -145.4,
+  "z": -123.7
+ },
+ {
+  "name": "SE Auto Accessories",
+  "cat": "shop",
+  "x": -151.8,
+  "z": -124
+ },
+ {
+  "name": "Huan Leong Auto Parts",
+  "zh": "焕量汽车零件有限公司",
+  "cat": "shop",
+  "x": -158.5,
+  "z": -123.9
+ },
+ {
+  "name": "Pakaian Seragam & Jahitan SJ",
+  "zh": "首邦市制服服务中心",
+  "cat": "shop",
+  "x": -164.9,
+  "z": -123.6
+ },
+ {
+  "name": "ZUS Coffee",
+  "cat": "cafe",
+  "x": 84.2,
+  "z": -199.6
+ },
+ {
+  "name": "Farmasi Newton",
+  "cat": "health",
+  "x": 84.6,
+  "z": -226.5
+ },
+ {
+  "name": "Ho Liao Noodles",
+  "cat": "food",
+  "x": 84.2,
+  "z": -213.2
+ },
+ {
+  "name": "Watsons",
+  "cat": "shop",
+  "x": 84.4,
+  "z": -219.6
+ },
+ {
+  "name": "TS Tan Auto Parts Supply",
+  "cat": "shop",
+  "x": 84.1,
+  "z": -206.5
+ },
+ {
+  "name": "Sushi Moeko",
+  "cat": "food",
+  "x": -8.7,
+  "z": 78.7
+ },
+ {
+  "name": "Hot Bird",
+  "cat": "fastfood",
+  "x": 101.9,
+  "z": 42.4
+ },
+ {
+  "name": "Twins Dak Galbi",
+  "cat": "food",
+  "x": 110.7,
+  "z": 32.8
+ },
+ {
+  "name": "Proline Management Services",
+  "cat": "office",
+  "x": 174.4,
+  "z": -26.3
+ },
+ {
+  "name": "Fun Hammett",
+  "cat": "cafe",
+  "x": 169.6,
+  "z": -19.9
+ },
+ {
+  "name": "Olive House",
+  "cat": "hotel",
+  "x": 158.6,
+  "z": -4.6
+ },
+ {
+  "name": "WBL Penang",
+  "cat": "food",
+  "x": 152.3,
+  "z": -1.7
+ },
+ {
+  "name": "Beutea",
+  "cat": "cafe",
+  "x": 155.8,
+  "z": -7.2
+ },
+ {
+  "name": "Sushi Plus",
+  "cat": "food",
+  "x": 147,
+  "z": 2.4
+ },
+ {
+  "name": "Llaollao",
+  "cat": "cafe",
+  "x": 141.7,
+  "z": 7.1
+ },
+ {
+  "name": "The Moment Cafe Studio",
+  "cat": "cafe",
+  "x": 143.2,
+  "z": 8.3
+ },
+ {
+  "name": "Yang Claypot",
+  "zh": "杨妈砂锅",
+  "cat": "food",
+  "x": 136.6,
+  "z": 11.1
+ },
+ {
+  "name": "YKW Frames",
+  "cat": "shop",
+  "x": 132.2,
+  "z": 15.9
+ },
+ {
+  "name": "Glitz Hostel",
+  "cat": "hotel",
+  "x": 55.8,
+  "z": -22.9
+ },
+ {
+  "name": "Auntea Jenny",
+  "cat": "cafe",
+  "x": 116.5,
+  "z": 28.6
+ },
+ {
+  "name": "Cor Blimey! British Fish & Chips",
+  "cat": "fastfood",
+  "x": 97.9,
+  "z": 48
+ },
+ {
+  "name": "Peppercorn Cafe",
+  "cat": "food",
+  "x": 92.7,
+  "z": 52.9
+ },
+ {
+  "name": "Bang Ga Bang Ga",
+  "cat": "food",
+  "x": 88.7,
+  "z": 58.1
+ },
+ {
+  "name": "Menya Hanabi",
+  "cat": "food",
+  "x": 83.5,
+  "z": 62
+ },
+ {
+  "name": "Ai Ya Market",
+  "zh": "爱吖中国超市",
+  "cat": "shop",
+  "x": 73.6,
+  "z": 70.8
+ },
+ {
+  "name": "iLive Hostel",
+  "cat": "hotel",
+  "x": 61.4,
+  "z": 87.1
+ },
+ {
+  "name": "CocoYeah Cafe",
+  "cat": "cafe",
+  "x": 54.6,
+  "z": 90.1
+ },
+ {
+  "name": "CU",
+  "cat": "shop",
+  "x": 75.4,
+  "z": 28.1
+ },
+ {
+  "name": "V.K.1 Auto",
+  "cat": "shop",
+  "x": 34.2,
+  "z": -157.3
+ },
+ {
+  "name": "SPA Chicken Rice",
+  "cat": "food",
+  "x": 35.3,
+  "z": -212.7
+ },
+ {
+  "name": "Stronger Auto Parts",
+  "cat": "shop",
+  "x": 34.6,
+  "z": -205.8
+ },
+ {
+  "name": "Automatic Motors",
+  "cat": "shop",
+  "x": 35.7,
+  "z": -123
+ },
+ {
+  "name": "Canny Cool Car Window Tinting",
+  "cat": "shop",
+  "x": 34.3,
+  "z": -129.5
+ },
+ {
+  "name": "Warung Pojok Indonesian Cuisine",
+  "cat": "food",
+  "x": 32.7,
+  "z": -106.7
+ },
+ {
+  "name": "Cubit",
+  "cat": "food",
+  "x": 35.1,
+  "z": -115.4
+ },
+ {
+  "name": "Wilayah Bearing",
+  "cat": "shop",
+  "x": 35,
+  "z": -143.1
+ },
+ {
+  "name": "NDK Creative Frame & Glass",
+  "cat": "shop",
+  "x": 49.7,
+  "z": 50
+ },
+ {
+  "name": "Xin Jiang Lai",
+  "cat": "food",
+  "x": -166.7,
+  "z": 142.6
+ },
+ {
+  "name": "Hair Tag Studio",
+  "cat": "shop",
+  "x": -185.2,
+  "z": 216.5
+ },
+ {
+  "name": "Dot",
+  "cat": "shop",
+  "x": -166.7,
+  "z": 124.8
+ },
+ {
+  "name": "Naughty Nelly",
+  "cat": "bar",
+  "x": -144.9,
+  "z": 119.3
+ },
+ {
+  "name": "Buttermilk Kitchen",
+  "cat": "food",
+  "x": -167,
+  "z": 161.1
+ },
+ {
+  "name": "Old 7",
+  "cat": "shop",
+  "x": -169.1,
+  "z": 155.2
+ },
+ {
+  "name": "IQOS",
+  "cat": "shop",
+  "x": -166.3,
+  "z": 136.9
+ },
+ {
+  "name": "Do Do Pet",
+  "cat": "shop",
+  "x": -178.2,
+  "z": 217.1
+ },
+ {
+  "name": "D Estilo",
+  "cat": "shop",
+  "x": -166.9,
+  "z": 130.4
+ },
+ {
+  "name": "YSK",
+  "cat": "shop",
+  "x": -144.2,
+  "z": 166.6
+ },
+ {
+  "name": "Facial Cat",
+  "cat": "shop",
+  "x": -141.3,
+  "z": 142.6
+ },
+ {
+  "name": "Mala Malam",
+  "cat": "food",
+  "x": -166.5,
+  "z": 155.3
+ },
+ {
+  "name": "Cream Factory",
+  "cat": "cafe",
+  "x": -165.5,
+  "z": 149.3
+ },
+ {
+  "name": "Rock Station",
+  "cat": "shop",
+  "x": -169.5,
+  "z": 161.2
+ },
+ {
+  "name": "Da Ma Cai",
+  "zh": "大马彩",
+  "cat": "shop",
+  "x": -138.7,
+  "z": -124
+ },
+ {
+  "name": "Magnum 4D",
+  "cat": "shop",
+  "x": -125.2,
+  "z": -124.1
+ },
+ {
+  "name": "Sports Toto",
+  "cat": "shop",
+  "x": -118.6,
+  "z": -124.3
+ },
+ {
+  "name": "Big Family Restaurant",
+  "zh": "大家美食中心",
+  "cat": "food",
+  "x": -179.1,
+  "z": 4.3
+ },
+ {
+  "name": "Yoon Loong Frozen & Fresh Meat Wholesale Mart",
+  "zh": "永隆鲜肉冻品铺",
+  "cat": "shop",
+  "x": 110.9,
+  "z": 257.2
+ },
+ {
+  "name": "INTI Centre of Art and Design",
+  "cat": "office",
+  "x": 77.2,
+  "z": 216.1
+ },
+ {
+  "name": "Noodle Mansion by Slow",
+  "zh": "蕭氏麵邸",
+  "cat": "food",
+  "x": 157.1,
+  "z": 213.7
+ },
+ {
+  "name": "Good Friends Restaurant & Cafe",
+  "cat": "food",
+  "x": 164.7,
+  "z": 213.7
+ },
+ {
+  "name": "SS15 MUJI Experience Homestay",
+  "cat": "hotel",
+  "x": 162.1,
+  "z": 214
+ },
+ {
+  "name": "Kimotor",
+  "cat": "shop",
+  "x": -194.7,
+  "z": 30.5
+ },
+ {
+  "name": "INTI International College",
+  "zh": "英迪国际学院梳邦",
+  "cat": "office",
+  "x": 384.8,
+  "z": 230.1
+ },
+ {
+  "name": "Restoran Long Khee",
+  "cat": "food",
+  "x": -38.2,
+  "z": -159.4
+ },
+ {
+  "name": "Asia E University",
+  "cat": "office",
+  "x": 158.9,
+  "z": -70.5
+ },
+ {
+  "name": "McDonald's",
+  "zh": "麦当劳",
+  "cat": "fastfood",
+  "x": -219,
+  "z": -337.1
+ },
+ {
+  "name": "老清朝面馆",
+  "cat": "food",
+  "x": -2,
+  "z": 70.9
+ },
+ {
+  "name": "The Brew House",
+  "cat": "food",
+  "x": -38.2,
+  "z": -219.4
+ },
+ {
+  "name": "New Bright Opticians",
+  "cat": "shop",
+  "x": -38.2,
+  "z": -206
+ },
+ {
+  "name": "The Enclave",
+  "cat": "bar",
+  "x": -38.2,
+  "z": -199.4
+ },
+ {
+  "name": "Three Plates Full",
+  "cat": "food",
+  "x": -38.2,
+  "z": -192.7
+ },
+ {
+  "name": "Ryoshi Izakaya",
+  "cat": "food",
+  "x": -38.2,
+  "z": -186.1
+ },
+ {
+  "name": "LaundryLab SS15",
+  "cat": "shop",
+  "x": -38.2,
+  "z": -179.4
+ },
+ {
+  "name": "Restoran Kwai Sun",
+  "cat": "shop",
+  "x": -39.7,
+  "z": -243.1
+ },
+ {
+  "name": "K P Mak",
+  "cat": "shop",
+  "x": -9.4,
+  "z": -241.7
+ },
+ {
+  "name": "Soon Seng Ever Fresh Fruits",
+  "cat": "shop",
+  "x": -2.7,
+  "z": -241.7
+ }
+]

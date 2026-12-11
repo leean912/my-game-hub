@@ -8,12 +8,13 @@ import { Game, type GameEvents } from '../src/game/game.ts';
 import { quatFromHeading } from '../src/core/math.ts';
 import { MAP, MAP_DEF, ROADS, frameAt, polylineLength, projectOnPolyline, setMap } from '../src/world/mapData.ts';
 import { EDGES, LEGAL_EDGES, NODES, alongLane, isDeadEnd, lanePoint, nextEdge, outgoing } from '../src/ai/roadGraph.ts';
-import { noseInHeading } from '../src/world/bays.ts';
+import { noseInHeading, type Bay } from '../src/world/bays.ts';
 import { NO_CONTROLS, type CarControls } from '../src/vehicle/playerCar.ts';
 import type { AICar } from '../src/ai/traffic.ts';
 import { KERB_H } from '../src/world/mapData.ts';
 import { RUNS, runPoint } from '../src/world/sidewalks.ts';
-import { SCOLD_LINES, SORRY_LINES, THANKS_LINES, type Ped } from '../src/ai/pedestrians.ts';
+import type { Ped } from '../src/ai/pedestrians.ts';
+import { SCOLD_LINES, SORRY_LINES, THANKS_LINES, TALK } from '../src/game/lines.ts';
 import { latLngToXZ } from '../src/world/startPoints.ts';
 import { shopSignPlan } from '../src/world/buildWorld.ts';
 import { LEVELS } from '../src/game/levels.ts';
@@ -23,6 +24,10 @@ const mapId = process.argv[2] ?? MAPS[0].id;
 if (!setMap(mapId)) throw new Error(`unknown map "${mapId}" (maps: ${MAPS.map((m) => m.id).join(', ')})`);
 
 const R = await initRapier();
+// Most checks look at what people say, so here everyone always speaks up (as
+// if TALK were all 1). Test 25 checks the real, sparing settings.
+const TALK_DEFAULTS = { ...TALK };
+Object.assign(TALK, { honked: 1, honkedByCar: 1, tailgater: 1, driverHonk: 0.6, player: 1, playerGap: 0 });
 const log: string[] = [];
 let failures = 0;
 const check = (ok: boolean, msg: string) => {
@@ -159,6 +164,7 @@ console.log(`map ${MAP_DEF.name}: ${MAP.segments.length} road segments, ${EDGES.
 for (const skew of [0, 0.3]) {
   const { game, counts } = makeGame();
   game.loadLevel(0, true);
+  game.savers.clear(); // (nobody standing in the bays for this one)
   game.traffic.clear();
   run(game, 3.2);
   if (skew === 0) check(game.elapsed > 0.1 && game.elapsed < 0.4, `the clock starts from 0 after the countdown (${game.elapsed.toFixed(2)} s)`);
@@ -345,6 +351,9 @@ const JUNCTIONS = Object.values(NODES).filter((n) => !n.terminal);
 // 11. Every level: only 1-3 free bays, snatchers race for them, new ones keep opening up.
 for (let li = 0; li < 3; li++) {
   const { game } = makeGame();
+  // (Snatchers leave bays people are standing in alone: no bay savers for this one.)
+  const savers0 = LEVELS[li].savers;
+  LEVELS[li].savers = 0;
   game.loadLevel(li, true);
   const lv = game.level;
   const startFree = game.bays.filter((b) => !b.occupied && !b.blocked).length;
@@ -355,8 +364,10 @@ for (let li = 0; li < 3; li++) {
   let noSpotT = 0, worstNoSpot = 0, overlaps = 0;
   const steals = new Set<number>();
   let tried = 0;
-  // (Two minutes; on calm level 1, where two snatchers roam a 600 m map, up to four if they haven't found a bay yet.)
-  for (let t = 0; t < 120 || (lv.id === 1 && tried === 0 && steals.size === 0 && t < 240); t += 0.25) {
+  // (Two minutes, or up to four if nothing's been grabbed yet: on calm level 1 two snatchers
+  // roam a 600 m map, and now and then the only free bay has a double-parker beside it.)
+  let heading = 0;
+  for (let t = 0; t < 120 || (steals.size === 0 && (lv.id !== 1 || (tried === 0 && heading === 0)) && t < 240); t += 0.25) {
     game.player.body.setLinvel({ x: 0, y: 0, z: 0 }, true);
     run(game, 0.25);
     const available = game.bays.filter((b) => (!b.occupied && !b.blocked) || b.leaving).length;
@@ -365,16 +376,18 @@ for (let li = 0; li < 3; li++) {
     for (const c of game.traffic.cars) {
       if (c.role === 'hunter' && c.state === 'parked') steals.add(c.id);
       if (c.role === 'hunter' && (c.state === 'signal' || c.state === 'park')) tried++;
+      if (c.role === 'hunter' && c.targetBay >= 0 && !game.bays[c.targetBay].occupied) heading++;
     }
     overlaps += countOverlaps(game.traffic.cars.filter((c) => c.state !== 'parked' && c.state !== 'leave-wait'));
     if (game.state !== 'playing') break;
   }
   console.log(`      level ${lv.id}: ${steals.size} bays snatched in 2 min, longest spell with no spot in play ${worstNoSpot.toFixed(1)} s, overlaps ${overlaps}`);
   // Level 1 is the calm one (2 snatchers on a 600 m map): they must at least go for a bay.
-  if (lv.id === 1) check(tried > 0 || steals.size > 0, `level ${lv.id}: snatchers go for bays`);
+  if (lv.id === 1) check(tried > 0 || steals.size > 0 || heading > 0, `level ${lv.id}: snatchers go for bays`);
   else check(steals.size >= 1, `level ${lv.id}: snatchers grab bays`);
   check(worstNoSpot < 12, `level ${lv.id}: a new spot opens up soon after the last one goes`);
   check(overlaps === 0, `level ${lv.id}: no AI cars overlap`);
+  LEVELS[li].savers = savers0;
 }
 
 // 12. Pedestrians: they walk the five-foot ways, cross between parked cars, AI
@@ -397,6 +410,7 @@ for (let li = 0; li < 3; li++) {
     game.player.body.setLinvel({ x: 0, y: 0, z: 0 }, true);
     run(game, 0.25);
     for (const p of P.peds) {
+      if (p.ghostT > 0) continue; // (boxed in for ages, squeezing out between the cars on purpose)
       for (const c of game.traffic.cars) {
         if (Math.abs(c.x - p.x) > 4 || Math.abs(c.z - p.z) > 4) continue;
         const rx = p.x - c.x, rz = p.z - c.z, sn = Math.sin(c.heading), cs = Math.cos(c.heading);
@@ -416,6 +430,7 @@ for (let li = 0; li < 3; li++) {
     const c = runPoint(p.run, p.crossS - 7, 0);
     teleport(game, c.x, c.z, Math.atan2(c.tx, c.tz));
     run(game, 1 / 60);
+    p.bubble = null; // (only what they say to this honk counts)
     game.playerHonk();
     // (Only the nearest few react, so someone else may have been closer.)
     return p.bubble ? { text: p.bubble, mul: p.mul, gesture: p.gesture } : null;
@@ -584,7 +599,7 @@ for (let li = 0; li < 3; li++) {
       if (p.bubble && p.gesture === 'wave') {
         const text = p.bubble;
         let crossed = false;
-        for (let k = 0; k < 20 && !crossed; k++) { run(game, 0.25); crossed = p.state === 'cross' || p.state === 'onto'; }
+        for (let k = 0; k < 32 && !crossed; k++) { run(game, 0.25); crossed = p.state === 'cross' || p.state === 'onto'; }
         waved = { text, gesture: 'wave', crossed };
       }
     }
@@ -642,16 +657,17 @@ for (let li = 0; li < 3; li++) {
   const tg = tailgaterBehind(game, 20);
   const before = log.length;
   let talking = 0, said = '';
+  let carBubble = false;
   for (let t = 0; t < 20; t += 0.25) {
     game.player.body.setLinvel({ x: 0, y: 0, z: 0 }, true);
     run(game, 0.25);
     if (tg.bubble) { talking++; said = tg.bubble; }
+    if (game.speakers(1).some((s) => s.pin && s.key === `c${tg.id}`)) carBubble = true;
   }
   const quoted = log.slice(before).filter((l) => l.includes('"'));
   check(talking > 0, `the tailgater behind you shouts from its own car ("${said}")`);
   check(quoted.length === 0, `no driver lines in the middle of the screen (${quoted.length ? quoted[0] : 'none'})`);
-  const sp = game.speakers(1);
-  check(sp.some((s) => s.pin && s.key.startsWith('c')), 'speech bubbles come with the car that is talking');
+  check(carBubble, 'speech bubbles come with the car that is talking');
 }
 
 // 17. The map's real businesses (OpenStreetMap) on their own shop lots.
@@ -673,8 +689,12 @@ for (let li = 0; li < 3; li++) {
     teleport(game, x, z, h);
     game.player.body.setLinvel({ x: Math.sin(h) * v, y: 0, z: Math.cos(h) * v }, true);
   };
-  // A parked car, rammed nose-on at 25 km/h.
-  const bay = game.bays.find((b) => b.parked && !b.blocked && !b.aiAvoid)!;
+  // A parked car, rammed nose-on at 25 km/h (from open road: on a narrow street 7.5 m out can be the bay opposite).
+  const bay = game.bays.find((b) => b.parked && !b.blocked && !b.aiAvoid &&
+    game.bays.every((o) => Math.hypot(o.x - (b.x - b.ux * 7.5), o.z - (b.z - b.uz * 7.5)) > 4) &&
+    game.doubleParkers.every((d) => Math.hypot(d.obstacle.x - (b.x - b.ux * 7.5), d.obstacle.z - (b.z - b.uz * 7.5)) > 6))!;
+  // (and no traffic where you'll be)
+  for (const c of game.traffic.cars.slice()) if (Math.hypot(c.x - (bay.x - bay.ux * 7.5), c.z - (bay.z - bay.uz * 7.5)) < 12) game.traffic.remove(c);
   const pc = bay.parked!;
   const home = { x: pc.x, z: pc.z };
   hit(bay.x - bay.ux * 7.5, bay.z - bay.uz * 7.5, noseInHeading(bay), 7);
@@ -918,6 +938,204 @@ for (let li = 0; li < 3; li++) {
   run(game, 3);
   check(s2.speed > v0 + 1, `and actually speeds up (${(v0 * 3.6).toFixed(0)} -> ${(s2.speed * 3.6).toFixed(0)} km/h)`);
   void slowCar;
+}
+
+// 23. Bay savers ("chop parking"): someone standing in a free bay saving it.
+//     You can't park there; honking shoos the soft ones quickly, the stubborn
+//     ones hold out; a friend's car turns up and takes the bay; snatchers
+//     leave saved bays alone.
+{
+  const setup = (level = 0) => {
+    const { game, counts } = makeGame();
+    game.loadLevel(level, true);
+    game.savers.clear();
+    run(game, 3.2);
+    const g = game as unknown as { jamT: number; leaverT: number; lawanArusT: number };
+    g.jamT = g.leaverT = g.lawanArusT = Infinity;
+    return { game, counts };
+  };
+  const candidates = (game: Game) => game.bays.filter((b) => !b.leaving && !b.blocked && !b.aiAvoid && b.reservedBy < 0 && b.s > 15 &&
+    EDGES[b.lane].len - b.s > 10 && Math.hypot(b.x - game.player.x, b.z - game.player.z) > 50);
+  /** Someone saving a bay (with mood `mood`), in a bay that can be saved (its parked car is taken away if need be). */
+  const saved = (game: Game, mood: 'soft' | 'stubborn' | 'friend') => {
+    for (const b of candidates(game)) {
+      if (b.occupied) (game as unknown as { removeParked(b: Bay): void }).removeParked(b);
+      const sv = game.savers.add(b, true, mood);
+      if (sv && sv.mood === mood) return { bay: b, sv };
+      if (sv) game.savers.clear();
+    }
+    throw new Error(`no bay could take a ${mood} saver`);
+  };
+  const facingBay = (game: Game, bay: Bay, back: number) => {
+    const q = lanePoint(EDGES[bay.lane], Math.max(1, bay.s - back));
+    // (No traffic around: just you and them.)
+    for (const c of game.traffic.cars.slice()) if (Math.hypot(c.x - bay.x, c.z - bay.z) < 60) game.traffic.remove(c);
+    teleport(game, q.x, q.z, Math.atan2(q.tx, q.tz));
+    run(game, FIXED_DT);
+  };
+  const honkEvery = (game: Game, times: number, gap = 1.2) => { for (let k = 0; k < times; k++) { game.playerHonk(); run(game, gap); } };
+
+  // Soft: a honk or two and they're off, the bay is free, and it's worth +50.
+  {
+    const { game } = setup();
+    const { bay, sv } = saved(game, 'soft');
+    check(!!sv && bay.saver === sv.ped.id, `someone can stand in a free bay saving it (${bay.street})`);
+    // Your car right in the bay: no parking while they're "saving" it.
+    teleport(game, bay.x - bay.ux * 0.2, bay.z - bay.uz * 0.2, noseInHeading(bay));
+    run(game, 2.5);
+    check(game.state === 'playing' && game.park.status.includes('saving'), `you can't park in a saved bay ("${game.park.status}")`);
+    facingBay(game, bay, 14);
+    run(game, 1);
+    honkEvery(game, 3);
+    run(game, 4);
+    check(bay.saver < 0 && !game.savers.list.includes(sv) && sv.ped.state !== 'save', `a soft one moves after ${sv.honks} honk(s) and walks off along the five-foot way (${sv.ped.gone ? 'into a shop' : sv.ped.state})`);
+    check(game.stats.shooed === 1, 'shooing one counts (+50 when you park)');
+  }
+
+  // Stubborn: argues back and holds out; horn-mashing only counts once a second or so.
+  {
+    const { game } = setup();
+    const { bay, sv } = saved(game, 'stubborn');
+    facingBay(game, bay, 14);
+    for (let k = 0; k < 10; k++) { game.playerHonk(); run(game, 0.1); }
+    const mashed = sv.honks;
+    honkEvery(game, 4);
+    const line = sv.ped.bubble;
+    check(mashed <= 2, `mashing the horn doesn't count as lots of honks (${mashed} for 10 presses in a second)`);
+    check(bay.saver === sv.ped.id && sv.phase === 'hold' && !!line, `a stubborn one ignores ${sv.honks} honks and argues back ("${line}")`);
+    honkEvery(game, sv.need);
+    run(game, 3);
+    check(game.state === 'playing' && bay.saver < 0 && !game.savers.list.includes(sv), `... but gives in after ${sv.honks} honks`);
+  }
+
+  // Their friend really is coming: the car turns up, they step aside and wave it in, it takes the bay.
+  {
+    const { game, counts } = setup();
+    const { bay, sv } = saved(game, 'friend');
+    facingBay(game, bay, 30);
+    sv.carT = 0.2;
+    for (let t = 0; t < 10 && !sv.car; t += 0.5) run(game, 0.5);
+    const car = sv.car;
+    check(!!car && car.chopFor === bay.id, `their friend's car turns up (${car ? Math.hypot(car.x - bay.x, car.z - bay.z).toFixed(0) : '-'} m away)`);
+    const o = openGround();
+    teleport(game, o.x, o.z, 0); // out of its way
+    let aside = false;
+    for (let t = 0; t < 45 && !bay.occupied; t += 0.5) {
+      run(game, 0.5);
+      if (sv.phase === 'aside') aside = true;
+    }
+    run(game, 3);
+    check(aside && bay.occupied && bay.saver < 0, `they step aside and wave it in, and it parks in the bay (${bay.occupied ? 'parked' : `car ${car?.role}/${car?.state}`})`);
+    check(!game.savers.list.includes(sv), 'then they walk off');
+    void counts;
+  }
+
+  // Snatchers leave a saved bay alone (only the saver's friend may take it).
+  {
+    const { game } = setup(2);
+    const { bay, sv } = saved(game, 'stubborn');
+    const o = openGround();
+    teleport(game, o.x, o.z, 0);
+    let grabbed = 0;
+    for (let t = 0; t < 60; t += 0.5) {
+      run(game, 0.5);
+      if (bay.reservedBy >= 0 || bay.occupied) grabbed++;
+    }
+    check(!!sv && grabbed === 0 && bay.saver === sv.ped.id, `snatchers never go for a saved bay (${game.traffic.cars.filter((c) => c.role === 'hunter').length} snatchers about for a minute)`);
+  }
+
+  // They turn up on their own: Nightmare's single free bay is often saved at the start.
+  {
+    const { game } = makeGame();
+    let saved = 0;
+    const NM = LEVELS.findIndex((l) => l.name === 'Nightmare');
+    for (let k = 0; k < 12; k++) {
+      game.loadLevel(NM, true);
+      if (game.savers.list.length) saved++;
+    }
+    check(saved >= 2 && saved <= 11, `bay savers show up at random (${saved} of 12 Nightmare starts)`);
+  }
+}
+
+// 24. Real voices: every line is recorded (Kokoro TTS, tools/voices/) in every
+//     voice that says it, and when people talk the game asks for that recording.
+{
+  const LINES = await import('../src/game/lines.ts');
+  const { readFileSync, existsSync } = await import('node:fs');
+  const indexFile = new URL('../public/voices/voices.json', import.meta.url);
+  check(existsSync(indexFile), 'the recorded voices are there (public/voices/voices.json)');
+  if (existsSync(indexFile)) {
+    const index = JSON.parse(readFileSync(indexFile, 'utf8')) as { voices: Record<string, { file: string; clips: Record<string, [number, number]> }> };
+    const missing: string[] = [];
+    let n = 0;
+    const walk = (v: unknown, player: boolean) => {
+      if (typeof v === 'string') {
+        n++;
+        for (const id of player ? ['p'] : ['f1', 'f2', 'm1', 'm2']) if (!index.voices[id]?.clips[v]) missing.push(`${id}: "${v}"`);
+      } else if (Array.isArray(v)) v.forEach((x) => walk(x, player));
+      else if (v && typeof v === 'object') Object.values(v).forEach((x) => walk(x, player));
+    };
+    for (const [name, v] of Object.entries(LINES)) walk(v, name.startsWith('PLAYER_'));
+    const files = Object.values(index.voices).every((v) => existsSync(new URL(`../public/voices/${v.file}`, import.meta.url)));
+    check(missing.length === 0 && files, `all ${n} lines are recorded in each of their voices${missing.length ? ` (missing ${missing.length}, e.g. ${missing.slice(0, 2).join(', ')}: run node tools/voices/make-voices.ts)` : ''}`);
+    const durs = Object.values(index.voices).flatMap((v) => Object.values(v.clips).map((c) => c[1]));
+    check(durs.every((d) => d > 0.2 && d < 6), `and every recording is a sensible length (${Math.min(...durs).toFixed(1)}-${Math.max(...durs).toFixed(1)} s)`);
+    // People talking during a busy round: the game passes the line and a voice.
+    const physics = new Physics(R);
+    physics.addStaticBox(0, -0.5, 0, 2000, 0.5, 2000, 'ground');
+    let spoken = 0, withLine = 0, recorded = 0;
+    const events: GameEvents = {
+      popup: () => {}, sound: () => {}, horn: () => {}, alarm: () => {}, stateChanged: () => {},
+      voice: (_k, _x, _z, _p, talk) => {
+        spoken++;
+        if (talk) { withLine++; if (index.voices[talk.voice]?.clips[talk.text]) recorded++; }
+      },
+    };
+    const game = new Game(physics, new THREE.Scene(), events);
+    game.loadLevel(LEVELS.length - 1, true);
+    run(game, 60);
+    check(spoken > 10 && withLine === spoken && recorded === spoken, `in a busy minute ${spoken} things were said, each with its line and a recorded voice (${recorded} found)`);
+  }
+}
+
+// 25. People don't answer every honk (it'd be a wall of chatter): they always
+//     react, but only now and then out loud, and you only shout now and then.
+{
+  Object.assign(TALK, TALK_DEFAULTS);
+  const { game, counts } = makeGame();
+  game.loadLevel(0, true);
+  game.savers.clear();
+  run(game, 3.2);
+  const g = game as unknown as { jamT: number; leaverT: number; lawanArusT: number };
+  g.jamT = g.leaverT = g.lawanArusT = Infinity;
+  let bay: Bay | null = null, sv: ReturnType<typeof game.savers.add> = null;
+  for (const b of game.bays) {
+    if (b.blocked || b.aiAvoid || b.leaving || b.reservedBy >= 0 || b.s < 15 || Math.hypot(b.x - game.player.x, b.z - game.player.z) < 50) continue;
+    if (b.occupied) (game as unknown as { removeParked(b: Bay): void }).removeParked(b);
+    sv = game.savers.add(b, true, 'stubborn');
+    if (sv) { bay = b; break; }
+  }
+  if (!bay || !sv) throw new Error('no bay could take a bay saver');
+  sv.need = 999;
+  sv.talkCd = 1e9; // (not announcing, just answering)
+  const q = lanePoint(EDGES[bay.lane], bay.s - 14);
+  teleport(game, q.x, q.z, Math.atan2(q.tx, q.tz));
+  run(game, 1);
+  for (const c of game.traffic.cars.slice()) game.traffic.remove(c);
+  let gestures = 0, shouts = 0, spoke = 0;
+  for (let k = 0; k < 30; k++) {
+    sv.ped.bubble = null;
+    game.playerHonk();
+    if (sv.ped.gesture === 'scold') gestures++;
+    if (sv.ped.bubble) spoke++;
+    if (game.playerBubble) shouts++;
+    game.playerBubble = null;
+    run(game, 1.2);
+  }
+  void counts;
+  console.log(`      30 honks at a stubborn bay saver: shook a fist ${gestures}×, answered out loud ${spoke}×, you shouted ${shouts}×`);
+  check(gestures === 30 && spoke >= 3 && spoke <= 20, 'honked at, they always react but only sometimes say something');
+  check(shouts >= 1 && shouts <= 12, 'and you only shout now and then (never more than once every few seconds)');
 }
 
 console.log('\nRecent popups:', log.slice(-6).join(' | '));

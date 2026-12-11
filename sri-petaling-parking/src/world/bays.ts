@@ -45,6 +45,8 @@ export interface Bay {
   aiAvoid: boolean;
   /** The car in it is pulling out: it will be free in a few seconds. */
   leaving: boolean;
+  /** Someone is standing in it "saving" it for their car (pedestrian id), or -1. Nobody can park there until they move. */
+  saver: number;
   /** Game time when the car started pulling out. */
   leavingSince: number;
   parked: ParkedCar | null;
@@ -78,6 +80,7 @@ export function createBays(): Bay[] {
       street: seg.name || 'a side street',
       occupied: false,
       reservedBy: -1,
+      saver: -1,
       blocked: false,
       aiAvoid: false,
       leaving: false,

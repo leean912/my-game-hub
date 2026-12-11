@@ -14,6 +14,8 @@ import { startSpawn } from '../world/startPoints.ts';
 import { Pedestrians, type Ped, type VoiceKind } from '../ai/pedestrians.ts';
 import { PedInstances } from '../world/pedMesh.ts';
 import { JAM_LABEL, Jams, type Jam } from './jams.ts';
+import { MAX_SAVERS, Savers, type Saver, type SaverExit } from './savers.ts';
+import { TALK, HONKER_LINES, BLOCKED_LINES, PED_HONK_LINES, DP_LINES, WRONGWAY_HONK_LINES, STOLEN_LINES, FOILED_LINES, RETREAT_LINES, RAMMED_LINES, WITNESS_LINES, PLAYER_SAVER_LINES, FRIEND_PARKED_LINES, PLAYER_SLOW_LINES, PLAYER_WRONGWAY_LINES } from './lines.ts';
 
 export type GameState = 'menu' | 'countdown' | 'playing' | 'paused' | 'result';
 export type SoundName = 'crash' | 'success' | 'fail' | 'count' | 'go' | 'stolen' | 'freed';
@@ -25,7 +27,8 @@ export interface GameEvents {
   sound(name: SoundName, intensity?: number): void;
   horn(x: number, z: number, duration: number, pitch: number): void;
   /** A pedestrian said something (scolding, sorry, a yelp). */
-  voice(kind: VoiceKind, x: number, z: number, pitch: number): void;
+  /** Someone said something at (x, z): `talk` is the line and the recorded voice to say it in (babble without one). */
+  voice(kind: VoiceKind, x: number, z: number, pitch: number, talk?: Talker): void;
   /** A parked car you rammed: its alarm goes off. */
   alarm(x: number, z: number): void;
   stateChanged(state: GameState): void;
@@ -111,21 +114,32 @@ const PARK_HOLD = 1.0;
 const PARK_MAX_ANGLE = 10;
 const PARK_MAX_SPEED = 0.3;
 
-const HONKER_LINES = ['Eh, move la!', 'Jalan la bro!', 'Aiyo, park or not?', 'Cepat sikit!', 'Green light already!', 'Ini jalan bapak you ka?'];
-// What other drivers say (in speech bubbles over their cars).
-const BLOCKED_LINES = ['Oi! Gerak la!', 'Tidur ke?', 'Move la bro!', 'Jalan la!', 'Aiyo, block jalan pulak…'];
-const PED_HONK_LINES = ['Lintas cepat sikit!', 'Tengok kiri kanan la!', 'Aiyo, jalan la!'];
-const DP_LINES = ['Siapa park sini?!', 'Double park lagi!', 'Alihkan kereta la!'];
-const WRONGWAY_HONK_LINES = ['Bagi la jalan!', 'Shortcut je!', 'Tepi sikit!'];
-const STOLEN_LINES = ['Siapa cepat dia dapat!', 'Sorry bro, my spot!', 'Hehe, rezeki!'];
-const FOILED_LINES = ['Cis!', 'Aiya, kena potong…', 'Lain kali!'];
-const RETREAT_LINES = ['Ok lah, ok lah…', 'Aiyo, I reverse la', 'Sorry, sorry!'];
-const RAMMED_LINES = ['Woi! Langgar kereta aku!', 'Buta ke?!', 'Aiyoyo, my car!', 'Bayar ganti rugi!', 'Tengok depan la!', 'Lesen beli ke?!'];
-const WITNESS_LINES = ['Eh! Kereta orang tu!', 'Aiyo, langgar kereta!', 'Woi, hati-hati la!', 'Siapa punya kereta tu?!'];
-/** What you shout at a slow driver crawling along in front of you when you honk. */
-const PLAYER_SLOW_LINES = ['Cepat sikit la!', 'Jalan la, uncle!', 'Gerak la!', 'Nak parking ke tak?!'];
-/** What you shout at a wrong-way driver when you honk. */
-const PLAYER_WRONGWAY_LINES = ['Balik la! Wrong way!', 'Lawan arus! Undur!', 'One-way la bro!'];
+
+/** A line to say out loud in a recorded voice: f1/f2 women, m1/m2 men, p = you. */
+export interface Talker {
+  text: string;
+  voice: 'f1' | 'f2' | 'm1' | 'm2' | 'p';
+  /** Playback speed (nudges the pitch, so two people with the same voice don't sound identical). */
+  rate: number;
+  /** Shouted from inside a car. */
+  muffled?: boolean;
+}
+
+/** A pedestrian's line in their voice: a woman's or a man's (by look and pitch), older people a bit lower and slower. */
+function pedTalker(p: Ped): Talker | undefined {
+  if (!p.bubble) return undefined;
+  const female = p.look.scarf >= 0 || p.voice >= 1.4;
+  const voice = female ? (p.id % 2 ? 'f1' : 'f2') : p.id % 2 ? 'm1' : 'm2';
+  const rate = clamp(female ? 1 + (p.voice - 1.62) * 0.2 : 1 + (p.voice - 1) * 0.3, 0.92, 1.08) * (p.look.elder ? 0.94 : 1);
+  return { text: p.bubble, voice, rate };
+}
+
+/** A driver's line, from inside their car. */
+function carTalker(c: AICar): Talker | undefined {
+  if (!c.bubble) return undefined;
+  const voice = c.id % 3 === 0 ? (c.id % 2 ? 'f1' : 'f2') : c.id % 2 ? 'm1' : 'm2';
+  return { text: c.bubble, voice, rate: 0.96 + (c.id % 5) * 0.02, muffled: true };
+}
 
 export class Game {
   state: GameState = 'menu';
@@ -142,8 +156,10 @@ export class Game {
   readonly parkedInst: ParkedInstances;
   readonly peds: Pedestrians;
   readonly pedInst: PedInstances;
+  /** People standing in free bays "saving" them for a car that's on the way. */
+  readonly savers: Savers;
   doubleParkers: DoubleParker[] = [];
-  stats = { scratches: 0, damage: 0, stress: 0, sentBack: 0, bumped: 0 };
+  stats = { scratches: 0, damage: 0, stress: 0, sentBack: 0, bumped: 0, shooed: 0 };
   park = { bay: null as Bay | null, hold: 0, status: '', angleErr: 0 };
   nearestFree: Bay | null = null;
   freeCount = 0;
@@ -168,6 +184,8 @@ export class Game {
   playerBubble: string | null = null;
   private playerBubbleT = 0;
   private flashCd = 0;
+  /** When you last shouted something (simulation time). */
+  private lastShout = -Infinity;
   private speakerList: Speaker[] = [];
   /** Cars you've rammed that are still sliding / rocking, where each was before, and cooldowns. */
   private shoves = new Map<Bay | DoubleParker, Shove>();
@@ -194,7 +212,7 @@ export class Game {
       stolen: (bay, car) => this.onStolen(bay, car),
       aborted: (bay, car) => this.onAborted(bay, car),
       leaving: (bay) => this.onLeaving(bay),
-      bayFreed: () => {},
+      bayFreed: (bay) => this.onBayFreed(bay),
       wrongWayEntered: (car, street) => this.onWrongWayEntered(car, street),
       wrongWayRetreat: (car, byPlayer) => this.onWrongWayRetreat(car, byPlayer),
       hunting: (bay, car) => this.onHunting(bay, car),
@@ -204,19 +222,25 @@ export class Game {
       },
       // Drivers sound a bit lower and muffled (they're inside their cars).
       settled: (car, bay) => this.parkSnatcher(car, bay),
-      said: (car, kind) => this.events.voice(kind, car.x, car.z, 0.78 + (car.id % 5) * 0.05),
+      said: (car, kind) => this.events.voice(kind, car.x, car.z, 0.78 + (car.id % 5) * 0.05, carTalker(car)),
     });
     this.jams = new Jams(scene, physics, this.traffic, {
       started: (j) => this.onJamStarted(j),
       cleared: (j) => this.onJamCleared(j),
-      said: (x, z, kind) => this.events.voice(kind, x, z, 0.82),
+      said: (x, z, kind, text, voice) => this.events.voice(kind, x, z, 0.82, { text, voice, rate: 1 }),
     });
     this.peds = new Pedestrians({
-      said: (p, kind) => this.events.voice(kind, p.x, p.z, p.voice),
+      said: (p, kind) => this.events.voice(kind, p.x, p.z, p.voice, pedTalker(p)),
       bumped: (p, hard) => this.onPedBumped(p, hard),
     });
     this.pedInst = new PedInstances(140);
     scene.add(this.pedInst.group);
+    this.savers = new Savers(this.peds, this.traffic, {
+      said: (p, kind) => this.events.voice(kind, p.x, p.z, p.voice, pedTalker(p)),
+      spotted: (sv) => this.onSaverSpotted(sv),
+      friendComing: (sv) => this.onSaverFriendComing(sv),
+      left: (sv, why) => this.onSaverLeft(sv, why),
+    });
   }
 
   // ---------------------------------------------------------------- setup
@@ -257,8 +281,12 @@ export class Game {
     this.traffic.spawnInitial(this.level.cruisers, this.level.hunters, spawn);
     this.peds.setBays(this.bays);
     this.peds.populate(this.level.pedestrians, this.level.pedCross, spawn.x, spawn.z);
+    // Some of the free bays already have someone standing in them, saving them.
+    this.savers.clear();
+    this.savers.aggression = this.level.aggression;
+    for (const b of opened) if (chance(this.level.savers)) this.savers.add(b, true);
 
-    this.stats = { scratches: 0, damage: 0, stress: 0, sentBack: 0, bumped: 0 };
+    this.stats = { scratches: 0, damage: 0, stress: 0, sentBack: 0, bumped: 0, shooed: 0 };
     this.park = { bay: null, hold: 0, status: '', angleErr: 0 };
     this.elapsed = 0;
     this.countdown = 3;
@@ -273,6 +301,7 @@ export class Game {
   }
 
   private clearRound() {
+    this.savers.clear();
     this.jams.clear();
     this.shoves.clear();
     this.homes.clear();
@@ -462,6 +491,7 @@ export class Game {
     this.player.fixedUpdate(dt, playing ? controls : NO_CONTROLS);
     const info = this.playerInfo();
     this.peds.update(dt, { player: info, cars: this.traffic.obstacles });
+    this.savers.update(dt, info);
     const extra = this.extraObs;
     extra.length = 0;
     for (const o of this.dpObstacles) extra.push(o);
@@ -614,7 +644,7 @@ export class Game {
     if (!best) return;
     best.say(pick(WITNESS_LINES), 'angry', 2.4);
     best.faceH = Math.atan2(x - best.x, z - best.z);
-    this.events.voice('angry', best.x, best.z, best.voice);
+    this.events.voice('angry', best.x, best.z, best.voice, pedTalker(best));
   }
 
   /** Rammed parked cars / double-parkers: skid to a stop near their spot, rock, settle. */
@@ -750,6 +780,11 @@ export class Game {
       this.park.status = 'This bay is taken';
       return;
     }
+    if (bay.saver >= 0) {
+      this.park.hold = 0;
+      this.park.status = 'Someone is saving this bay: honk (H)!';
+      return;
+    }
     let inside = true;
     for (const sl of [-1, 1]) {
       for (const sw of [-1, 1]) {
@@ -792,8 +827,16 @@ export class Game {
   playerHonk() {
     if (this.state !== 'playing') return;
     const p = this.player;
-    if (this.traffic.playerHonk(p.x, p.z, p.heading) > 0) this.playerSay(pick(PLAYER_WRONGWAY_LINES));
-    else if (this.traffic.hurrySlow(p.x, p.z, p.heading) > 0) this.playerSay(pick(PLAYER_SLOW_LINES));
+    const shoo = this.savers.honk(p.x, p.z, p.heading);
+    // You shout something now and then (not on every honk).
+    const shout = (lines: string[]) => {
+      if (this.simTime - this.lastShout < TALK.playerGap || !chance(TALK.player)) return;
+      this.lastShout = this.simTime;
+      this.playerSay(pick(lines));
+    };
+    if (this.traffic.playerHonk(p.x, p.z, p.heading) > 0) shout(PLAYER_WRONGWAY_LINES);
+    else if (shoo > 0) shout(PLAYER_SAVER_LINES);
+    else if (this.traffic.hurrySlow(p.x, p.z, p.heading) > 0) shout(PLAYER_SLOW_LINES);
     this.peds.honk(p.x, p.z, p.heading, true);
     this.jams.honk(p.x, p.z, p.heading);
   }
@@ -836,6 +879,7 @@ export class Game {
 
   /** You say something (speech bubble over your car). */
   private playerSay(text: string) {
+    this.events.voice('angry', this.player.x, this.player.z, 1, { text, voice: 'p', rate: 1 });
     this.playerBubble = text;
     this.playerBubbleT = 2.2;
   }
@@ -920,6 +964,7 @@ export class Game {
     if (this.stats.scratches) lines.push({ label: `Scratches × ${this.stats.scratches}`, value: -40 * this.stats.scratches });
     if (this.stats.bumped) lines.push({ label: `Pedestrians bumped × ${this.stats.bumped}`, value: -100 * this.stats.bumped });
     if (this.stats.sentBack) lines.push({ label: `Wrong-way drivers sent back × ${this.stats.sentBack}`, value: 100 * this.stats.sentBack });
+    if (this.stats.shooed) lines.push({ label: `Bay savers shooed × ${this.stats.shooed}`, value: 50 * this.stats.shooed });
     if (this.stats.stress >= 1) lines.push({ label: 'Honker stress', value: -Math.round(this.stats.stress * 2) });
     const total = Math.max(0, lines.reduce((a, l) => a + l.value, 0));
     const stars = total >= 1150 ? 3 : total >= 850 ? 2 : 1;
@@ -966,10 +1011,10 @@ export class Game {
     if (this.state !== 'playing') return;
     // The driver says something too, in a bubble over their car.
     if (car.tailing) {
-      this.traffic.say(car, pick(HONKER_LINES), 'angry', 2.2);
+      if (car.sayCd <= 0 && chance(TALK.tailgater)) this.traffic.say(car, pick(HONKER_LINES), 'angry', 2.2);
       return;
     }
-    if (car.sayCd > 0 || !this.near(car.x, car.z, 60) || chance(0.4)) return;
+    if (car.sayCd > 0 || !this.near(car.x, car.z, 60) || !chance(TALK.driverHonk)) return;
     const b = car.blockedBy;
     const lines = car.role === 'wrongway' ? WRONGWAY_HONK_LINES
       : b === 0 ? BLOCKED_LINES
@@ -981,6 +1026,14 @@ export class Game {
 
   private onStolen(bay: Bay, car: AICar) {
     if (this.state !== 'playing') return;
+    if (car.chopFor >= 0) {
+      if (this.near(bay.x, bay.z, 60) || bay === this.nearestFree) {
+        this.events.popup('Their friend got the bay! 😤', 'bad', true);
+        this.events.sound('stolen');
+        this.traffic.say(car, pick(FRIEND_PARKED_LINES), 'angry', 3);
+      }
+      return;
+    }
     if (this.near(bay.x, bay.z, 45) || bay === this.nearestFree) {
       this.events.popup('Bay stolen! 😤', 'bad', true);
       this.events.sound('stolen');
@@ -988,7 +1041,13 @@ export class Game {
     }
   }
 
-  private onHunting(bay: Bay, _car: AICar) {
+  private onHunting(bay: Bay, car: AICar) {
+    if (car.chopFor >= 0) {
+      // A bay saver's friend is turning in: they step aside and wave it in.
+      this.savers.friendCommitted(bay, car);
+      if (this.state === 'playing' && this.near(bay.x, bay.z, 60)) this.events.popup('🚗 Their friend is swinging into the bay! Quick!', 'warn');
+      return;
+    }
     if (this.state !== 'playing' || this.huntWarnCd > 0) return;
     if (bay === this.nearestFree || this.near(bay.x, bay.z, 40)) {
       this.events.popup(bay.leaving ? '⚠ A snatcher is waiting to chop that bay!' : '⚠ Snatcher going for that bay! Hurry!', 'warn');
@@ -997,10 +1056,42 @@ export class Game {
   }
 
   private onAborted(bay: Bay, car: AICar) {
+    if (car.chopFor >= 0) {
+      if (this.state === 'playing' && this.near(bay.x, bay.z, 30)) {
+        this.events.popup('Ha! You got there before their friend', 'good');
+        this.traffic.say(car, pick(FOILED_LINES), 'angry');
+      }
+      return;
+    }
     if (this.state === 'playing' && this.near(bay.x, bay.z, 20)) {
       this.events.popup('Ha! You blocked the thief', 'good');
       this.traffic.say(car, pick(FOILED_LINES), 'angry');
     }
+  }
+
+  /** A car pulled out of a bay: now and then someone steps into it to save it. */
+  private onBayFreed(bay: Bay) {
+    if ((this.state !== 'playing' && this.state !== 'countdown') || this.savers.list.length >= MAX_SAVERS) return;
+    if (!chance(this.level.savers)) return;
+    this.savers.add(bay, false);
+  }
+
+  private onSaverSpotted(sv: Saver) {
+    if (this.state !== 'playing') return;
+    this.events.popup(sv.mood === 'friend'
+      ? '🙋 "My car is on the way!" Someone is saving that bay. Honk (H)!'
+      : '🙋 Someone is standing in that bay, saving it. Honk (H) to shoo them!', 'warn');
+  }
+
+  private onSaverFriendComing(sv: Saver) {
+    if (this.state === 'playing' && this.near(sv.bay.x, sv.bay.z, 160)) this.events.popup('🚗 Their friend is on the way to take the bay! Beat them to it!', 'warn');
+  }
+
+  private onSaverLeft(sv: Saver, why: SaverExit) {
+    if (why === 'shooed') this.stats.shooed++;
+    if (this.state !== 'playing' || !this.near(sv.bay.x, sv.bay.z, 60)) return;
+    if (why === 'shooed') this.events.popup('👋 Shooed them off: the bay is free!  +50', 'good');
+    else if (why === 'gaveUp' || why === 'friendFailed') this.events.popup('The bay saver gave up and walked off', 'info');
   }
 
   private onWrongWayEntered(car: AICar, street: string) {
@@ -1038,7 +1129,8 @@ export class Game {
       if (!p.bubble) continue;
       out.push({
         key: `p${p.id}`, x: p.px + (p.x - p.px) * alpha, y: p.py + (p.y - p.py) * alpha + 1.95 * p.look.height, z: p.pz + (p.z - p.pz) * alpha,
-        text: p.bubble, kind: p.bubbleKind === 'sorry' ? 'sorry' : 'angry', life: p.bubbleT, pin: false,
+        // (Someone saving a bay is talking to you: if they're off-screen, the bubble sits at the edge.)
+        text: p.bubble, kind: p.bubbleKind === 'sorry' ? 'sorry' : 'angry', life: p.bubbleT, pin: p.state === 'save',
       });
     }
     for (const c of this.traffic.cars) {

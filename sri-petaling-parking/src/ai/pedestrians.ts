@@ -3,6 +3,7 @@ import { RUNS, runPoint, type Run } from '../world/sidewalks.ts';
 import type { Bay } from '../world/bays.ts';
 import { chance, clamp, pick, rand, wrapAngle } from '../core/math.ts';
 import { PED_ID_BASE, type Obstacle, type PlayerInfo } from './traffic.ts';
+import { TALK, CANT_CROSS_LINES, SCOLD_LINES, SORRY_LINES, BUMP_LINES, NUDGE_RUDE, NUDGE_POLITE, BLOCK_LINES, THANKS_LINES, THANKS_RUDE, MAKE_WAY_LINES, HURRY_LINES, DAZZLED_LINES } from '../game/lines.ts';
 
 // People on the five-foot ways in front of the shops. They stroll, stop to
 // look at shop windows, walk in and out of shops, and now and then cross to
@@ -18,7 +19,8 @@ import { PED_ID_BASE, type Obstacle, type PlayerInfo } from './traffic.ts';
 // (which only holds you up longer). AI drivers stop for people in the road.
 
 export type PedKind = 'brisk' | 'normal' | 'slow' | 'phone';
-export type PedState = 'walk' | 'browse' | 'toKerb' | 'kerb' | 'cross' | 'onto' | 'back' | 'enter' | 'exit';
+/** 'save': standing in a bay saving it for someone (driven by src/game/savers.ts, not by the walking logic here). */
+export type PedState = 'walk' | 'browse' | 'toKerb' | 'kerb' | 'cross' | 'onto' | 'back' | 'enter' | 'exit' | 'save';
 export type Gesture = 'none' | 'scold' | 'sorry' | 'stumble' | 'wave';
 export type VoiceKind = 'angry' | 'sorry' | 'yelp';
 
@@ -62,23 +64,6 @@ const HAIR = [0x111111, 0x1b1410, 0x2a1d14, 0x3b2a1e];
 const GREY = [0xbdbdbd, 0xdedede, 0x9e9e9e];
 const SCARF = [0x6a1b4d, 0x1d3557, 0xe9c46a, 0xf4a261, 0x2a9d8f, 0xb5838d, 0xf5f5f5, 0x264653, 0xe76f51, 0x9b5de5];
 
-export const SCOLD_LINES = [
-  'Hoi! Hon apa?!', 'Sabar la!', 'Buta ke?!', 'Kurang ajar!', 'Aiyo, rush for what?', 'Tak sabar-sabar!',
-  'Jalan bapak you ka?', 'Hon lagi, I ketuk kereta you!', 'Orang jalan kaki pun ada hak!', 'Eh hello, I walking ok!',
-];
-export const SORRY_LINES = [
-  'Sorry, sorry!', 'Maaf ya!', 'Ops, sorry boss!', 'Paiseh, paiseh!', 'Ya ya, cepat cepat!', 'Sorry ah!', 'Maaf bang!', 'Okay okay, going!',
-];
-const BUMP_LINES = ['ADUH!! Nak langgar orang ke?!', 'Woi! Buta ke?!', 'Aiyoyo, my leg!', 'Tengok la jalan!', 'Gila ke apa?!'];
-const NUDGE_RUDE = ['Eh eh eh!', 'Slow la!', 'Woi, careful!'];
-const NUDGE_POLITE = ['Oops!', 'Whoa, sorry!', 'Eh, sorry!'];
-const BLOCK_LINES = ['Block jalan pulak!', 'Move la, I nak lintas!', 'Aiyo, park in the middle ah?'];
-// Headlight flashes. Stopped car flashing = "go ahead"; moving car = "coming through".
-export const THANKS_LINES = ['Thank you!', 'Terima kasih!', 'Thanks boss!', 'Baik hati!', 'Thanks ya!'];
-const THANKS_RUDE = ['Ok.', 'Hmph, thanks.', 'Finally.'];
-const MAKE_WAY_LINES = ['Ok ok, you go first', 'Okay, okay!', 'Go la, go la', 'Sorry, you first'];
-const HURRY_LINES = ['Ya ya, cepat!', 'Sorry, going!', 'Ok, ok!'];
-const DAZZLED_LINES = ['Silau la!', 'Flash-flash apa?!', 'Ish, my eyes!', 'Nampak la, nampak!'];
 
 let nextId = 1;
 
@@ -230,7 +215,7 @@ export class Ped {
 }
 
 /** How deep a circle sinks into a car's rectangle (0 if apart). */
-function circleInBox(x: number, z: number, r: number, o: Obstacle) {
+export function circleInBox(x: number, z: number, r: number, o: Obstacle) {
   const rx = x - o.x, rz = z - o.z;
   const s = Math.sin(o.heading), c = Math.cos(o.heading);
   const along = rx * s + rz * c, across = rx * c - rz * s;
@@ -316,6 +301,17 @@ export class Pedestrians {
       });
     }
     return out;
+  }
+
+  /** Someone who was standing in a bay (a bay saver) steps onto the walkway at `s` on `run` and walks on like everyone else. */
+  adopt(p: Ped, run: Run, s: number) {
+    p.run = run;
+    p.s = clamp(s, run.s0 + 0.4, run.s1 - 0.4);
+    p.lane = rand(0.45, Math.max(0.5, run.depth - 0.45));
+    p.y = KERB_H;
+    p.mul = 1;
+    p.gesture = 'none';
+    this.walkOn(p);
   }
 
   // ---------------------------------------------------------------- spawning
@@ -569,7 +565,7 @@ export class Pedestrians {
 
     for (let i = this.peds.length - 1; i >= 0; i--) {
       const p = this.peds[i];
-      if (p.gone || (Math.hypot(p.x - pl.x, p.z - pl.z) > DESPAWN && !p.inRoad)) this.peds.splice(i, 1);
+      if (p.gone || (Math.hypot(p.x - pl.x, p.z - pl.z) > DESPAWN && !p.inRoad && p.state !== 'save')) this.peds.splice(i, 1);
     }
     // New people walk out of shops nearby, or appear further off (in the haze).
     for (let n = 0; n < 2 && this.peds.length < this.target; n++) {
@@ -652,7 +648,7 @@ export class Pedestrians {
           p.mul = p.mul > 1 ? p.mul : 1;
           this.crossPath(p);
         } else if (p.waitT > p.giveUp) {
-          if (p.rude && chance(0.5)) { p.say(pick(['Aiyo, so many cars!', 'Ish, tak boleh lintas!']), 'angry', 2); this.hooks.said(p, 'angry'); }
+          if (p.rude && chance(0.5)) { p.say(pick(CANT_CROSS_LINES), 'angry', 2); this.hooks.said(p, 'angry'); }
           this.turnBack(p);
         }
         break;
@@ -722,11 +718,13 @@ export class Pedestrians {
     p.setPath(pts);
   }
 
-  private scold(p: Ped, fx: number, fz: number, line: string) {
-    p.say(line, 'angry');
+  /** Shake a fist at (fx, fz), and maybe (`talk`) tell them off out loud too. */
+  private scold(p: Ped, fx: number, fz: number, line: string, talk = true) {
     p.gesture = 'scold';
     p.gestureT = rand(1.2, 1.9);
     p.faceH = Math.atan2(fx - p.x, fz - p.z);
+    if (!talk) return;
+    p.say(line, 'angry');
     this.hooks.said(p, 'angry');
   }
 
@@ -750,7 +748,7 @@ export class Pedestrians {
     const fx = Math.sin(heading), fz = Math.cos(heading);
     const cands: { p: Ped; d: number }[] = [];
     for (const p of this.peds) {
-      if (!p.inRoad || p.reactCd > 0 || p.gesture === 'stumble') continue;
+      if (!p.inRoad || p.reactCd > 0 || p.gesture === 'stumble' || p.state === 'save') continue;
       const rx = p.x - x, rz = p.z - z;
       const d = Math.hypot(rx, rz);
       if (d > 30 || rx * fx + rz * fz < d * 0.75) continue; // not in the beam
@@ -802,7 +800,7 @@ export class Pedestrians {
     const fx = Math.sin(heading), fz = Math.cos(heading);
     const cands: { p: Ped; d: number }[] = [];
     for (const p of this.peds) {
-      if (p.reactCd > 0 || p.gesture === 'stumble' || p.state === 'enter') continue;
+      if (p.reactCd > 0 || p.gesture === 'stumble' || p.state === 'enter' || p.state === 'save') continue;
       const rx = p.x - x, rz = p.z - z;
       const d = Math.hypot(rx, rz);
       if (d > (byPlayer ? 16 : 11)) continue;
@@ -812,25 +810,31 @@ export class Pedestrians {
     }
     cands.sort((a, b) => a.d - b.d);
     let n = 0;
+    // Everyone near reacts, but only sometimes does anyone say something (and only one of them).
+    let talker = Math.random() < (byPlayer ? TALK.honked : TALK.honkedByCar);
     for (const { p } of cands.slice(0, byPlayer ? 3 : 1)) {
       n++;
       p.reactCd = 1.6;
       if (byPlayer) this.stats.honked++;
       p.alert = true; // phone people look up
+      const talk = talker;
+      talker = false;
       if (p.rude) {
-        this.scold(p, x, z, pick(SCOLD_LINES));
+        this.scold(p, x, z, pick(SCOLD_LINES), talk);
         // Spiteful: no hurrying across now, and at the kerb they'll go anyway.
         if (p.inRoad) p.mul = 0.85;
         if (p.state === 'kerb') p.gapNeed *= 0.5;
       } else {
-        p.say(pick(SORRY_LINES), 'sorry', 2);
         p.gesture = 'sorry';
         p.gestureT = 0.55;
         p.faceH = Math.atan2(x - p.x, z - p.z);
         // Mid-road: jog out of the way. Still waiting to cross: step back, you go first.
         if (p.state === 'kerb' || p.state === 'toKerb') this.turnBack(p);
         else if (p.inRoad) p.mul = 1.8;
-        this.hooks.said(p, 'sorry');
+        if (talk) {
+          p.say(pick(SORRY_LINES), 'sorry', 2);
+          this.hooks.said(p, 'sorry');
+        }
       }
     }
     return n;

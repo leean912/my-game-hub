@@ -6,3 +6,6 @@ dist
 .env.*
 # Raw OpenStreetMap downloads (see README: re-download to rebuild a map)
 *.osm
+# Voice generator: Kokoro clip cache and previews (the generated public/voices/ is committed)
+tools/voices/.cache/
+tools/voices/preview.wav

@@ -1,5 +1,16 @@
-// All sounds are synthesised with the Web Audio API, so the prototype needs no
-// audio files. Phase 6 swaps these for real CC0 recordings (Howler.js).
+// Sounds are synthesised with the Web Audio API, except what people say: those
+// lines are recorded voices (made with Kokoro TTS by tools/voices/, served from
+// public/voices/), one MP3 per voice with every line in it. A line that isn't
+// recorded (or before the recordings have loaded) falls back to a babble.
+
+/** public/voices/voices.json: per voice, its MP3 and where each line starts and how long it is (s). */
+interface VoiceIndex {
+  rate: number;
+  voices: Record<string, { file: string; clips: Record<string, [number, number]> }>;
+}
+
+/** At most this many people audibly talking at once. */
+const MAX_VOICES = 2;
 
 export class Sfx {
   private ctx: AudioContext | null = null;
@@ -11,6 +22,10 @@ export class Sfx {
   private screechGain!: GainNode;
   private noise!: AudioBuffer;
   muted = false;
+  private voiceIndex: VoiceIndex | null = null;
+  private voiceBufs = new Map<string, AudioBuffer>();
+  private talking: number[] = [];
+  private unrecorded = new Set<string>();
 
   /** Must be called from a user gesture (click / key press). */
   unlock() {
@@ -20,6 +35,7 @@ export class Sfx {
     }
     const ctx = new AudioContext();
     this.ctx = ctx;
+    void this.loadVoices(ctx);
     this.master = ctx.createGain();
     this.master.gain.value = this.muted ? 0 : 0.7;
     this.master.connect(ctx.destination);
@@ -126,6 +142,65 @@ export class Sfx {
       o.start();
       o.stop(end + 0.05);
     }
+  }
+
+  /** Fetch the recorded voices in the background (they're used as soon as each one is in). */
+  private async loadVoices(ctx: AudioContext) {
+    const base = `${import.meta.env.BASE_URL}voices/`;
+    try {
+      const res = await fetch(`${base}voices.json`);
+      if (!res.ok) return;
+      const index = (await res.json()) as VoiceIndex;
+      this.voiceIndex = index;
+      for (const [id, v] of Object.entries(index.voices)) {
+        const data = await (await fetch(base + v.file)).arrayBuffer();
+        this.voiceBufs.set(id, await ctx.decodeAudioData(data));
+      }
+    } catch { /* no recordings: everyone babbles */ }
+  }
+
+  /**
+   * Say `text` in recorded voice `voice` (f1/f2 women, m1/m2 men, p = you).
+   * `rate` nudges the pitch so not everyone with the same voice sounds
+   * identical; `muffled` = from inside a car. Returns false if there's no
+   * recording of that line (yet), so the caller can babble instead.
+   */
+  speak(text: string, voice: string, volume: number, pan: number, rate = 1, muffled = false): boolean {
+    const ctx = this.ctx;
+    const clip = this.voiceIndex?.voices[voice]?.clips[text];
+    const buf = this.voiceBufs.get(voice);
+    if (!ctx || !clip || !buf) {
+      if (this.voiceIndex && !clip && import.meta.env.DEV && !this.unrecorded.has(text)) {
+        this.unrecorded.add(text);
+        console.warn(`No recording of "${text}" (${voice}): run tools/voices (node make-voices.ts)`);
+      }
+      return false;
+    }
+    if (volume <= 0.01) return true; // too far away to hear
+    const now = ctx.currentTime;
+    this.talking = this.talking.filter((end) => end > now);
+    if (this.talking.length >= MAX_VOICES) return true; // lost in the crowd
+    const [at, dur] = clip;
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    src.playbackRate.value = rate;
+    const g = ctx.createGain();
+    g.gain.value = volume;
+    const p = ctx.createStereoPanner();
+    p.pan.value = Math.max(-1, Math.min(1, pan));
+    let node: AudioNode = src;
+    if (muffled) {
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.value = 3200;
+      src.connect(lp);
+      node = lp;
+    }
+    node.connect(g).connect(p).connect(this.master);
+    // (A little early and a little long: the clips have silence around them, and MP3 shifts them slightly.)
+    src.start(now + 0.01, Math.max(0, at - 0.04), dur + 0.12);
+    this.talking.push(now + (dur + 0.1) / rate);
+    return true;
   }
 
   /**

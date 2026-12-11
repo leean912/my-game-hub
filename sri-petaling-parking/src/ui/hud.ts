@@ -302,7 +302,7 @@ const TEMPLATE = `
     <div class="maps"></div>
     <div class="menu-foot">
       <button class="btn-mute ghost">🔊 Sound on</button>
-      <span>Prototype · street layouts, one-way rules and real shop names from OpenStreetMap © OpenStreetMap contributors (ODbL) · bays, building heights and the other shop names are made up · sounds synthesised</span>
+      <span>Prototype · street layouts, one-way rules and real shop names from OpenStreetMap © OpenStreetMap contributors (ODbL) · bays, building heights and the other shop names are made up · voices: Kokoro TTS · other sounds synthesised</span>
     </div>
   </div>
 </div>
@@ -319,12 +319,13 @@ const TEMPLATE = `
       <div><b>Pedestrians:</b> people stroll the five-foot ways and squeeze out between parked cars to cross to the shops opposite: brisk walkers, slow aunties and uncles, and phone-zombies who don't look. Bump one and it's <b>−100</b>. Honk (<b>H</b>) and they'll either say sorry and hurry, or stop right there and scold you.</div>
       <div><b>Flash your lights (F):</b> the friendly signal. Stopped, it means <i>go ahead</i>: people waiting at the kerb wave thanks and cross, and a car waiting to pull out of a bay goes right away (so you can take the spot). Moving, it means <i>coming through</i>: people make way and nobody stops to scold you, and wrong-way drivers get the hint. Drivers talk back in bubbles over their cars.</div>
       <div><b>Traffic jams:</b> every so often something blocks a lane near you: a <b>lorry unloading</b>, a <b>broken-down car</b> or a small <b>accident</b> (⚠ on the map), and a queue builds up behind it. Go round another way, or wait it out; honking at the blocker hurries it up a bit.</div>
+      <div><b>Bay savers ("chop"):</b> sometimes someone is standing in a free bay saving it ("my car is on the way!"; <span class="y">yellow</span> on the map). You can't park there while they're in it. Honk (<b>H</b>): some move after a honk or two, stubborn ones hold out for ages, and some really are waiting for a friend, whose car comes up behind you and swings into the bay if you're not quicker. Shoo one off: +50.</div>
       <div><b>Lawan arus:</b> cars driving the wrong way have <b>flashing headlights</b> (<span class="m">pink</span> on the map). Block them head-on and honk (<b>H</b>) until they reverse out: +100.</div>
       <div class="keys-inline"><b>W/S</b> gas, brake/reverse · <b>A/D</b> steer · <b>Space</b> handbrake · <b>C</b> top-down camera · <b>R</b> rear view (tap to switch, hold to glance) · <b>Q/E</b> left/right signal · <b>H</b> horn (wrong-way drivers, pedestrians) · <b>F</b> flash headlights · <b>Esc</b> pause · <b>G</b> debug panel</div>
     </div>
     <div class="menu-foot">
       <button class="btn-mute ghost">🔊 Sound on</button>
-      <span>Prototype · real street layout of <span class="attrib-place"></span> from OpenStreetMap: map data and real shop names © OpenStreetMap contributors (ODbL) · bays, building heights and the other shop names are made up · sounds synthesised</span>
+      <span>Prototype · real street layout of <span class="attrib-place"></span> from OpenStreetMap: map data and real shop names © OpenStreetMap contributors (ODbL) · bays, building heights and the other shop names are made up · voices: Kokoro TTS · other sounds synthesised</span>
     </div>
   </div>
 </div>

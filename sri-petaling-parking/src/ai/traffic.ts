@@ -9,6 +9,7 @@ import {
 } from './roadGraph.ts';
 import { PathFollower, type TrackResult } from './pathFollower.ts';
 import { inBay, noseInHeading, type Bay } from '../world/bays.ts';
+import { TALK, FLASH_WRONGWAY, FLASH_AHEAD, FLASH_THANKS, SLOW_PEER, SLOW_RUDE, SLOW_SORRY } from '../game/lines.ts';
 
 // AI cars are kinematic bodies: we compute their motion ourselves (pure pursuit
 // along lanes) and Rapier only uses them to push/stop the player's car.
@@ -79,14 +80,6 @@ export interface TrafficHooks {
 /** Tone of a driver's line: rude (red bubble) or friendly (green). */
 export type CarSpeech = 'angry' | 'sorry';
 
-// What drivers say when you flash your headlights at them.
-const FLASH_WRONGWAY = ['Shortcut je bro!', 'Apa flash-flash?!', 'Ok ok, relax!', 'Sekejap je!'];
-const FLASH_AHEAD = ['Sabar la!', 'Nak pass ke? Tunggu!', 'Relax bro…', 'Apa? Jalan sesak la!'];
-const FLASH_THANKS = ['Thanks boss!', 'Terima kasih!', 'Thank you ya!', 'Ok, keluar dulu!'];
-// Slow drivers: muttering while they peer at the shops, and when they're honked at.
-const SLOW_PEER = ['Mana parking ni…', 'Penuh semua…', 'Eh, kosong ke tu?', 'Kedai mana tadi ya…', 'Slow-slow, cari parking…'];
-const SLOW_RUDE = ['Sabar la!', 'Hon apa? Cari parking ni!', 'Bukan lumba la!', 'Jalan sempit la!'];
-const SLOW_SORRY = ['Sorry, sorry!', 'Ok ok, jalan dah!', 'Maaf, cari parking!', 'Ya ya, cepat dah!'];
 
 let nextId = 1;
 
@@ -210,6 +203,8 @@ export class AICar {
   vanish = false;
   /** Snatchers: id of the bay it's currently driving toward (-1 = none). */
   targetBay = -1;
+  /** A bay saver's friend: the bay (id) someone is standing in for this car, -1 = an ordinary car. */
+  chopFor = -1;
 
   constructor(physics: Physics, role: AIRole, type: CarType, color: number, x: number, z: number, heading: number) {
     this.role = role;
@@ -539,6 +534,49 @@ export class Traffic {
     car.settleZ = z;
     car.settleH = heading;
     this.hooks.leaving(bay, car);
+    return car;
+  }
+
+  /**
+   * A bay saver's friend turns up: a car that drives straight for bay `bay`
+   * (the one their friend is standing in). It comes from 45-130 m away,
+   * preferably from behind you (so it races you for the bay), out of view,
+   * and it's an impatient driver: it sits on your bumper if you dawdle in
+   * front of it. Null if there's nowhere sensible to start it.
+   */
+  spawnFriend(bay: Bay, player: { x: number; z: number; heading: number }): AICar | null {
+    const target = EDGES[bay.lane];
+    const fx = Math.sin(player.heading), fz = Math.cos(player.heading);
+    let best: { e: GEdge; s: number } | null = null, bestScore = Infinity;
+    // Every lane: the stretch of it that's 45-130 m of driving from the bay (if any), a random spot on that.
+    for (const e of recycleLanesNow()) {
+      let lo: number, hi: number, base: number;
+      if (e.id === target.id) { lo = bay.s - 130; hi = bay.s - 45; base = bay.s; } else {
+        base = e.len + 3 + distToLaneSpot(e.to, target, bay.s);
+        if (!Number.isFinite(base)) continue;
+        lo = base - 130; hi = base - 45;
+      }
+      lo = Math.max(lo, 0.1 * e.len);
+      hi = Math.min(hi, 0.9 * e.len);
+      if (hi <= lo) continue;
+      const s = rand(lo, hi);
+      const route = base - s;
+      const p = lanePoint(e, s);
+      const dx = p.x - player.x, dz = p.z - player.z, d = Math.hypot(dx, dz);
+      if (d < 22 || !this.spaceFree(p.x, p.z, 12, player, 22)) continue;
+      const behind = dx * fx + dz * fz < -0.3 * d;
+      const score = route + (behind ? 0 : 60) + (!behind && d < 60 ? 200 : 0);
+      if (score < bestScore) { bestScore = score; best = { e, s }; }
+    }
+    if (!best) return null;
+    const car = this.spawnOnEdge('hunter', best.e, best.s);
+    car.chopFor = bay.id;
+    car.targetBay = bay.id;
+    car.respawn = false;
+    car.aggressive = true;
+    car.gapPref = 0.6;
+    car.speedMul = 1.1 + 0.2 * this.aggression;
+    car.speed = best.e.speed;
     return car;
   }
 
@@ -1105,7 +1143,7 @@ export class Traffic {
     while (remaining < 35 && guard++ < 6) {
       const last = EDGES[car.path.lastTag];
       if (!last || NODES[last.to].terminal) return;
-      const target = car.role === 'hunter' ? this.huntTarget(last.to, car) : null;
+      const target = car.role !== 'hunter' ? null : car.chopFor >= 0 ? this.bays[car.chopFor] : this.huntTarget(last.to, car);
       if (car.role === 'hunter') car.targetBay = target?.id ?? -1;
       const ne = (target && edgeToward(last, EDGES[target.lane], target.s)) || nextEdge(last);
       if (!ne) return;
@@ -1173,16 +1211,16 @@ export class Traffic {
       this.honk(car, rand(0.25, 0.6), rand(0.9, 1.25));
       car.honkCd = rand(4, 7);
       this.globalHonkCd = 1.2 - 0.6 * this.aggression;
-      if (Math.random() < 0.35) this.hurry(ahead);
+      if (Math.random() < 0.35) this.hurry(ahead, TALK.honkedByCar);
     }
   }
 
-  /** Honked or flashed at: the slow driver says something and speeds up for a bit. */
-  private hurry(car: AICar) {
+  /** Honked or flashed at: the slow driver speeds up for a bit (and, with chance `talk`, says something). */
+  private hurry(car: AICar, talk = 1) {
     car.peerT = 0;
     car.peerCd = rand(8, 14);
     car.hurryT = rand(6, 9);
-    if (car.sayCd <= 0) {
+    if (car.sayCd <= 0 && Math.random() < talk) {
       const rude = Math.random() < 0.5;
       this.say(car, pick(rude ? SLOW_RUDE : SLOW_SORRY), rude ? 'angry' : 'sorry');
     }
@@ -1200,7 +1238,7 @@ export class Traffic {
       const rx = c.x - px, rz = c.z - pz;
       const d = Math.hypot(rx, rz);
       if (d > 25 || d < 1 || rx * fx + rz * fz < d * 0.6) continue;
-      this.hurry(c);
+      this.hurry(c, n === 0 ? TALK.honked : 0); // (only one answers)
       n++;
     }
     return n;
@@ -1321,10 +1359,12 @@ export class Traffic {
     let bestAhead = Infinity;
     for (const b of this.baysByLane.get(e.id) ?? []) {
       if ((b.occupied && !this.freshLeaving(b)) || b.reservedBy >= 0 || b.blocked || b.aiAvoid) continue;
+      // Someone standing in it saving it: only their friend goes for it (and the friend only for that one).
+      if (car.chopFor >= 0 ? b.id !== car.chopFor : b.saver >= 0) continue;
       const ahead = b.s - carS;
       // A bay being vacated: commit from further back and wait for it to clear.
       // On real streets bays often start right after the junction, so commit from close in too.
-      if (ahead < (b.leaving ? 13 : 5) || ahead > (b.leaving ? 40 : 34)) continue;
+      if (ahead < (b.leaving ? 13 : car.chopFor >= 0 ? 10 : 5) || ahead > (b.leaving ? 40 : 34)) continue;
       if (Math.hypot(player.x - b.x, player.z - b.z) < 4.5) continue;
       if (ahead < bestAhead) { bestAhead = ahead; best = b; }
     }
@@ -1345,7 +1385,7 @@ export class Traffic {
     let best: Bay | null = null;
     let bestD = Infinity;
     for (const b of this.bays) {
-      if ((b.occupied && !this.freshLeaving(b)) || b.reservedBy >= 0 || b.blocked || b.aiAvoid) continue;
+      if ((b.occupied && !this.freshLeaving(b)) || b.reservedBy >= 0 || b.blocked || b.aiAvoid || b.saver >= 0) continue;
       if (b.s < 5.5) continue; // right at the start of its lane: no room for an AI to swing in
       const d = distToLaneSpot(node, EDGES[b.lane], b.s) + 150 * (chasing.get(b.id) ?? 0);
       if (d < bestD) { bestD = d; best = b; }
@@ -1433,7 +1473,7 @@ export class Traffic {
       bay.reservedBy = -1;
       this.hooks.stolen(bay, car);
       this.honk(car, 0.12, 1.35);
-      this.queue.push({ at: this.time + rand(6, 12), role: 'hunter' });
+      if (car.chopFor < 0) this.queue.push({ at: this.time + rand(6, 12), role: 'hunter' });
     }
   }
 
@@ -1489,7 +1529,9 @@ export class Traffic {
    * Last resort: a car that's been stuck within 3 m of the same spot for 90 s
    * is in some knot the gridlock rules didn't untangle (a wrong-way driver, a
    * snatcher swinging in and two queues all waiting on each other). If you
-   * can't see it, it quietly leaves (and is replaced, like a car driving off the map).
+   * can't see it, it quietly leaves (and is replaced, like a car driving off the
+   * map); after 110 s it goes even if it might be in view, unless it's close to you.
+   * (Cars waiting behind you stay: that's your doing.)
    */
   private watchStuck(car: AICar, dt: number) {
     if (car.state !== 'cruise' || car.knockT > 0) { car.stuckT = 0; car.stuckX = NaN; return; }
@@ -1500,7 +1542,8 @@ export class Traffic {
       return;
     }
     car.stuckT += dt;
-    if (car.stuckT > 90 && !car.vanish && car.blockedBy !== 0 && this.outOfView(car)) {
+    const far = Math.hypot(car.x - this.playerX, car.z - this.playerZ) > 40;
+    if (!car.vanish && car.blockedBy !== 0 && ((car.stuckT > 90 && this.outOfView(car)) || (car.stuckT > 110 && far))) {
       car.vanish = true;
       if (car.respawn) this.queue.push({ at: this.time + rand(2, 5), role: car.role === 'hunter' ? 'hunter' : 'cruiser' });
     }
@@ -1567,6 +1610,13 @@ export class Traffic {
     if (!bay) return this.resumeCruise(car, car.path.currentTag);
     if (bay.reservedBy === car.id) bay.reservedBy = -1;
     this.hooks.aborted(bay, car);
+    if (car.chopFor >= 0) {
+      // A bay saver's friend who lost the bay: just traffic now, driving off.
+      car.chopFor = -1;
+      car.targetBay = -1;
+      car.role = 'cruiser';
+      car.respawn = false;
+    }
     this.honk(car, 0.15, 1.4);
     const m = bay.mouthLat;
     if (this.latTowardBay(bay, car.x, car.z) > m - 0.6) {

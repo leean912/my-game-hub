@@ -114,9 +114,10 @@ async function boot() {
       const { vol, pan } = spatial(x, z);
       sfx.alarm(vol, pan);
     },
-    voice: (kind, x, z, pitch) => {
+    voice: (kind, x, z, pitch, talk) => {
       const { vol, pan } = spatial(x, z);
-      // Voices don't carry as far as horns.
+      // Voices don't carry as far as horns. A recorded line if there is one, else babble.
+      if (talk && sfx.speak(talk.text, talk.voice, Math.min(1, vol * vol * 1.6), pan, talk.rate * (kind === 'angry' ? 1.03 : 1), talk.muffled)) return;
       sfx.voice(kind, vol * vol * 1.3, pan, pitch);
     },
     stateChanged: (s) => hud?.showState(s, game),

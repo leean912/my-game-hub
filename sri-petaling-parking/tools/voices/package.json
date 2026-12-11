@@ -1,0 +1,13 @@
+{
+  "name": "parking-rush-voices",
+  "private": true,
+  "type": "module",
+  "description": "Generates the game's spoken lines with Kokoro TTS (offline, once). Not needed to run the game.",
+  "scripts": {
+    "make": "node make-voices.ts"
+  },
+  "dependencies": {
+    "@breezystack/lamejs": "^1.2.7",
+    "kokoro-js": "^1.2.1"
+  }
+}

@@ -163,6 +163,7 @@ h1 { margin: 0; font-size: 36px; line-height: 1.02; text-transform: uppercase; l
 .howto .g { color: var(--green); font-weight: 700; }
 .howto .o { color: var(--orange); font-weight: 700; }
 .howto .m { color: #ff2bd6; font-weight: 700; }
+.howto .y { color: #ffd23f; font-weight: 700; }
 .keys-inline { background: #1c222a; padding: 8px 10px; border-radius: 8px; }
 .menu-foot { margin-top: 14px; display: flex; gap: 12px; align-items: center; color: #7d848e; font-size: 12px; flex-wrap: wrap; }
 

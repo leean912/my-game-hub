@@ -60,7 +60,7 @@ export class Minimap {
 
     for (const b of game.bays) {
       if (b.occupied || !visible(b.x, b.z)) continue;
-      ctx.fillStyle = b.blocked ? 'rgba(61,255,122,0.35)' : b.reservedBy >= 0 ? '#ff8a1f' : '#3dff7a';
+      ctx.fillStyle = b.blocked ? 'rgba(61,255,122,0.35)' : b.saver >= 0 ? '#ffd23f' : b.reservedBy >= 0 ? '#ff8a1f' : '#3dff7a';
       this.rect(X(b.x), Z(b.z), Math.atan2(b.ux, b.uz), 2.2 * SCALE, 4.4 * SCALE);
     }
     const blink = Math.floor(time * 3) % 2 === 0;

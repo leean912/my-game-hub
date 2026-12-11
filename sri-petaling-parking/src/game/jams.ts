@@ -1,11 +1,12 @@
 import * as THREE from 'three';
 import type { Physics } from '../core/physics.ts';
-import { pick, rand } from '../core/math.ts';
+import { chance, pick, rand } from '../core/math.ts';
 import { buildCarMesh, disposeCarMesh, setLights, type CarMesh } from '../vehicle/carMesh.ts';
 import { CAR_COLORS, LORRY, carHeight, randomCarType, type CarType } from '../vehicle/carTypes.ts';
 import { EDGES, LEGAL_EDGES, isDeadEnd, lanePoint, type GEdge } from '../ai/roadGraph.ts';
 import { overlapDepth, type Obstacle, type Traffic } from '../ai/traffic.ts';
 import type { Speaker } from './game.ts';
+import { JAM_LINES as LINES, TALK } from './lines.ts';
 
 // Random traffic jams. Every so often something stops dead in a lane near
 // you: a lorry unloading, a broken-down car, or a small accident with the two
@@ -16,15 +17,6 @@ import type { Speaker } from './game.ts';
 export type JamKind = 'lorry' | 'breakdown' | 'accident';
 export const JAM_LABEL: Record<JamKind, string> = { lorry: 'lorry unloading', breakdown: 'broken-down car', accident: 'accident' };
 
-const LINES: Record<JamKind, string[][]> = {
-  lorry: [['Sekejap je bang!', 'Lima minit je!', 'Tengah punggah barang ni!', 'Sabar la, kerja ni!']],
-  breakdown: [['Kereta rosak la!', 'Tunggu tow truck!', 'Bateri kong…', 'Sorry ah, rosak!']],
-  // The two drivers in an accident, taking turns.
-  accident: [
-    ['Kau brek mengejut!', 'Tengok la cermin!', 'Lampu brek you rosak ke?', 'Siapa nak bayar ni?'],
-    ['You yang langgar I!', 'Insurance you la bayar!', 'Panggil polis!', 'Rapat sangat la you!'],
-  ],
-};
 
 /** How long each kind blocks the road (s). */
 const DURATION: Record<JamKind, [number, number]> = { lorry: [35, 60], breakdown: [45, 75], accident: [40, 70] };
@@ -41,6 +33,8 @@ interface Blocker {
   mesh: CarMesh;
   colliderHandle: number;
   lines: string[];
+  /** Recorded voice (see Talker in game.ts). */
+  voice: 'f1' | 'f2' | 'm1' | 'm2';
   bubble: string | null;
   bubbleT: number;
 }
@@ -67,7 +61,7 @@ export interface Jam {
 export interface JamEvents {
   started(jam: Jam): void;
   cleared(jam: Jam): void;
-  said(x: number, z: number, kind: 'angry' | 'sorry'): void;
+  said(x: number, z: number, kind: 'angry' | 'sorry', text: string, voice: 'f1' | 'f2' | 'm1' | 'm2'): void;
 }
 
 const PROP_MATS = {
@@ -166,7 +160,7 @@ export class Jams {
       const obstacle: Obstacle = {
         id: ID_BASE - ((id % 1000) * 4 + k), x: q.x, z: q.z, heading: q.h, halfW: q.type.width / 2, halfL: q.type.length / 2, isPlayer: false, vx: 0, vz: 0,
       };
-      jam.blockers.push({ type: q.type, color: q.color, s: q.s, obstacle, mesh, colliderHandle: col.handle, lines: LINES[kind][k] ?? LINES[kind][0], bubble: null, bubbleT: 0 });
+      jam.blockers.push({ type: q.type, color: q.color, s: q.s, obstacle, mesh, colliderHandle: col.handle, lines: LINES[kind][k] ?? LINES[kind][0], voice: kind === 'lorry' ? 'm2' : kind === 'accident' ? (k === 0 ? 'm1' : 'f1') : chance(0.5) ? 'f2' : 'm1', bubble: null, bubbleT: 0 });
     });
     this.addProps(jam);
     this.active.push(jam);
@@ -273,7 +267,7 @@ export class Jams {
   private say(b: Blocker, text: string, kind: 'angry' | 'sorry', secs: number) {
     b.bubble = text;
     b.bubbleT = secs;
-    this.events.said(b.obstacle.x, b.obstacle.z, kind);
+    this.events.said(b.obstacle.x, b.obstacle.z, kind, text, b.voice);
   }
 
   /** The jam clears: blockers drive off as normal traffic (or just vanish when the round is reset). */
@@ -305,7 +299,7 @@ export class Jams {
       });
       if (!b) continue;
       jam.t = Math.max(5, jam.t - 4);
-      if (!b.bubble || b.bubbleT < 0.6) this.say(b, pick(b.lines), 'angry', 2.2);
+      if ((!b.bubble || b.bubbleT < 0.6) && Math.random() < TALK.honked) this.say(b, pick(b.lines), 'angry', 2.2);
       n++;
     }
     return n;

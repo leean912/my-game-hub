@@ -2,7 +2,8 @@ import * as THREE from 'three';
 import type { Bay } from './bays.ts';
 
 // Visual helpers for finding parking: a soft green glow + light beam on every
-// free bay (orange when a thief is heading for it), and an arrow floating above
+// free bay (orange when a thief is heading for it, yellow while someone is
+// standing in it saving it), and an arrow floating above
 // the player's car that points at the nearest free bay.
 
 export class BayMarkers {
@@ -16,6 +17,7 @@ export class BayMarkers {
   private c = new THREE.Color();
   private green = new THREE.Color(0x3dff7a);
   private orange = new THREE.Color(0xff8a1f);
+  private yellow = new THREE.Color(0xffd23f);
 
   constructor(capacity: number) {
     const fg = new THREE.PlaneGeometry(2.1, 4.5);
@@ -51,7 +53,7 @@ export class BayMarkers {
     for (const b of bays) {
       if (b.occupied || b.blocked) continue;
       const reserved = b.reservedBy >= 0;
-      this.c.copy(reserved ? this.orange : this.green);
+      this.c.copy(b.saver >= 0 ? this.yellow : reserved ? this.orange : this.green);
       this.m.makeRotationY(Math.atan2(b.ux, b.uz)).setPosition(b.x, 0.035, b.z);
       this.floor.setMatrixAt(n, this.m);
       this.floor.setColorAt(n, this.c);

@@ -96,9 +96,37 @@ is already stuck behind it, more traffic piles up and honks, and it shows as ⚠
 clears and the queue gets moving. Honk at the blocker and it hurries up a little (and answers back). Tune with
 `jamEvery` / `jamMax` / `jamFirst` / `jamQueue` in `src/game/levels.ts`; the jams live in `src/game/jams.ts`.
 
+**Bay savers ("chop"):** sometimes someone is standing in a free bay saving it for a car that's "on the way" (the bay
+glows yellow, and yellow on the minimap). You can't park there while they're in it, and ramming them is just −100 for
+bumping a pedestrian. Honk (H): soft ones move after a honk or two, stubborn ones argue back and hold out for 8-12
+honks (or until they get bored), and some really are waiting for a friend. The friend's car turns up after a while,
+from behind you if it can, sits on your bumper if you dawdle, and when it's close they step aside and wave it in: get
+into the bay first or it's gone. Shooing one off is +50. How often: `savers` in `src/game/levels.ts` (25% of free bays
+on level 1 up to 50% on Nightmare); the people are in `src/game/savers.ts`.
+
 **Tailgaters:** some drivers in the traffic are aggressive. If one ends up right behind you while you crawl along looking
 for a bay, it sits on your bumper and honks, flashes and shouts (and your stress goes up), more and more the longer you
 dawdle. It's just traffic on its own route though: speed up or turn off and it drives on. Nobody follows you around.
+
+**Voices:** everything people say is spoken in a real voice, made with [Kokoro TTS](https://huggingface.co/hexgrad/Kokoro-82M)
+(an open-weight text-to-speech model) ahead of time, so the game just plays recordings: two women's and two men's voices
+for passers-by and drivers (picked per person, slightly higher or lower), drivers a little muffled from inside their
+cars, and your own voice for what you shout. Kokoro has no Malay voice, so the generator writes Malay words out as sounds
+itself (Malay spelling is regular: `saya` → "sayə", `tak` → "ta'", `sabar` → "saba", stress on the second-last
+syllable) and English words go through Kokoro's English pronunciation, then an English voice says it all.
+
+All the lines are in `src/game/lines.ts`. After changing or adding one, regenerate the recordings (`npm test` fails
+until you do):
+
+```bash
+cd tools/voices
+npm install                 # first time only (Kokoro, ~90 MB model downloaded on the first run)
+node make-voices.ts         # only new/changed lines are generated; writes public/voices/
+node make-voices.ts --say "Kereta saya on the way!" --voice af_heart   # try one out (preview.wav)
+node make-voices.ts --dry   # print how every line is pronounced (phonemes)
+```
+
+A word said wrong? Add it to `EN` (if it's English) or `SAY` (its phonemes) in `tools/voices/make-voices.ts`.
 
 **Speech bubbles:** everything people say appears over whoever said it: pedestrians, other drivers (over their car) and
 you. A driver shouting at you from off-screen, like the tailgater behind you, gets a bubble pinned to the screen edge
@@ -136,7 +164,7 @@ traffic keeps flowing.
 | 3 Game loop | ✅ Bays, park detection, count-up clock with best times, states, scoring, HUD, minimap, one-way warning, instant retry |
 | 4 Chaos | ✅ Double-parkers (incl. one-car squeezes), lane-graph traffic that queues properly, aggressive tailgaters mixed into traffic (honk with rising impatience when stuck behind you, never follow you), parking thieves with indicators, cars leaving bays, wrong-way drivers you can honk back out, pedestrians crossing between parked cars |
 | 5 Art | ⏳ Box cars, but shophouses with five-foot ways, signboards, mamak tables, 3 times of day |
-| 6 Sound | 🟡 Synthesised with Web Audio (engine, horns, crash, voices, clicks). Swap for real CC0 sounds + Howler later |
+| 6 Sound | 🟡 Voices are real speech (Kokoro TTS, generated ahead of time in `tools/voices/`); engine, horns, crash and clicks are still synthesised with Web Audio. Swap those for real CC0 sounds later |
 | 7 Mobile | ❌ No touch controls yet |
 | 8 Levels | 🟡 4 levels with stars, best score and fastest time saved in the browser. Every level has only 1–3 free bays; difficulty comes from double-parkers, tailgaters, slow drivers, jams, traffic aggression and spot-snatchers (level 4, Nightmare, at night, turns everything up) |
 | 9 Launch | ❌ |

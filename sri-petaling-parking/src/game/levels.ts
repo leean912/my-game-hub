@@ -24,6 +24,7 @@ export interface LevelDef {
   jamQueue: number;        // a new jam already has up to this many cars stuck behind it (at least half that)
   pedestrians: number;     // people on the five-foot ways around you
   pedCross: number;        // 0..1: how often they cross to the shops opposite
+  savers: number;          // 0..1: chance a free bay has someone standing in it "saving" it ("my car is on the way!")
   timeOfDay: 'morning' | 'noon' | 'dusk' | 'night';
 }
 
@@ -48,6 +49,7 @@ export const LEVELS: LevelDef[] = [
     jamQueue: 6,
     pedestrians: 45,
     pedCross: 0.25,
+    savers: 0.25,
     timeOfDay: 'morning',
   },
   {
@@ -70,6 +72,7 @@ export const LEVELS: LevelDef[] = [
     jamQueue: 6,
     pedestrians: 60,
     pedCross: 0.32,
+    savers: 0.35,
     timeOfDay: 'noon',
   },
   {
@@ -92,6 +95,7 @@ export const LEVELS: LevelDef[] = [
     jamQueue: 6,
     pedestrians: 75,
     pedCross: 0.4,
+    savers: 0.4,
     timeOfDay: 'dusk',
   },
   {
@@ -114,6 +118,7 @@ export const LEVELS: LevelDef[] = [
     jamQueue: 12,
     pedestrians: 90,
     pedCross: 0.45,
+    savers: 0.5,
     timeOfDay: 'night',
   },
 ];

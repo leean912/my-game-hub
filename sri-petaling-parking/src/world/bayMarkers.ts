@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { Bay } from './bays.ts';
+import { noseInHeading, type Bay } from './bays.ts';
 
 // Visual helpers for finding parking: a soft green glow + light beam on every
 // free bay (orange when a thief is heading for it, yellow while someone is
@@ -54,7 +54,7 @@ export class BayMarkers {
       if (b.occupied || b.blocked) continue;
       const reserved = b.reservedBy >= 0;
       this.c.copy(b.saver >= 0 ? this.yellow : reserved ? this.orange : this.green);
-      this.m.makeRotationY(Math.atan2(b.ux, b.uz)).setPosition(b.x, 0.035, b.z);
+      this.m.makeRotationY(noseInHeading(b)).setPosition(b.x, 0.035, b.z);
       this.floor.setMatrixAt(n, this.m);
       this.floor.setColorAt(n, this.c);
       const h = b === nearest ? 7 : 4.2;

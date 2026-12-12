@@ -76,6 +76,12 @@ interface AreaDef {
    */
   fiveFootWays?: boolean;
   /**
+   * Narrow streets with parallel ("side") parking along one kerb and no room to double-park:
+   * every road segment lying along the line `from` -> `to` (lat, lng) gets parallel bays on
+   * its left, seen going from -> to, and none on the other side, instead of nose-in bays.
+   */
+  parallelLeft?: { from: [number, number]; to: [number, number] }[];
+  /**
    * Plain service roads (not driveways, alleys or car-park aisles, not private)
    * are real shop streets here: drive on them like any other street.
    */
@@ -115,7 +121,11 @@ const AREAS: Record<string, () => AreaDef> = {
   hartamas: () => {
     const corners = [[3.163525, 101.647495], [3.164198, 101.64835], [3.163046, 101.652913], [3.160108, 101.650198], [3.16157, 101.648707]]
       .map(([lat, lon]) => ({ lat, lon }));
-    return { around: corners, bounds: (proj) => boxOf(corners.map((n) => proj(n.lat, n.lon)), 12), noBaysAtHouses: true, fiveFootWays: true, serviceStreets: true };
+    return {
+      around: corners, bounds: (proj) => boxOf(corners.map((n) => proj(n.lat, n.lon)), 12), noBaysAtHouses: true, fiveFootWays: true, serviceStreets: true,
+      // Jalan 27/70A (the user's two points): straight and narrow, side parking on the left only.
+      parallelLeft: [{ from: [3.161902, 101.649021], to: [3.163634, 101.650658] }],
+    };
   },
 };
 if (!AREAS[mapId]) throw new Error(`unknown map "${mapId}" (known: ${Object.keys(AREAS).join(', ')})`);
@@ -156,7 +166,7 @@ const useCount = new Map<string, number>();
 for (const w of roadWays) for (const r of w.refs) useCount.set(r, (useCount.get(r) ?? 0) + 1);
 for (const w of roadWays) { useCount.set(w.refs[0], (useCount.get(w.refs[0]) ?? 0) + 1); useCount.set(w.refs[w.refs.length - 1], (useCount.get(w.refs[w.refs.length - 1]) ?? 0) + 1); }
 
-interface Seg { id: number; name: string; type: string; oneway: boolean; width: number; ai: boolean; a: string; b: string; pts: V[] }
+interface Seg { id: number; name: string; type: string; oneway: boolean; width: number; ai: boolean; a: string; b: string; pts: V[]; noDP?: boolean }
 const segs: Seg[] = [];
 const ctxRoads: { type: string; width: number; pts: V[] }[] = [];
 const nodePos = new Map<string, V>();
@@ -334,11 +344,14 @@ function onOtherRoad(p: V, skip: number, pad: number) {
 // ---------------------------------------------------------------- parking bays
 
 const BAY_W = 2.5, BAY_D = 5, WALK = 2.5;
-interface BayOut { x: number; z: number; ux: number; uz: number; seg: number; s: number; side: 1 | -1 }
+/** Parallel bays: long along the kerb, shallow (p: 1 in the output). */
+const PAR_L = 6, PAR_D = 2.4;
+interface BayOut { x: number; z: number; ux: number; uz: number; seg: number; s: number; side: 1 | -1; p?: 1 }
 const bays: BayOut[] = [];
 const walkways: V[][] = [];
 const bayRects: V[][] = [];
-const walkSpots: { corner: (along: number, out: number) => V; mouth: V; n: V; bld: number; hit: number }[] = [];
+/** Where a bay's walkway goes: `w` along the kerb, from depth `d` (the back of the bay) to the shops. */
+const walkSpots: { corner: (along: number, out: number) => V; mouth: V; n: V; bld: number; hit: number; w: number; d: number }[] = [];
 function segLength(s: Seg) { let l = 0; for (let k = 1; k < s.pts.length; k++) l += Math.hypot(s.pts[k][0] - s.pts[k - 1][0], s.pts[k][1] - s.pts[k - 1][1]); return l; }
 function frameAt(s: Seg, at: number): { p: V; t: V } {
   let acc = 0;
@@ -365,11 +378,49 @@ const rectsTouch = (A: V[], B: V[]) => {
   return true;
 };
 
+// Side-parking streets: which segments, and which side ("left" going from -> to) is the kerb with the bays.
+const parallelSide = new Map<number, 1 | -1>();
+for (const rule of area.parallelLeft ?? []) {
+  const A = proj(...rule.from), B = proj(...rule.to);
+  const len = Math.hypot(B[0] - A[0], B[1] - A[1]), ux = (B[0] - A[0]) / len, uz = (B[1] - A[1]) / len;
+  const along = (q: V) => (q[0] - A[0]) * ux + (q[1] - A[1]) * uz, lat = (q: V) => (q[0] - A[0]) * uz - (q[1] - A[1]) * ux;
+  for (const s of segs) {
+    // The whole street: every piece of road lying along the line, junction to junction.
+    if (!s.ai || !s.pts.every((q) => Math.abs(lat(q)) < 6 && along(q) > -80 && along(q) < len + 20)) continue;
+    parallelSide.set(s.id, along(s.pts[s.pts.length - 1]) > along(s.pts[0]) ? 1 : -1);
+    s.noDP = true;
+  }
+}
+
 for (const s of segs) {
   if (!s.ai || s.type === 'tertiary_link') continue;
   const L = segLength(s);
   const ra = (nodeInfo.get(s.a)!.terminal ? 0 : nodeInfo.get(s.a)!.r) + 5;
   const rb = (nodeInfo.get(s.b)!.terminal ? 0 : nodeInfo.get(s.b)!.r) + 5;
+  const pside = parallelSide.get(s.id);
+  if (pside) {
+    // Parallel bays end to end along one kerb, shops or not (people park along any kerb here).
+    for (let at = ra + PAR_L / 2; at <= L - rb - PAR_L / 2; at += PAR_L) {
+      const f0 = frameAt(s, at - PAR_L / 2), f1 = frameAt(s, at + PAR_L / 2);
+      if (f0.t[0] * f1.t[0] + f0.t[1] * f1.t[1] < 0.99) continue;
+      const { p, t } = frameAt(s, at);
+      const n: V = [pside * t[1], pside * -t[0]];
+      const mouth: V = [p[0] + n[0] * s.width / 2, p[1] + n[1] * s.width / 2];
+      const rh = rayHitBuilding(mouth, n, 30);
+      if (rh.t < PAR_D) continue;
+      const corner = (along: number, out: number): V => [mouth[0] + t[0] * along + n[0] * out, mouth[1] + t[1] * along + n[1] * out];
+      const rect = [corner(-PAR_L / 2, 0.05), corner(PAR_L / 2, 0.05), corner(PAR_L / 2, PAR_D - 0.05), corner(-PAR_L / 2, PAR_D - 0.05)];
+      const probe = [...rect, corner(0, PAR_D / 2)];
+      if (probe.some((q) => insideAnyBuilding(q) || !inside(q, bounds, -1))) continue;
+      if (probe.some((q) => onOtherRoad(q, s.id, 0.4))) continue;
+      if (bayRects.some((r) => rectsTouch(r, rect))) continue;
+      bayRects.push(rect);
+      const c = corner(0, PAR_D / 2);
+      bays.push({ x: r2(c[0]), z: r2(c[1]), ux: r2(n[0] * 1000) / 1000, uz: r2(n[1] * 1000) / 1000, seg: s.id, s: r2(at), side: pside, p: 1 });
+      walkSpots.push({ corner, mouth, n, bld: rh.i, hit: rh.t, w: PAR_L, d: PAR_D });
+    }
+    continue;
+  }
   for (let at = ra + BAY_W / 2; at <= L - rb - BAY_W / 2; at += BAY_W) {
     const f0 = frameAt(s, at - 2), f1 = frameAt(s, at + 2);
     if (f0.t[0] * f1.t[0] + f0.t[1] * f1.t[1] < 0.97) continue; // too curvy here
@@ -392,7 +443,7 @@ for (const s of segs) {
       bayRects.push(rect);
       const c = corner(0, BAY_D / 2);
       bays.push({ x: r2(c[0]), z: r2(c[1]), ux: r2(n[0] * 1000) / 1000, uz: r2(n[1] * 1000) / 1000, seg: s.id, s: r2(at), side });
-      walkSpots.push({ corner, mouth, n, bld: rh.i, hit });
+      walkSpots.push({ corner, mouth, n, bld: rh.i, hit, w: BAY_W, d: BAY_D });
     }
   }
 }
@@ -414,9 +465,9 @@ function clipHalfPlane(pts: V[], o: V, n: V, d: number): V[] {
 if (area.fiveFootWays) {
   // Set shop fronts back so there's a proper five-foot way behind every bay
   // (it's under the first floor in real life; the outline is the roof).
-  const cuts = new Map<number, { mouth: V; n: V }[]>();
+  const cuts = new Map<number, { mouth: V; n: V; d: number }[]>();
   for (const w of walkSpots) {
-    if (w.hit >= BAY_D + MIN_FIVE_FOOT) continue;
+    if (w.bld < 0 || w.hit >= w.d + MIN_FIVE_FOOT) continue;
     if (!cuts.has(w.bld)) cuts.set(w.bld, []);
     cuts.get(w.bld)!.push(w);
   }
@@ -424,8 +475,8 @@ if (area.fiveFootWays) {
   for (const [i, list] of cuts) {
     let pts = buildings[i].pts;
     const a0 = Math.abs(polyArea(pts));
-    for (const { mouth, n } of list) {
-      const c = clipHalfPlane(pts, mouth, n, BAY_D + MIN_FIVE_FOOT);
+    for (const { mouth, n, d } of list) {
+      const c = clipHalfPlane(pts, mouth, n, d + MIN_FIVE_FOOT);
       if (c.length >= 3 && Math.abs(polyArea(c)) > a0 * 0.6) pts = c;
     }
     if (pts !== buildings[i].pts) cut++;
@@ -435,8 +486,8 @@ if (area.fiveFootWays) {
 }
 for (const w of walkSpots) {
   const hit = area.fiveFootWays ? rayHitBuilding(w.mouth, w.n, 30).t : w.hit;
-  const wEnd = Math.min(hit, BAY_D + WALK + 1);
-  if (wEnd - BAY_D > 0.3) walkways.push([w.corner(-BAY_W / 2, BAY_D), w.corner(BAY_W / 2, BAY_D), w.corner(BAY_W / 2, wEnd), w.corner(-BAY_W / 2, wEnd)].map((v) => [r2(v[0]), r2(v[1])] as V));
+  const wEnd = Math.min(hit, w.d + WALK + 1);
+  if (wEnd - w.d > 0.3) walkways.push([w.corner(-w.w / 2, w.d), w.corner(w.w / 2, w.d), w.corner(w.w / 2, wEnd), w.corner(-w.w / 2, wEnd)].map((v) => [r2(v[0]), r2(v[1])] as V));
 }
 
 // ---------------------------------------------------------------- spawns

@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { Physics } from '../core/physics.ts';
-import { BAY_DEPTH, BAY_WIDTH, BOUNDS, KERB_H, MAP, MAP_DEF, ROADS, frameAt, polylineLength, type V2 } from './mapData.ts';
+import { BOUNDS, bayDims, KERB_H, MAP, MAP_DEF, ROADS, frameAt, polylineLength, type V2 } from './mapData.ts';
 import type { Poi, PoiCat } from './maps.ts';
 
 // Builds the 3D world from the OpenStreetMap-derived level: road surfaces,
@@ -517,12 +517,13 @@ export function buildWorld(scene: THREE.Scene, physics: Physics): World {
   // ---- parking bays, lines, five-foot ways ----------------------------------
   const Y = 0.025;
   for (const b of MAP.bays) {
+    const { w: W, d: D } = bayDims(b); // (parallel bays: long along the kerb, shallow)
     const tx = -b.uz, tz = b.ux; // across the bay
-    const mx = b.x - b.ux * (BAY_DEPTH / 2), mz = b.z - b.uz * (BAY_DEPTH / 2);
+    const mx = b.x - b.ux * (D / 2), mz = b.z - b.uz * (D / 2);
     const P = (a: number, d: number): V2 => [mx + tx * a + b.ux * d, mz + tz * a + b.uz * d];
-    roads.poly([P(-BAY_WIDTH / 2, 0), P(BAY_WIDTH / 2, 0), P(BAY_WIDTH / 2, BAY_DEPTH), P(-BAY_WIDTH / 2, BAY_DEPTH)], 0.012, C.bay);
-    for (const a of [-BAY_WIDTH / 2, BAY_WIDTH / 2]) marks.strip(P(a, 0), P(a, BAY_DEPTH), 0.1, Y, C.white);
-    marks.strip(P(-BAY_WIDTH / 2, BAY_DEPTH - 0.05), P(BAY_WIDTH / 2, BAY_DEPTH - 0.05), 0.1, Y, C.white);
+    roads.poly([P(-W / 2, 0), P(W / 2, 0), P(W / 2, D), P(-W / 2, D)], 0.012, C.bay);
+    for (const a of [-W / 2, W / 2]) marks.strip(P(a, 0), P(a, D), 0.1, Y, C.white);
+    marks.strip(P(-W / 2, D - 0.05), P(W / 2, D - 0.05), 0.1, Y, C.white);
   }
   for (const w of MAP.walkways) walks.prism(w, 0, KERB_H, C.walkway);
 

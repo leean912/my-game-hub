@@ -1,4 +1,4 @@
-import { BAY_DEPTH, BAY_WIDTH, KERB_H, MAP, frameAt, projectOnPolyline } from '../world/mapData.ts';
+import { KERB_H, MAP, frameAt, projectOnPolyline } from '../world/mapData.ts';
 import { RUNS, type Run } from '../world/sidewalks.ts';
 import { EDGES } from '../ai/roadGraph.ts';
 import { Ped, circleInBox, type PedKind, type Pedestrians, type VoiceKind } from '../ai/pedestrians.ts';
@@ -145,7 +145,7 @@ export class Savers {
       p.y = KERB_H;
       p.heading = Math.atan2(-bay.ux, -bay.uz);
       p.setPath([
-        { x: bay.x + bay.ux * (BAY_DEPTH / 2 - 0.25), z: bay.z + bay.uz * (BAY_DEPTH / 2 - 0.25), y: 0 },
+        { x: bay.x + bay.ux * (bay.bd / 2 - 0.25), z: bay.z + bay.uz * (bay.bd / 2 - 0.25), y: 0 },
         { x: spot.x, z: spot.z, y: 0 },
       ]);
     }
@@ -170,7 +170,7 @@ export class Savers {
 
   /** On the walkway right behind the bay. */
   private kerbPoint(bay: Bay) {
-    return { x: bay.x + bay.ux * (BAY_DEPTH / 2 + 0.7), z: bay.z + bay.uz * (BAY_DEPTH / 2 + 0.7) };
+    return { x: bay.x + bay.ux * (bay.bd / 2 + 0.7), z: bay.z + bay.uz * (bay.bd / 2 + 0.7) };
   }
 
   update(dt: number, player: PlayerInfo) {
@@ -279,9 +279,9 @@ export class Savers {
     bay.saver = -1;
     const side = chance(0.5) ? 1 : -1;
     const k = this.kerbPoint(bay);
-    const off = BAY_WIDTH / 2 + 0.7;
+    const off = bay.bw / 2 + 0.7;
     p.setPath([
-      { x: bay.x + bay.ux * (BAY_DEPTH / 2 - 0.3) + bay.tx * side * 0.6, z: bay.z + bay.uz * (BAY_DEPTH / 2 - 0.3) + bay.tz * side * 0.6, y: 0 },
+      { x: bay.x + bay.ux * (bay.bd / 2 - 0.3) + bay.tx * side * 0.6, z: bay.z + bay.uz * (bay.bd / 2 - 0.3) + bay.tz * side * 0.6, y: 0 },
       { x: k.x + bay.tx * side * off, z: k.z + bay.tz * side * off, y: KERB_H },
     ]);
     p.mul = 1.5;
@@ -347,7 +347,7 @@ export class Savers {
     else {
       const k = this.kerbPoint(bay);
       p.setPath([
-        { x: bay.x + bay.ux * (BAY_DEPTH / 2 - 0.25), z: bay.z + bay.uz * (BAY_DEPTH / 2 - 0.25), y: 0 },
+        { x: bay.x + bay.ux * (bay.bd / 2 - 0.25), z: bay.z + bay.uz * (bay.bd / 2 - 0.25), y: 0 },
         { x: k.x, z: k.z, y: KERB_H },
       ]);
     }

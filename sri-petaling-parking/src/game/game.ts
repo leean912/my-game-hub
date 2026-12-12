@@ -332,6 +332,13 @@ export class Game {
     const type = randomCarType();
     const color = pick(CAR_COLORS);
     const base = noseInHeading(bay);
+    if (bay.parallel) {
+      // Along the kerb, facing the way the traffic goes, roughly in the middle of the bay.
+      // (Within 0.1 m of the middle: the AI's parallel parking is worked out for that.)
+      const along = rand(-0.1, 0.1), out = rand(-0.05, 0.05);
+      this.placeParked(bay, type, color, bay.x + bay.tx * along + bay.ux * out, bay.z + bay.tz * along + bay.uz * out, wrapAngle(base + rand(-0.03, 0.03)));
+      return;
+    }
     const heading = wrapAngle((chance(0.7) ? base : base + Math.PI) + rand(-0.05, 0.05));
     const depth = BAY_DEPTH / 2 - type.length / 2 - 0.2 + rand(-0.1, 0.1);
     const across = rand(-0.1, 0.1);
@@ -381,7 +388,7 @@ export class Game {
     if (!best) return;
     this.removeParked(best);
     best.occupied = true;
-    const depth = BAY_DEPTH / 2 - 2.3;
+    const depth = best.parallel ? 0 : BAY_DEPTH / 2 - 2.3;
     this.player.reset(best.x + best.ux * depth, best.z + best.uz * depth, noseInHeading(best));
   }
 
@@ -401,7 +408,8 @@ export class Game {
    * oncoming lane, which the AI doesn't do, so they're skipped).
    */
   private placeDoubleParkers(n: number, bikes = false) {
-    const lanes = LEGAL_EDGES.filter((e) => e.oneway && e.len > 30 && this.bays.some((b) => b.lane === e.id));
+    // (Not on streets too narrow to double-park on.)
+    const lanes = LEGAL_EDGES.filter((e) => e.oneway && e.len > 30 && !MAP.segments[e.seg].noDP && this.bays.some((b) => b.lane === e.id));
     const unblockedFree = () => this.bays.filter((b) => !b.occupied && !b.blocked).length;
     let attempts = 0;
     while (this.doubleParkers.length < n && attempts++ < Math.max(500, n * 10) && lanes.length) {
@@ -817,7 +825,8 @@ export class Game {
         if (!inBay(bay, x, z, 0.15)) inside = false;
       }
     }
-    const along = fx * bay.ux + fz * bay.uz; // +1 nose into the bay, -1 reversed in
+    // Nose-in bays: +1 nose into the bay, -1 reversed in. Parallel bays: lined up with the kerb, either way round.
+    const along = bay.parallel ? fx * bay.tx + fz * bay.tz : fx * bay.ux + fz * bay.uz;
     const angleErr = (Math.acos(Math.min(1, Math.abs(along))) * 180) / Math.PI;
     const still = p.speed() < PARK_MAX_SPEED;
     this.park.angleErr = angleErr;
@@ -830,8 +839,11 @@ export class Game {
     else this.park.hold = 0;
 
     if (this.park.hold >= PARK_HOLD) {
-      const reversedIn = along < 0; // nose points back out to the lane
-      this.win(bay, angleErr, Math.abs(bayLocal(bay, p.x, p.z).a), reversedIn);
+      const reversedIn = !bay.parallel && along < 0; // nose points back out to the lane
+      // How far off the middle across the bay (parallel: in from the kerb, where there's only ~0.3 m to spare).
+      const loc = bayLocal(bay, p.x, p.z);
+      const off = bay.parallel ? Math.abs(loc.d - bay.bd / 2) * 1.5 : Math.abs(loc.a);
+      this.win(bay, angleErr, off, reversedIn);
     }
   }
 
@@ -989,6 +1001,7 @@ export class Game {
       { label: `Alignment ${Math.round(acc * 100)}%`, value: Math.round(acc * 300) },
     ];
     if (reversedIn) lines.push({ label: 'Reverse-parking pro', value: 150 });
+    if (bay.parallel) lines.push({ label: 'Parallel-parking pro', value: 150 });
     if (this.stats.scratches) lines.push({ label: `Scratches × ${this.stats.scratches}`, value: -40 * this.stats.scratches });
     if (this.stats.bumped) lines.push({ label: `Pedestrians bumped × ${this.stats.bumped}`, value: -100 * this.stats.bumped });
     if (this.stats.sentBack) lines.push({ label: `Wrong-way drivers sent back × ${this.stats.sentBack}`, value: 100 * this.stats.sentBack });
@@ -996,7 +1009,7 @@ export class Game {
     if (this.stats.stress >= 1) lines.push({ label: 'Honker stress', value: -Math.round(this.stats.stress * 2) });
     const total = Math.max(0, lines.reduce((a, l) => a + l.value, 0));
     const stars = total >= 1150 ? 3 : total >= 850 ? 2 : 1;
-    const title = `${reversedIn ? 'Parked like a pro' : 'Parked'} in ${fmtTime(this.elapsed)}!`;
+    const title = `${reversedIn || bay.parallel ? 'Parked like a pro' : 'Parked'} in ${fmtTime(this.elapsed)}!`;
     this.finish({ win: true, title, reason: `${bay.street}, bay ${bay.id + 1}`, total, stars, lines });
   }
 

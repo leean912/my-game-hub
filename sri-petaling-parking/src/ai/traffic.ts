@@ -39,6 +39,55 @@ export type AIState = 'cruise' | 'signal' | 'park' | 'abort' | 'parked' | 'leave
 /** Obstacle ids at or below this are pedestrians (double-parkers are -100 and down). */
 export const PED_ID_BASE = -10000;
 
+/**
+ * Parallel parking is scripted like a real driver does it, turning about the rear axle
+ * (worked out offline against MPVs parked either side, 0.1 m off the middle of their bays):
+ *  - in: pull up alongside the car in front, ~0.6 m from it, with the centre PAR_PULL m past the
+ *    bay's, then reverse: full lock toward the kerb, straight, opposite lock, ending in the middle
+ *    of the bay (the angle and the straight are solved from wherever the car actually stopped);
+ *  - out: back up a little (PAR_BACK), full lock out for PAR_OUT_ANGLE, straight, straighten up.
+ * PAR_R is the turning radius of the rear axle. An MPV is too long to get in in one go.
+ */
+const PAR_PULL = 5.25;
+const PAR_GAP = 0.6;
+const PAR_R = 2.8;
+const PAR_BACK = 0.6;
+const PAR_OUT_ANGLE = (55 * Math.PI) / 180;
+const PAR_OUT_STRAIGHT = 1.5;
+const PAR_MAX_LEN = 4.6;
+/** Room a parallel parker wants behind it while it pulls up and reverses in (m). */
+const PAR_ROOM = 7;
+/** Motorbikes ride into a parallel bay forwards, turning this tight. */
+const PAR_BIKE_R = 2.6;
+/** Backing out of a half-done parallel park: [metres along, share of the way out to the lane line]. */
+const PAR_OUT: [number, number][] = [[0.6, 0.06], [1.6, 0.22], [2.8, 0.45], [4.2, 0.68], [5.8, 0.86], [7.6, 0.97], [9.5, 1]];
+
+/** Rear-axle kinematics: move `ds` (negative = reversing) along an arc of curvature `k` (+ = turning left). */
+function arcStep(x: number, z: number, h: number, k: number, ds: number): [number, number, number] {
+  if (Math.abs(k) < 1e-6) return [x + Math.sin(h) * ds, z + Math.cos(h) * ds, h];
+  const h2 = h + k * ds;
+  return [x + (Math.cos(h) - Math.cos(h2)) / k, z + (Math.sin(h2) - Math.sin(h)) / k, h2];
+}
+
+/**
+ * Two equal arcs of radius `r` joined by a straight, moving the car `da` along and `dl` sideways and
+ * ending parallel to where it started: the arc angle and the straight's length, or null if it can't.
+ */
+function sCurve(da: number, dl: number, r: number): { angle: number; straight: number } | null {
+  if (da <= 0 || dl <= 0) return null;
+  const tmax = Math.asin(Math.min(1, da / (2 * r)));
+  const f = (t: number) => 2 * r * (1 - Math.cos(t)) + (da - 2 * r * Math.sin(t)) * Math.tan(t) - dl;
+  if (f(tmax - 1e-6) < 0) return null;
+  let lo = 1e-4, hi = tmax - 1e-6;
+  for (let i = 0; i < 40; i++) {
+    const mid = (lo + hi) / 2;
+    if (f(mid) < 0) lo = mid;
+    else hi = mid;
+  }
+  const t = (lo + hi) / 2;
+  return { angle: t, straight: Math.max(0, (da - 2 * r * Math.sin(t)) / Math.cos(t)) };
+}
+
 /** How much frustration makes a wrong-way driver give up and reverse out. */
 export const SHAME_LIMIT = 3;
 
@@ -55,6 +104,8 @@ export interface Obstacle {
   vz?: number;
   /** An AI car that has waited a while for people crossing in front of it: nobody new steps out in front of it. */
   nudging?: boolean;
+  /** Extra room this car wants left behind it (it's about to reverse into a parallel bay). */
+  room?: number;
 }
 
 export interface PlayerInfo extends Obstacle {
@@ -194,6 +245,17 @@ export class AICar {
   calmT = 0;
   freedBay = false;
   leaveReverse = false;
+  /** Parallel bay: pulled up past it and waiting for the road behind to clear before reversing in (s). */
+  parWait = 0;
+  /** Parallel bay: the drive past it has been planned. */
+  parPlanned = false;
+  /** A scripted manoeuvre (parallel parking): rear-axle pieces [curvature, signed length], in order. */
+  man: [number, number][] | null = null;
+  manI = 0;
+  /** How far along the current piece; where the rear axle is. */
+  manS = 0;
+  manRX = 0;
+  manRZ = 0;
   /** How many times this leaver has had to pull back in and retry. */
   leaveTries = 0;
   respawn = true;
@@ -648,7 +710,8 @@ export class Traffic {
     car.state = 'leave-wait';
     car.hazard = true;
     car.respawn = false;
-    car.leaveReverse = Math.cos(heading - noseInHeading(bay)) > 0;
+    // (Parallel bays: always pull out forwards.)
+    car.leaveReverse = !bay.parallel && Math.cos(heading - noseInHeading(bay)) > 0;
     bay.leavingSince = this.time;
     car.settleX = x;
     car.settleZ = z;
@@ -830,6 +893,7 @@ export class Traffic {
         // people would otherwise keep crossing in front of a stopped car for ever.) Queued behind
         // another car doesn't count: people still weave between cars in a jam.
         nudging: c.waitT > 5 && c.speed < 2.5 && (c.blockedBy <= PED_ID_BASE || c.blockedBy === -1),
+        room: (c.state === 'signal' || c.state === 'park') && c.bay?.parallel && !c.type.bike ? PAR_ROOM : undefined,
       });
     }
     obs.push(player);
@@ -1038,7 +1102,7 @@ export class Traffic {
           if (pr.lat <= car.halfW + extLat + 0.05) { // tight: double-parkers leave just enough room to squeeze past
             // Anticipate things moving toward us (e.g. the player reversing out of a bay).
             const closing = Math.max(0, -((o.vx ?? 0) * pr.dx + (o.vz ?? 0) * pr.dz));
-            g = pr.along - car.halfL - extAlong - closing * 0.9;
+            g = pr.along - car.halfL - extAlong - closing * 0.9 - (o.room ?? 0);
           }
         }
       }
@@ -1682,6 +1746,7 @@ export class Traffic {
       // On real streets bays often start right after the junction, so commit from close in too.
       if (ahead < (b.leaving ? 13 : car.chopFor >= 0 ? 10 : 5) || ahead > (b.leaving ? 40 : 34)) continue;
       if (Math.hypot(player.x - b.x, player.z - b.z) < 4.5) continue;
+      if (b.parallel && (b.s + PAR_PULL + 1 > e.len || car.type.length > PAR_MAX_LEN)) continue;
       if (ahead < bestAhead) { bestAhead = ahead; best = b; }
     }
     if (!best) return;
@@ -1689,6 +1754,8 @@ export class Traffic {
     car.bay = best;
     car.state = 'signal';
     car.stateT = 0;
+    car.parPlanned = false;
+    car.parWait = 0;
     car.signal = best.side > 0 ? 'L' : 'R';
     this.hooks.hunting(best, car);
   }
@@ -1703,6 +1770,7 @@ export class Traffic {
     for (const b of this.bays) {
       if ((b.occupied && !this.freshLeaving(b)) || b.reservedBy >= 0 || b.blocked || b.aiAvoid || b.saver >= 0) continue;
       if (b.s < 5.5) continue; // right at the start of its lane: no room for an AI to swing in
+      if (b.parallel && (b.s + PAR_PULL + 1 > EDGES[b.lane].len || me.type.length > PAR_MAX_LEN)) continue; // no room to pull up past it, or too long to get in
       const d = distToLaneSpot(node, EDGES[b.lane], b.s) + 150 * (chasing.get(b.id) ?? 0);
       if (d < bestD) { bestD = d; best = b; }
     }
@@ -1730,6 +1798,7 @@ export class Traffic {
   private updateSignal(car: AICar, dt: number, player: PlayerInfo) {
     const bay = car.bay!;
     if (!this.bayStillValid(car, player)) return this.abort(car);
+    if (bay.parallel) return this.updateSignalParallel(car, dt);
     const tr = car.path.track(car.x, car.z, 4);
     const blocked = this.gapAhead(car, tr);
     const carS = alongLane(EDGES[bay.lane], car.x, car.z);
@@ -1761,9 +1830,168 @@ export class Traffic {
     }
   }
 
+  /**
+   * Parallel bay: drive on past it, pull up alongside the car parked in front of it with the
+   * indicator on (traffic behind keeps back), and once nothing is close behind, reverse in.
+   */
+  private updateSignalParallel(car: AICar, dt: number) {
+    const bay = car.bay!;
+    const e = EDGES[bay.lane];
+    const carS = alongLane(e, car.x, car.z);
+    const m = bay.mouthLat, l0 = this.parLat(bay, car);
+    // The bay is being vacated: wait 12 m back, in the lane, while it pulls out.
+    const waitForLeaver = bay.occupied;
+    if (waitForLeaver && car.stateT > 18) return this.abort(car);
+    if (car.type.bike) {
+      // A motorbike just rides in, forwards.
+      const tr = car.path.track(car.x, car.z, 4);
+      const blocked = this.gapAhead(car, tr);
+      const ahead = bay.s - carS;
+      // Turn in where a ~50° swing from where we're riding ends up in the middle of the bay.
+      const dl = m + bay.bd / 2 - this.latTowardBay(bay, car.x, car.z), a50 = (50 * Math.PI) / 180;
+      const turnIn = 2 * PAR_BIKE_R * Math.sin(a50) + Math.max(0, (dl - 2 * PAR_BIKE_R * (1 - Math.cos(a50))) / Math.tan(a50));
+      const hold = waitForLeaver ? clamp((ahead - 12) * 1.2, 0, 3.5) : clamp((ahead - turnIn) * 1.5 + 0.6, 0.6, 3.5);
+      this.move(car, dt, tr, Math.min(car.cruise, hold, this.limitForGap(car, blocked)), 4);
+      this.handleBlocked(car, dt, blocked);
+      if (waitForLeaver || car.stateT < 0.5 || ahead > turnIn + 0.4) return;
+      const sc = sCurve(ahead, dl, PAR_BIKE_R);
+      if (!sc) return ahead < turnIn - 1.5 ? this.abort(car) : undefined;
+      const k = bay.side / PAR_BIKE_R;
+      this.startManeuver(car, [[k, PAR_BIKE_R * sc.angle], [0, sc.straight], [-k, PAR_BIKE_R * sc.angle]]);
+      car.state = 'park';
+      car.stateT = 0;
+      return;
+    }
+    if (!car.parPlanned) {
+      car.parPlanned = true;
+      // Drift over toward the parked cars as we pass the bay.
+      const a = this.bayPt(bay, Math.max(carS + 3, bay.s - 4), l0 * 0.5), b = this.bayPt(bay, bay.s + 1, l0), c = this.bayPt(bay, bay.s + PAR_PULL + 6, l0);
+      car.path.clear();
+      car.path.push(car.x, car.z, bay.lane);
+      for (const q of [a, b, c]) car.path.push(q.x, q.z, bay.lane);
+    }
+    const tr = car.path.track(car.x, car.z, 3.5);
+    const blocked = this.gapAhead(car, tr);
+    const stopAt = waitForLeaver ? bay.s - 12 : bay.s + PAR_PULL;
+    this.move(car, dt, tr, Math.min(car.cruise, clamp((stopAt - carS) * 1.2, 0, 3.5), this.limitForGap(car, blocked)), 4);
+    this.handleBlocked(car, dt, blocked);
+    if (waitForLeaver || carS < bay.s + PAR_PULL - 0.6 || car.speed > 0.15) return;
+    if (carS > bay.s + PAR_PULL + 2.5) return this.abort(car); // overshot
+    // Pulled up. Anyone (or anything) where we'd reverse? Wait for them, but not for ever.
+    if (!this.reverseClear(car, bay, carS)) {
+      car.parWait += dt;
+      if (car.parWait > 10) { car.parWait = 0; this.abort(car); }
+      return;
+    }
+    car.parWait = 0;
+    // Reverse in: full lock toward the kerb, straight, opposite lock, ending in the middle of the bay.
+    const sc = sCurve(carS - bay.s, m + bay.bd / 2 - this.latTowardBay(bay, car.x, car.z), PAR_R);
+    if (!sc) return this.abort(car);
+    const k = bay.side / PAR_R;
+    this.startManeuver(car, [[k, -PAR_R * sc.angle], [0, -sc.straight], [-k, -PAR_R * sc.angle]]);
+    car.signal = bay.side > 0 ? 'L' : 'R';
+    car.state = 'park';
+    car.stateT = 0;
+  }
+
+  /** Rear axle this far behind the centre (scripted manoeuvres turn about it, like a real car). */
+  private rearOff(car: AICar) {
+    return Math.max(0, car.halfL - 0.85);
+  }
+
+  /** Start a scripted manoeuvre: rear-axle pieces [curvature (+ = turning left), signed length (- = reversing)]. */
+  private startManeuver(car: AICar, pieces: [number, number][]) {
+    car.man = pieces.filter(([, len]) => Math.abs(len) > 1e-3);
+    car.manI = 0;
+    car.manS = 0;
+    const d = this.rearOff(car);
+    car.manRX = car.x - Math.sin(car.heading) * d;
+    car.manRZ = car.z - Math.cos(car.heading) * d;
+    car.reverse = (car.man[0]?.[1] ?? 1) < 0;
+    this.manPath(car);
+  }
+
+  /** car.path = where the centre goes for the rest of this direction of travel (for queueing and the safety net). */
+  private manPath(car: AICar) {
+    const man = car.man!, d = this.rearOff(car);
+    let rx = car.manRX, rz = car.manRZ, h = car.heading;
+    car.path.clear();
+    car.path.push(car.x, car.z);
+    const dir = Math.sign(man[car.manI]?.[1] ?? 1);
+    for (let i = car.manI; i < man.length && Math.sign(man[i][1]) === dir; i++) {
+      const [k, len] = man[i];
+      const rest = Math.abs(len) - (i === car.manI ? car.manS : 0);
+      const n = Math.max(1, Math.ceil(rest / 0.4));
+      for (let j = 0; j < n; j++) {
+        [rx, rz, h] = arcStep(rx, rz, h, k, (dir * rest) / n);
+        car.path.push(rx + Math.sin(h) * d, rz + Math.cos(h) * d);
+      }
+    }
+  }
+
+  /** One step of the scripted manoeuvre, at walking pace, stopping for anything in the way. True when it's done. */
+  private runManeuver(car: AICar, dt: number): boolean {
+    const man = car.man!;
+    if (car.manI >= man.length) return true;
+    const [k, len] = man[car.manI];
+    const dir = len < 0 ? -1 : 1;
+    car.reverse = dir < 0;
+    const tr = car.path.track(car.x, car.z, 1.5);
+    const blocked = this.gapAhead(car, tr);
+    // Ease to a near-stop where it changes direction (and at the end).
+    let ease = Math.abs(len) - car.manS;
+    for (let i = car.manI + 1; i < man.length && Math.sign(man[i][1]) === dir; i++) ease += Math.abs(man[i][1]);
+    const target = Math.min(dir < 0 ? 1.1 : 1.4, Math.sqrt(3 * ease) + 0.12, this.limitForGap(car, blocked));
+    car.speed = Math.max(0, car.speed + clamp(target - car.speed, -6 * dt, 2 * dt));
+    car.braking = target < car.speed - 0.3 || car.speed < 0.15;
+    this.handleBlocked(car, dt, blocked);
+    const ds = Math.min(car.speed * dt, Math.abs(len) - car.manS);
+    let h: number;
+    [car.manRX, car.manRZ, h] = arcStep(car.manRX, car.manRZ, car.heading, k, dir * ds);
+    car.heading = wrapAngle(h);
+    const d = this.rearOff(car);
+    car.x = car.manRX + Math.sin(car.heading) * d;
+    car.z = car.manRZ + Math.cos(car.heading) * d;
+    car.manS += ds;
+    if (car.manS >= Math.abs(len) - 1e-4) {
+      car.manI++;
+      car.manS = 0;
+      if (car.manI < man.length && Math.sign(man[car.manI][1]) !== dir) this.manPath(car);
+    }
+    return car.manI >= man.length;
+  }
+
+  /** How far out toward the bay a parallel parker drives past it (PAR_GAP from the parked cars). */
+  private parLat(bay: Bay, car: AICar) {
+    return Math.max(0, bay.mouthLat + bay.bd / 2 - 0.95 - PAR_GAP - car.halfW);
+  }
+
+  /** Nothing in the way of reversing from where the car is now into parallel bay `bay`? */
+  private reverseClear(car: AICar, bay: Bay, carS: number) {
+    const e = EDGES[bay.lane];
+    const lo = bay.s - bay.bw / 2 - 1, hi = carS - car.halfL + 0.2;
+    for (const o of this.obstacles) {
+      if (o.id === car.id || Math.hypot(o.x - car.x, o.z - car.z) > 20) continue;
+      const os = alongLane(e, o.x, o.z);
+      const lat = this.latTowardBay(bay, o.x, o.z);
+      const r = Math.max(o.halfL, o.halfW);
+      if (os + r > lo && os - r < hi && lat + r > -1.4 && lat - r < bay.mouthLat + bay.bd) return false;
+    }
+    return true;
+  }
+
   private updatePark(car: AICar, dt: number, player: PlayerInfo) {
     const bay = car.bay!;
     if (!this.bayStillValid(car, player)) return this.abort(car);
+    if (car.man) {
+      // Parallel bay: the scripted manoeuvre.
+      if (!this.runManeuver(car, dt)) {
+        if (car.stateT > 30) this.abort(car); // stuck behind something for ages
+        return;
+      }
+      car.man = null;
+      return this.settleIn(car, bay, bay.x, bay.z);
+    }
     const tr = car.path.track(car.x, car.z, 2.2);
     const blocked = this.gapAhead(car, tr, { onlyPlayer: true });
     const v = Math.min(3.2, Math.sqrt(2 * 2.5 * Math.max(0, tr.remaining - 0.05)), this.limitForGap(car, blocked));
@@ -1772,25 +2000,30 @@ export class Traffic {
     // Taking ages (wedged at an angle)? Settle in anyway, but only if nobody is
     // standing where the car would end up; otherwise give up on this bay.
     const forced = car.stateT > 14 && tr.remaining >= 0.3;
-    if (forced && !this.poseClear(car, bay.x + bay.ux * 0.1, bay.z + bay.uz * 0.1, noseInHeading(bay))) {
+    const sx = bay.x + bay.ux * 0.1, sz = bay.z + bay.uz * 0.1;
+    if (forced && !this.poseClear(car, sx, sz, noseInHeading(bay))) {
       if (car.stateT > 20) this.abort(car);
       return;
     }
-    if (tr.remaining < 0.3 || forced) {
-      car.state = 'parked';
-      car.stateT = 0;
-      car.signal = null;
-      car.speed = 0;
-      const j = rand(-0.08, 0.08);
-      car.settleX = bay.x + bay.ux * 0.1 - bay.uz * j;
-      car.settleZ = bay.z + bay.uz * 0.1 + bay.ux * j;
-      car.settleH = noseInHeading(bay);
-      bay.occupied = true;
-      bay.reservedBy = -1;
-      this.hooks.stolen(bay, car);
-      this.honk(car, 0.12, 1.35);
-      if (car.chopFor < 0) this.queue.push({ at: this.time + rand(6, 12), role: 'hunter' });
-    }
+    if (tr.remaining < 0.3 || forced) this.settleIn(car, bay, sx, sz);
+  }
+
+  /** In: the bay is taken (settling at (sx, sz), give or take a few cm). */
+  private settleIn(car: AICar, bay: Bay, sx: number, sz: number) {
+    car.state = 'parked';
+    car.stateT = 0;
+    car.signal = null;
+    car.speed = 0;
+    car.reverse = false;
+    const j = rand(-0.08, 0.08) * (bay.parallel ? 0.5 : 1);
+    car.settleX = sx - bay.uz * j;
+    car.settleZ = sz + bay.ux * j;
+    car.settleH = noseInHeading(bay);
+    bay.occupied = true;
+    bay.reservedBy = -1;
+    this.hooks.stolen(bay, car);
+    this.honk(car, 0.12, 1.35);
+    if (car.chopFor < 0) this.queue.push({ at: this.time + rand(6, 12), role: 'hunter' });
   }
 
   /** Could the car sit at this pose without touching anything? */
@@ -1942,7 +2175,22 @@ export class Traffic {
     }
     this.honk(car, 0.15, 1.4);
     const m = bay.mouthLat;
-    if (this.latTowardBay(bay, car.x, car.z) > m - 0.6) {
+    car.man = null;
+    if (bay.parallel && car.state === 'park') {
+      // Half reversed into a parallel bay: drive back out forwards.
+      const s0 = alongLane(EDGES[bay.lane], car.x, car.z), L = this.latTowardBay(bay, car.x, car.z);
+      car.path.clear();
+      car.path.push(car.x, car.z);
+      for (const [a, f] of PAR_OUT) {
+        const q = this.bayPt(bay, s0 + a, L * (1 - f));
+        car.path.push(q.x, q.z);
+      }
+      car.reverse = false;
+      car.state = 'abort';
+      car.stateT = 0;
+      return;
+    }
+    if (!bay.parallel && this.latTowardBay(bay, car.x, car.z) > m - 0.6) {
       // Partly into the bay already: back out into the lane first.
       const p1 = this.bayPt(bay, bay.s - 1.0, m - 1.3);
       const p2 = this.bayPt(bay, bay.s - 3.5, Math.max(m - 3.2, -0.5));
@@ -2002,7 +2250,19 @@ export class Traffic {
     }
     car.path.clear();
     car.path.push(car.x, car.z);
-    if (car.leaveReverse) {
+    if (bay.parallel) {
+      // Out of a parallel bay: back up a little (as far as the car behind allows), full lock out, straighten up.
+      const e = EDGES[bay.lane], rear = alongLane(e, car.x, car.z) - car.halfL;
+      let back = PAR_BACK;
+      for (const b of this.baysByLane.get(bay.lane) ?? []) {
+        const pk = b.parked;
+        if (!pk || b === bay || Math.abs(b.s - bay.s) > bay.bw + 1) continue;
+        const front = alongLane(e, pk.x, pk.z) + pk.type.length / 2;
+        if (front < rear + 0.5) back = Math.min(back, Math.max(0, rear - front - 0.25));
+      }
+      const k = -bay.side / PAR_R;
+      this.startManeuver(car, [[0, -back], [k, PAR_R * PAR_OUT_ANGLE], [0, PAR_OUT_STRAIGHT], [-k, PAR_R * PAR_OUT_ANGLE]]);
+    } else if (car.leaveReverse) {
       car.reverse = true;
       const a = this.bayPt(bay, bay.s, m - 0.1), b = this.bayPt(bay, bay.s - 3.2, Math.max(m - 3.1, -0.6));
       car.path.push(a.x, a.z);
@@ -2019,6 +2279,32 @@ export class Traffic {
 
   private updateLeaveOut(car: AICar, dt: number) {
     const bay = car.bay!;
+    if (car.man) {
+      // Pulling out of a parallel bay (scripted).
+      const done = this.runManeuver(car, dt);
+      if (!car.freedBay && Math.hypot(car.x - bay.x, car.z - bay.z) > 4.2) {
+        car.freedBay = true;
+        bay.occupied = false;
+        bay.leaving = false;
+        bay.parked = null;
+        this.hooks.bayFreed(bay, car);
+      }
+      if (!done && car.waitT < 12) return;
+      // Out (or stuck half out for ages: just drive off from here).
+      car.man = null;
+      if (!car.freedBay) {
+        car.freedBay = true;
+        bay.occupied = false;
+        bay.leaving = false;
+        bay.parked = null;
+        this.hooks.bayFreed(bay, car);
+      }
+      car.hazard = false;
+      car.reverse = false;
+      car.role = 'cruiser';
+      car.bay = null;
+      return this.resumeCruise(car, bay.lane);
+    }
     const tr = car.path.track(car.x, car.z, 1.8);
     const blocked = this.gapAhead(car, tr);
     const v = Math.min(2.2, Math.sqrt(4 * Math.max(0, tr.remaining - 0.05)) + 0.3, this.limitForGap(car, blocked));
@@ -2035,12 +2321,12 @@ export class Traffic {
         bay.leaving = true;
       }
       car.leaveTries++;
-      const p = this.bayPt(bay, bay.s, bay.mouthLat + 0.3);
+      const p = bay.parallel ? this.bayPt(bay, bay.s + 1.2, bay.mouthLat + bay.bd / 2 - 0.3) : this.bayPt(bay, bay.s, bay.mouthLat + 0.3);
       car.path.clear();
       car.path.push(car.x, car.z);
       car.path.push(p.x, p.z);
       car.path.push(car.settleX, car.settleZ);
-      car.reverse = !car.leaveReverse;
+      car.reverse = bay.parallel || !car.leaveReverse;
       car.state = 'leave-back';
       car.stateT = 0;
       car.waitT = 0;

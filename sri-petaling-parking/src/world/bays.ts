@@ -1,4 +1,4 @@
-import { BAY_DEPTH, BAY_WIDTH, MAP } from './mapData.ts';
+import { MAP, bayDims } from './mapData.ts';
 import { LEGAL_EDGES, alongLane, lanePoint } from '../ai/roadGraph.ts';
 import type { CarType } from '../vehicle/carTypes.ts';
 import type { CarMesh } from '../vehicle/carMesh.ts';
@@ -17,10 +17,11 @@ export interface ParkedCar {
 }
 
 /**
- * A perpendicular parking bay next to a lane. Geometry:
+ * A parking bay next to a lane: nose-in (perpendicular), or parallel along the kerb. Geometry:
  *   (ux, uz) points into the bay (from the lane toward the shops),
  *   (tx, tz) points along the lane's direction of travel,
- *   the mouth is the edge of the bay that touches the lane.
+ *   the mouth is the edge of the bay that touches the lane,
+ *   `bw` is its size along the kerb and `bd` how deep it is.
  */
 export interface Bay {
   id: number;
@@ -37,6 +38,10 @@ export interface Bay {
   side: 1 | -1;
   /** Distance from the lane's line to the bay mouth. */
   mouthLat: number;
+  /** A parallel ("side") bay: cars park along the kerb, facing the way the traffic goes. */
+  parallel: boolean;
+  bw: number;
+  bd: number;
   street: string;
   /** Something is parked in it (static parked car, a thief, or a car about to leave). */
   occupied: boolean;
@@ -64,7 +69,8 @@ export function createBays(): Bay[] {
     const lanes = LEGAL_EDGES.filter((e) => e.seg === mb.seg);
     const lane = seg.oneway ? lanes[0] : lanes.find((e) => (e.from === seg.a) === (mb.side > 0));
     if (!lane) continue;
-    const mx = mb.x - mb.ux * (BAY_DEPTH / 2), mz = mb.z - mb.uz * (BAY_DEPTH / 2);
+    const { w: bw, d: bd } = bayDims(mb);
+    const mx = mb.x - mb.ux * (bd / 2), mz = mb.z - mb.uz * (bd / 2);
     const s = alongLane(lane, mx, mz);
     const lp = lanePoint(lane, s);
     const side: 1 | -1 = seg.oneway ? mb.side : 1;
@@ -80,6 +86,9 @@ export function createBays(): Bay[] {
       s,
       side,
       mouthLat: Math.hypot(mx - lp.x, mz - lp.z),
+      parallel: !!mb.p,
+      bw,
+      bd,
       street: seg.name || 'a side street',
       occupied: false,
       reservedBy: -1,
@@ -94,17 +103,17 @@ export function createBays(): Bay[] {
   return bays;
 }
 
-/** Heading that points a car's nose into the bay (toward the shops). */
-export const noseInHeading = (b: Bay) => Math.atan2(b.ux, b.uz);
+/** How a car sits in the bay: nose in toward the shops, or (parallel bays) along the kerb facing the traffic's way. */
+export const noseInHeading = (b: Bay) => (b.parallel ? Math.atan2(b.tx, b.tz) : Math.atan2(b.ux, b.uz));
 
 /** Position in the bay's own frame: `a` sideways across the bay, `d` depth in from the mouth. */
 export function bayLocal(b: Bay, x: number, z: number) {
-  const rx = x - (b.x - b.ux * (BAY_DEPTH / 2)), rz = z - (b.z - b.uz * (BAY_DEPTH / 2));
+  const rx = x - (b.x - b.ux * (b.bd / 2)), rz = z - (b.z - b.uz * (b.bd / 2));
   return { a: rx * -b.uz + rz * b.ux, d: rx * b.ux + rz * b.uz };
 }
 
 /** Is (x, z) inside the bay (grown by `pad` metres on every side)? */
 export function inBay(b: Bay, x: number, z: number, pad = 0) {
   const { a, d } = bayLocal(b, x, z);
-  return Math.abs(a) <= BAY_WIDTH / 2 + pad && d >= -pad && d <= BAY_DEPTH + pad;
+  return Math.abs(a) <= b.bw / 2 + pad && d >= -pad && d <= b.bd + pad;
 }

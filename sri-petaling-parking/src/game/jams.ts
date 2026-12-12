@@ -4,6 +4,7 @@ import { chance, pick, rand } from '../core/math.ts';
 import { buildCarMesh, disposeCarMesh, setLights, type CarMesh } from '../vehicle/carMesh.ts';
 import { CAR_COLORS, LORRY, carHeight, randomCarType, type CarType } from '../vehicle/carTypes.ts';
 import { EDGES, LEGAL_EDGES, isDeadEnd, lanePoint, type GEdge } from '../ai/roadGraph.ts';
+import { MAP } from '../world/mapData.ts';
 import { overlapDepth, type Obstacle, type Traffic } from '../ai/traffic.ts';
 import type { Speaker } from './game.ts';
 import { JAM_LINES as LINES, TALK } from './lines.ts';
@@ -103,7 +104,7 @@ export class Jams {
   start(px: number, pz: number, opts: { lane?: number; kind?: JamKind; queue?: number } = {}): Jam | null {
     const kind: JamKind = opts.kind ?? pick(['lorry', 'lorry', 'breakdown', 'accident'] as JamKind[]);
     // Not a lane that's just had one (its queue needs to get going: on a small map jam after jam on one street locks it up).
-    const lanes = opts.lane !== undefined ? [EDGES[opts.lane]] : LEGAL_EDGES.filter((e) => e.len >= 45 && !isDeadEnd(e.id) && !this.active.some((j) => j.lane === e.id) && !((this.clearedAt.get(e.id) ?? -Infinity) > this.time - 120));
+    const lanes = opts.lane !== undefined ? [EDGES[opts.lane]] : LEGAL_EDGES.filter((e) => e.len >= 45 && !isDeadEnd(e.id) && !MAP.segments[e.seg].noDP && !this.active.some((j) => j.lane === e.id) && !((this.clearedAt.get(e.id) ?? -Infinity) > this.time - 120));
     for (let attempt = 0; attempt < 40 && lanes.length; attempt++) {
       const e = pick(lanes);
       const s = opts.lane !== undefined ? e.len - 10 : e.len - rand(8, 14);

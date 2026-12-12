@@ -19,7 +19,8 @@ import { latLngToXZ } from '../src/world/startPoints.ts';
 import { shopSignPlan } from '../src/world/buildWorld.ts';
 import { LEVELS } from '../src/game/levels.ts';
 import { MAPS } from '../src/world/maps.ts';
-import { BIKE } from '../src/vehicle/carTypes.ts';
+import { BIKE, CAR_TYPES } from '../src/vehicle/carTypes.ts';
+import { overlapDepth } from '../src/ai/traffic.ts';
 
 const mapId = process.argv[2] ?? MAPS[0].id;
 if (!setMap(mapId)) throw new Error(`unknown map "${mapId}" (maps: ${MAPS.map((m) => m.id).join(', ')})`);
@@ -1367,6 +1368,78 @@ for (let li = 0; li < 3; li++) {
       if (car.passing) pulledOut = true;
     });
     check(!pulledOut, 'with a car coming the other way, they wait behind you instead');
+  }
+}
+
+// 28. Side parking: Hartamas's Jalan 27/70A is narrow, with parallel bays along its left kerb
+//     only (going from the user's first point to the second), and nobody double-parks or jams it.
+//     AI drivers reverse in and pull out like real drivers, without touching the cars either side.
+{
+  const { game } = makeGame();
+  game.loadLevel(LEVELS.findIndex((l) => l.name === 'Nightmare'), true);
+  const pars = game.bays.filter((b) => b.parallel);
+  if (MAP_DEF.name !== 'Hartamas') {
+    check(pars.length === 0 && !MAP.segments.some((sg) => sg.noDP), 'no side-parking streets on this map');
+  } else {
+    const A = latLngToXZ(3.161902, 101.649021), B = latLngToXZ(3.163634, 101.650658);
+    const ul = Math.hypot(B.x - A.x, B.z - A.z), ux = (B.x - A.x) / ul, uz = (B.z - A.z) / ul;
+    // Left of A -> B is (uz, -ux) in this map's coordinates (x east, z south).
+    const leftOfAB = (b: Bay) => (b.x - A.x) * uz - (b.z - A.z) * ux > 0;
+    const road = new Set(MAP.segments.filter((sg) => sg.noDP).map((sg) => sg.id));
+    const onRoad = game.bays.filter((b) => road.has(EDGES[b.lane].seg));
+    check(pars.length >= 20 && onRoad.length === pars.length && pars.every(leftOfAB) && pars.every((b) => MAP.segments[EDGES[b.lane].seg].name === 'Jalan 27/70A'),
+      `Jalan 27/70A: ${pars.length} side-parking bays, all along its left kerb, and no other bays on it`);
+    const noDP = new Set(EDGES.filter((e) => road.has(e.seg)).map((e) => e.id));
+    const dps = game.doubleParkers.filter((d) => noDP.has(d.lane)).length;
+    let jams = 0;
+    for (let k = 0; k < 200; k++) { const j = game.jams.start(game.player.x, game.player.z); if (j && noDP.has(j.lane)) jams++; }
+    game.jams.clear();
+    check(dps === 0 && jams === 0, `too narrow to double-park: no double-parkers (of ${game.doubleParkers.length}) and no jams on it (${dps}, ${jams})`);
+
+    // A snatcher reverse-parks between two parked cars; a parked car pulls out.
+    const G = game as unknown as { removeParked(b: Bay): void; placeParked(b: Bay, t: typeof CAR_TYPES.mpv, c: number, x: number, z: number, h: number): void };
+    game.traffic.clear();
+    game.savers.clear();
+    (game as unknown as { jamT: number }).jamT = Infinity;
+    const mid = pars.find((b) => pars.some((q) => q.lane === b.lane && Math.abs(q.s - b.s - 6) < 0.1) && pars.some((q) => q.lane === b.lane && Math.abs(q.s - b.s + 6) < 0.1))!;
+    const nbs = pars.filter((q) => q.lane === mid.lane && Math.abs(Math.abs(q.s - mid.s) - 6) < 0.1);
+    const kerbH = Math.atan2(mid.tx, mid.tz);
+    for (const q of nbs) { if (q.parked) G.removeParked(q); G.placeParked(q, CAR_TYPES.mpv, 0x888888, q.x + q.tx * 0.1 * Math.sign(mid.s - q.s), q.z + q.tz * 0.1 * Math.sign(mid.s - q.s), kerbH); }
+    const o = openGround();
+    teleport(game, o.x, o.z, 0);
+    run(game, 3.2);
+    const touch = (c: AICar) => Math.max(...nbs.map((q) => { const p = q.parked!; return overlapDepth(c.x, c.z, c.heading, c.halfW, c.halfL, p.x, p.z, p.heading, p.type.width / 2, p.type.length / 2); }));
+    if (mid.parked) G.removeParked(mid);
+    const ai = game.traffic.spawnOnLane(mid.lane, mid.s - 30, 'hunter', { type: CAR_TYPES.sedan, color: 0xc0392b }) as AICar & { parPlanned: boolean };
+    ai.bay = mid; mid.reservedBy = ai.id; ai.state = 'signal'; ai.stateT = 0; ai.parPlanned = false;
+    let worst = 0, reversed = false;
+    for (let t = 0; t < 40 && !mid.parked; t += 1 / 30) { run(game, 1 / 30); worst = Math.max(worst, touch(ai)); reversed ||= ai.reverse && ai.state === 'park'; }
+    const pk = mid.parked as Bay['parked'];
+    const angle = pk ? Math.abs(Math.atan2(Math.sin(pk.heading - kerbH), Math.cos(pk.heading - kerbH))) * 57.3 : 99;
+    check(!!pk && reversed && worst < 0.02 && angle < 3 && Math.hypot(pk.x - mid.x, pk.z - mid.z) < 0.2,
+      `a snatcher reverses into a side-parking bay between two MPVs without touching them (${pk ? `${angle.toFixed(1)}° off the kerb` : `still ${ai.state}`}, closest ${worst.toFixed(3)} m into them)`);
+    // ... and pulls out again.
+    if (pk) {
+      G.removeParked(mid);
+      mid.occupied = true;
+      const lv = game.traffic.spawnLeaver(mid, pk.type, pk.color, pk.x, pk.z, pk.heading);
+      lv.waved = true;
+      let w2 = 0;
+      for (let t = 0; t < 20 && lv.state !== 'cruise'; t += 1 / 30) { run(game, 1 / 30); w2 = Math.max(w2, touch(lv)); }
+      check(lv.state === 'cruise' && !mid.occupied && w2 < 0.02, `and a car pulls out of one without touching the cars either side (${lv.state}, ${w2.toFixed(3)} m)`);
+    }
+    // The player: lined up along the kerb in a free one (either way round) is parked, with a bonus.
+    game.loadLevel(0, true);
+    game.traffic.clear();
+    game.savers.clear();
+    run(game, 3.2);
+    const free = game.bays.find((b) => b.parallel && !b.blocked)!;
+    if (free.parked) G.removeParked(free);
+    free.occupied = false;
+    const h = Math.atan2(free.tx, free.tz) + Math.PI; // facing against the traffic, even
+    for (let k = 0; k < 150 && game.state === 'playing'; k++) { teleport(game, free.x, free.z, h); run(game, 1 / 60); }
+    const lines = game.result?.lines.map((l) => l.label) ?? [];
+    check(game.state === 'result' && lines.includes('Parallel-parking pro'), `the player parks in a side-parking bay and gets the parallel-parking bonus (${game.state}; ${lines.join(', ')})`);
   }
 }
 

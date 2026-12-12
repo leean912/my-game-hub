@@ -177,6 +177,17 @@ Best scores and times are saved per map. The game remembers the last map you pla
   crowded on purpose: every level has 1.6x the double-parkers, jams come almost twice as often, one more at a time,
   and the first one sooner (`tweak` in `src/world/maps.ts`). Start points: Jalan Desa Sri Hartamas 22, Jalan 24/70A,
   Jalan 26/70A (picked by Claude: change them in `src/world/maps.ts`).
+  **Jalan 27/70A** (the user's two points 3.161902,101.649021 to 3.163634,101.650658) is narrow: side (parallel)
+  parking along its left kerb only, going from the first point to the second, and no double-parking or jams on it
+  (`parallelLeft` in `scripts/osm-to-level.ts`; the segments get `noDP`). Its last ~38 m has shop buildings within
+  2 m of the road in the OSM data, so no bays fit there.
+
+**Side parking (parallel bays):** 6 m x 2.4 m bays along the kerb (`p: 1` in the map file). Park lined up with the
+kerb either way round for a +150 "Parallel-parking pro" bonus. AI drivers do it like real ones, turning about the
+rear axle (`startManeuver` / `runManeuver` in `src/ai/traffic.ts`): pull up alongside the car in front with the
+indicator on while the traffic behind keeps back, reverse in (full lock, straight, opposite lock; solved from wherever
+they stopped), and pull out by backing up a little and turning out. The numbers were worked out offline against MPVs
+parked either side; MPVs are too long to get in in one go, so they don't try. Motorbikes ride straight in.
 
 **Start points:** every round starts at one of three real spots on the map, picked at random whatever the level.
 Sri Petaling: Jalan Merah Silu (heading east), the west end of Jalan Radin, or Jalan Merah Caga (heading north).

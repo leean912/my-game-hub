@@ -1,5 +1,6 @@
 import { MAP, frameAt, polylineLength, type MapFile, type Rect } from '../world/mapData.ts';
 import type { Game } from '../game/game.ts';
+import { noseInHeading } from '../world/bays.ts';
 
 // North-up minimap that follows the player: roads, buildings, free bays,
 // traffic. The town is drawn once to an off-screen canvas; each frame copies
@@ -61,7 +62,7 @@ export class Minimap {
     for (const b of game.bays) {
       if (b.occupied || !visible(b.x, b.z)) continue;
       ctx.fillStyle = b.blocked ? 'rgba(61,255,122,0.35)' : b.saver >= 0 ? '#ffd23f' : b.reservedBy >= 0 ? '#ff8a1f' : '#3dff7a';
-      this.rect(X(b.x), Z(b.z), Math.atan2(b.ux, b.uz), 2.2 * SCALE, 4.4 * SCALE);
+      this.rect(X(b.x), Z(b.z), noseInHeading(b), 2.2 * SCALE, 4.4 * SCALE);
     }
     const blink = Math.floor(time * 3) % 2 === 0;
     for (const dp of game.doubleParkers) {

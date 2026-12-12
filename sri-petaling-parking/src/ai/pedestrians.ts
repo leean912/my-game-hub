@@ -119,6 +119,8 @@ export class Ped {
   ghostT = 0;
   /** Not before this runs out: walk round the end of a car that's in the way again. */
   detourCd = 0;
+  /** Already walked round a car on this crossing (only once: between two stopped cars they'd pace for ever). */
+  detoured = false;
   waitT = 0;
   /** How long a car has been pressed right up against them at the kerb. */
   crowdT = 0;
@@ -527,6 +529,7 @@ export class Pedestrians {
    * bumper, and on to where they were going. Returns false if there's no such car.
    */
   private detour(p: Ped, world: PedWorld) {
+    if (p.detoured) return false;
     let o: Obstacle | null = null, bd = Infinity;
     for (const c of world.cars) {
       if (!isCar(c) || Math.hypot(c.vx ?? 0, c.vz ?? 0) > 0.3 || circleInBox(p.x, p.z, R_PED + 0.35, c) <= 0) continue;
@@ -541,7 +544,14 @@ export class Pedestrians {
     const end = (along >= 0 ? 1 : -1) * (o.halfL + 0.6), side = lat >= 0 ? 1 : -1;
     // (along the car's axis f and sideways n = (fz, -fx))
     const at = (a: number, l: number): Wp => ({ x: o!.x + fx * a + fz * l, z: o!.z + fz * a - fx * l, y: 0 });
-    p.setPath([at(end, side * Math.max(Math.abs(lat), o.halfW + 0.45)), at(end, -side * (o.halfW + 0.6)), ...p.wps.slice(p.wi)]);
+    const w1 = at(end, side * Math.max(Math.abs(lat), o.halfW + 0.45)), w2 = at(end, -side * (o.halfW + 0.6));
+    // Only if there's actually room round that end (not another car right there, or the player).
+    for (const w of [w1, w2]) {
+      if (circleInBox(w.x, w.z, R_PED + 0.15, world.player) > 0) return false;
+      for (const c of world.cars) if (c !== o && isCar(c) && circleInBox(w.x, w.z, R_PED + 0.15, c) > 0) return false;
+    }
+    p.detoured = true;
+    p.setPath([w1, w2, ...p.wps.slice(p.wi)]);
     return true;
   }
 
@@ -588,6 +598,7 @@ export class Pedestrians {
   private crossPath(p: Ped) {
     const q = runPoint(p.run, p.crossS, -(p.run.half + 0.25));
     p.setPath([{ x: q.x, z: q.z, y: 0 }]);
+    p.detoured = false;
   }
 
   private blockedByPlayer(p: Ped, world: PedWorld) {
@@ -756,6 +767,7 @@ export class Pedestrians {
     }
     p.state = 'back';
     p.blockedT = 0;
+    p.detoured = false;
     p.setPath(pts);
   }
 

@@ -1,4 +1,4 @@
-import { BAY_DEPTH, BAY_WIDTH, MAP, frameAt, onMapChange, type V2 } from './mapData.ts';
+import { BAY_WIDTH, MAP, bayDims, frameAt, onMapChange, type V2 } from './mapData.ts';
 
 // Five-foot ways for pedestrians, worked out from the map data. Every row of
 // shop-front bays has a raised walkway behind it (between the bays and the
@@ -72,15 +72,19 @@ function walkwayDepths(): Map<number, number> {
     const ex = c3[0] - c0[0], ez = c3[1] - c0[1];
     const dep = Math.hypot(ex, ez);
     if (dep < 0.05) continue;
-    const bx = (c0[0] + c1[0]) / 2 - (ex / dep) * (BAY_DEPTH / 2);
-    const bz = (c0[1] + c1[1]) / 2 - (ez / dep) * (BAY_DEPTH / 2);
-    const cx = Math.floor(bx / cell), cz = Math.floor(bz / cell);
+    // (Its bay is half a bay deep in front of it: try both depths, nose-in and parallel.)
     let best = -1, bestD = 0.4;
-    for (let i = -1; i <= 1; i++) {
-      for (let j = -1; j <= 1; j++) {
-        for (const idx of grid.get(`${cx + i},${cz + j}`) ?? []) {
-          const d = Math.hypot(MAP.bays[idx].x - bx, MAP.bays[idx].z - bz);
-          if (d < bestD) { bestD = d; best = idx; }
+    for (const half of [bayDims({}).d / 2, bayDims({ p: 1 }).d / 2]) {
+      const bx = (c0[0] + c1[0]) / 2 - (ex / dep) * half;
+      const bz = (c0[1] + c1[1]) / 2 - (ez / dep) * half;
+      const cx = Math.floor(bx / cell), cz = Math.floor(bz / cell);
+      for (let i = -1; i <= 1; i++) {
+        for (let j = -1; j <= 1; j++) {
+          for (const idx of grid.get(`${cx + i},${cz + j}`) ?? []) {
+            if (bayDims(MAP.bays[idx]).d / 2 !== half) continue;
+            const d = Math.hypot(MAP.bays[idx].x - bx, MAP.bays[idx].z - bz);
+            if (d < bestD) { bestD = d; best = idx; }
+          }
         }
       }
     }
@@ -138,14 +142,15 @@ function buildRuns(): Run[] {
       if (cur.length >= 2) {
         const first = MAP.bays[cur[0]], last = MAP.bays[cur[cur.length - 1]];
         const seg = MAP.segments[first.seg];
-        const s0 = first.s - BAY_WIDTH / 2, s1 = last.s + BAY_WIDTH / 2;
+        const { w, d } = bayDims(first);
+        const s0 = first.s - w / 2, s1 = last.s + w / 2;
         const half = seg.width / 2;
         const r: Run = {
-          id: runs.length, seg: first.seg, side: first.side, s0, s1, len: s1 - s0, half, inner: half + BAY_DEPTH,
+          id: runs.length, seg: first.seg, side: first.side, s0, s1, len: s1 - s0, half, inner: half + d,
           depth: Math.min(...cur.map((i) => depth.get(i)!)), doors: false, wall: 0,
           gaps: [], opposite: [], mx: 0, mz: 0,
         };
-        for (let k = 0; k <= cur.length; k++) r.gaps.push(s0 + k * BAY_WIDTH);
+        for (let k = 0; k <= cur.length; k++) r.gaps.push(s0 + k * w);
         const m = runPoint(r, (s0 + s1) / 2, r.inner);
         r.mx = m.x;
         r.mz = m.z;
@@ -165,7 +170,7 @@ function buildRuns(): Run[] {
       cur = [];
     };
     for (const i of idxs) {
-      if (cur.length && MAP.bays[i].s - MAP.bays[cur[cur.length - 1]].s > BAY_WIDTH + 0.1) flush();
+      if (cur.length && MAP.bays[i].s - MAP.bays[cur[cur.length - 1]].s > bayDims(MAP.bays[i]).w + 0.1) flush();
       cur.push(i);
     }
     flush();

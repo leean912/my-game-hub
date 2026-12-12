@@ -27,9 +27,12 @@ export interface MapSegment {
   a: string;
   b: string;
   pts: V2[];
+  /** Too narrow to double-park on (and nothing stops in the lane): no double-parkers, no jams. */
+  noDP?: boolean;
 }
 export interface MapBuilding { kind: string; levels: number; pts: V2[]; play: boolean }
-export interface MapBay { x: number; z: number; ux: number; uz: number; seg: number; s: number; side: 1 | -1 }
+/** A parking bay; `p: 1` = a parallel ("side") bay along the kerb instead of a nose-in one. */
+export interface MapBay { x: number; z: number; ux: number; uz: number; seg: number; s: number; side: 1 | -1; p?: 1 }
 export interface MapSpawn { x: number; z: number; heading: number; seg: number; name: string }
 export interface MapFile {
   meta: { source: string; attribution: string; note: string; lat0: number; lon0: number };
@@ -51,6 +54,11 @@ export let BOUNDS: Rect = MAP.bounds;
 
 export const BAY_WIDTH = 2.5;
 export const BAY_DEPTH = 5;
+/** Parallel bays: this long along the kerb, this deep. */
+export const PAR_LENGTH = 6;
+export const PAR_DEPTH = 2.4;
+/** A bay's size: `w` along the kerb, `d` in from the road. */
+export const bayDims = (b: { p?: 1 }) => (b.p ? { w: PAR_LENGTH, d: PAR_DEPTH } : { w: BAY_WIDTH, d: BAY_DEPTH });
 export const KERB_H = 0.15;
 
 export function inRect(r: Rect, x: number, z: number, pad = 0): boolean {

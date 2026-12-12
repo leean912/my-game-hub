@@ -211,7 +211,7 @@ const cruise = { throttle: 0.6, brake: 0, steer: 0 };
     return b;
   };
   const gains = BIKES.map((spec) => flatOut(spec, true).kmh - flatOut(spec, false).kmh);
-  check(gains.every((g) => g > 7 && g < 13), `superman: every bike goes faster flat out (${BIKES.map((s, i) => `${s.name} +${gains[i].toFixed(0)}`).join(', ')} km/h)`);
+  check(gains.every((g) => g > 16 && g < 23), `superman: every bike goes faster flat out (${BIKES.map((s, i) => `${s.name} +${gains[i].toFixed(0)}`).join(', ')} km/h)`);
   const b = flatOut(BIKES[0], true), up = flatOut(BIKES[0], false);
   b.v = up.v = 30;
   const steerShare = b.turnMax() / up.turnMax();
@@ -285,7 +285,7 @@ const cruise = { throttle: 0.6, brake: 0, steer: 0 };
   game.godMode = true;
   const cruise115 = 115 / 3.6;
   const speeds: number[] = [];
-  const hoggers = new Set<number>();
+  const hoggers = new Set<number>(), speeders = new Set<number>();
   const flashed = new Map<number, number>();
   let n = 0;
   for (let i = 0; i < 300 / DT; i++) {
@@ -295,6 +295,7 @@ const cruise = { throttle: 0.6, brake: 0, steer: 0 };
     if (!playing || ++n % 60) continue;
     for (const c of game.traffic.cars) {
       if (c.style === 'hogger' && Math.abs(c.s - p.s) < 150) hoggers.add(c.id);
+      if (c.style === 'speeder' && Math.abs(c.s - p.s) < 150) speeders.add(c.id);
       if (c.flashes) flashed.set(c.id, c.flashes);
       if (c.kind !== 'car' || c.style !== 'normal' || c.lane !== FAST_LANE || c.v0 * 3.6 < game.level.fastLaneKmh || Math.abs(c.s - p.s) > 400) continue;
       // Running free (not held up behind something slower, like a hogger).
@@ -305,7 +306,7 @@ const cruise = { throttle: 0.6, brake: 0, steer: 0 };
   speeds.sort((a, b) => a - b);
   const median = speeds[Math.floor(speeds.length / 2)];
   const flashes = [...flashed.values()].reduce((k, f) => k + f, 0);
-  check(median > 100 && median < 118 && hoggers.size >= 1 && flashes >= 3, `fast lane over 5 min: cruisers running free at ${median.toFixed(0)} km/h, ${hoggers.size} lane hoggers met, speeders flashed ${flashes}×`);
+  check(median > 113 && median < 128 && hoggers.size >= 1 && speeders.size >= 1, `fast lane over 5 min: cruisers running free at ${median.toFixed(0)} km/h, ${hoggers.size} lane hogger(s) met, ${speeders.size} speeder(s) came by (flashing ${flashes}×)`);
 }
 { // handling: nothing steers for you. A tap turns a little and the bike holds that heading;
   // hands off it rides straight on, even where the road bends; the plaza rail is a rail.

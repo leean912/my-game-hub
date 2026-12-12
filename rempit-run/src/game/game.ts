@@ -7,7 +7,7 @@ import {
 import { PlayerBike, bikeTuning, NO_CONTROLS, type BikeControls } from '../vehicle/playerBike.ts';
 import { BIKES, type BikeSpec } from '../vehicle/bikes.ts';
 import { addDent, detachMirror, mirrorLocal } from '../vehicle/carMesh.ts';
-import { Traffic, type PlayerObstacle, type Veh } from '../ai/traffic.ts';
+import { FAST_LANE, Traffic, type PlayerObstacle, type Veh } from '../ai/traffic.ts';
 import { Hazards, type Shelter } from './hazards.ts';
 import { LEVELS, type LevelDef } from './levels.ts';
 import {
@@ -815,8 +815,10 @@ export class Game {
     const p = this.player;
     if (p.x > X_OUT + 0.3 || plazaAt(p.s) > 0.2) return;
     const mine = laneOf(p.x);
+    // Into the fast lane, only drivers who keep up with it (no dawdlers pulling out in front of you there).
     const cands = this.traffic.cars.filter((c) =>
-      !c.isBike && !c.raging && c.style !== 'hogger' && c.pendingLane < 0 && Math.abs(c.lane - mine) === 1 && c.s - p.s > 10 && c.s - p.s < 42 && Math.abs(c.x - laneX(c.lane)) < 0.4);
+      !c.isBike && !c.raging && c.style !== 'hogger' && c.pendingLane < 0 && Math.abs(c.lane - mine) === 1 && c.s - p.s > 10 && c.s - p.s < 42 && Math.abs(c.x - laneX(c.lane)) < 0.4 &&
+      (mine !== FAST_LANE || this.traffic.fitForFastLane(c)));
     if (!cands.length) { this.directorT = 1.5; return; }
     const c = pick(cands);
     const signalled = !chance(this.level.noSignal * 0.5);

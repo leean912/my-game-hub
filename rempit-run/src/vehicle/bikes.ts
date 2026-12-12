@@ -57,7 +57,7 @@ export const BIKES: BikeSpec[] = [
     id: 'bigbike',
     name: 'Big Bike',
     blurb: 'A litre superbike on a loan you can\'t afford. Huge speed points, but wide and heavy between the cars.',
-    topKmh: 230,
+    topKmh: 180,
     accel: 6.5,
     brake: 9,
     turnRate: 0.8,

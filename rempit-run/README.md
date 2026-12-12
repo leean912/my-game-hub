@@ -37,7 +37,7 @@ Deployed as part of the Malaysia Game Hub at `/rempit-run/` (see the README at t
 3. **Side mirrors:** clip one off with your handlebar, or kick it (level with the front doors): +250.
 4. **Shout** at someone (**T**): +50, less each time at the same car. Some shout back, some start raging.
 5. **Speed:** distance points ×0.5 from 60 km/h, ×1.5 over 110, ×2 over 130, ×3 over 160 (capped by your bike).
-   Go **superman** (**Space**) for +10 km/h: flat on the bike, legs straight out behind. Steering goes heavy (less
+   Go **superman** (**Space**) for +20 km/h: flat on the bike, legs straight out behind. Steering goes heavy (less
    than half), and with your legs out back you can't kick.
 6. **Kick** a car (**Q** left, **E** right): +150 and a dent. Lorries, tankers and buses just bounce you off.
 7. **Don't fall off:** knocks cost balance; at zero, or hitting something hard, you're off. Three lives.
@@ -54,8 +54,8 @@ course), plus a time bonus and 500 per life left.
 
 | Bike | |
 |---|---|
-| Kapcai | Underbone 110, jacket worn backwards. 120 km/h (130 in superman). Narrow and nimble: the lane-splitting king. Speed points up to ×2 |
-| Big Bike | 230 km/h (240 in superman) and speed points up to ×3, but wide and twitchy between the cars |
+| Kapcai | Underbone 110, jacket worn backwards. 120 km/h (140 in superman). Narrow and nimble: the lane-splitting king. Speed points up to ×2 |
+| Big Bike | 180 km/h (200 in superman) and speed points up to ×3, but wide and twitchy between the cars |
 
 | Ride | |
 |---|---|
@@ -64,11 +64,12 @@ course), plus a time bonus and 500 per life left.
 | 3. Balik KL Lepas Raya | Post-Raya jam, stop-go for kilometres, no lorries: lane-splitting heaven |
 | 4. Malam Jumaat | Friday night: faster traffic, short fuses, lorry convoys, rain near Kajang. Everyone drives with their lights on: tail lights going away, headlights coming at you, beams on the road |
 
-The fast lane is the right one, by the median. Most cars in it cruise at about 110 km/h; the other two lanes are
-slower (the left one slowest, with the lorries). Now and then a **speeder** comes up the fast lane from behind at
-130-160, sits on the tail of whatever is in the way and flashes it (you too) until it moves over, and every couple of
-minutes there's a **lane hogger**: well under 110 in the fast lane, and it never moves over, however much it's
-flashed. The traffic queues behind it and undertakes on the left.
+The fast lane is the right one, by the median. Most cars in it cruise at about 120 km/h; the other two lanes are
+slower (the left one slowest). Lorries, tankers and buses keep out of the fast lane, as the law says, and slower
+drivers don't pull out into it to overtake. Now and then a **speeder** comes up the fast lane from behind at 140-170,
+sits on the tail of whatever is in the way and flashes it (you too) until it moves over, and every few minutes there's
+a **lane hogger**: well under 120 in the fast lane, and it never moves over, however much it's flashed. The traffic
+queues behind it and undertakes on the left.
 
 Also on the road: debris, potholes and gravel, road works closing a lane (cones +10 each), riders in raincoats under
 the flyovers (they'll tell you what they think), and the R&R across the median.
@@ -80,7 +81,7 @@ the flyovers (they'll tell you what they think), and the R&R across the median.
 | W / ↑ | Throttle |
 | S / ↓ | Brake |
 | A D / ← → | Steer. Nothing steers for you: let go and the bike holds its heading, so lean into the bends yourself |
-| Space | Superman: lie flat, legs out behind (+10 km/h, heavy steering, no kicking). Space again to sit up |
+| Space | Superman: lie flat, legs out behind (+20 km/h, heavy steering, no kicking). Space again to sit up |
 | F | Flash your headlight |
 | H | Horn (hold it: it counts as another honk every 0.9 s) |
 | Q / E | Kick left / right |

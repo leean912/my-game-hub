@@ -11,13 +11,15 @@ import { GIVE_UP_LINES, HOGGER_LINES, RAGE_LINES, SPEEDER_LINES, TAILGATE_LINES,
 // Highway traffic in road coordinates (s along, x across; see route.ts).
 //
 // Every vehicle follows whatever is ahead of it in its path (the Intelligent
-// Driver Model: keeps a time gap, brakes harder the faster it closes in) and
+// Driver Model, in its "improved" form: keeps a time gap, brakes harder the
+// faster it closes in, and with room ahead holds its own speed rather than
+// hanging back) and
 // changes lanes when stuck behind something slower. Most lane changes are
 // signalled first (indicator on for 1-2.5 s), and that moment is when you can
 // flash and honk them back out of it; some drivers never signal at all.
 //
 // The fast lane is the right one, by the median (Malaysia drives on the left).
-// Most cars in it cruise at about 110; speeders come up much faster, sit on the
+// Most cars in it cruise at about 120; speeders come up much faster, sit on the
 // tail of whatever is slower and flash it until it moves over, and now and then
 // a lane hogger sits in it well under the speed and never moves over, so the
 // traffic queues behind it and undertakes on the left.
@@ -146,8 +148,8 @@ export class Veh {
   }
 }
 
-/** Lanes a kind of vehicle may use (lorries and tankers keep out of the fast lane, as the law says). */
-const allowedLane = (kind: VehKind, lane: number) => lane >= 0 && lane < LANES && (kind === 'lorry' || kind === 'tanker' ? lane <= 1 : true);
+/** Lanes a kind of vehicle may use (heavy vehicles, buses too, keep out of the fast lane, as the law says). */
+const allowedLane = (kind: VehKind, lane: number) => lane >= 0 && lane < LANES && (kind === 'lorry' || kind === 'tanker' || kind === 'bus' ? lane <= 1 : true);
 /** The fast lane (by the median). */
 export const FAST_LANE = LANES - 1;
 
@@ -299,7 +301,7 @@ export class Traffic {
         const mid = (lo + hi) / 2;
         if (style === 'speeder') v.v0 = kmh(fast + 20, fast + 50);
         else if (style === 'hogger') v.v0 = kmh(fast - 25, fast - 12);
-        else if (lane === FAST_LANE) v.v0 = kmh(fast + 2, fast + 10); // settles a few km/h under this with traffic ahead
+        else if (lane === FAST_LANE) v.v0 = kmh(fast, fast + 6); // settles a few km/h under this with traffic ahead
         else v.v0 = lane === 0 ? kmh(lo, mid) : kmh(mid, hi);
         if (style === 'speeder') v.temper = Math.max(v.temper, 0.6);
         v.a = style === 'speeder' ? rand(2.2, 3) : rand(1.4, 2.3);
@@ -309,6 +311,11 @@ export class Traffic {
     if (L.jam > 0 && kind !== 'bike') v.v0 = Math.min(v.v0, kmh(L.carKmh[0], L.carKmh[1]));
     v.decideT = rand(0.5, 3);
     v.anger = 0;
+  }
+
+  /** Quick enough for the fast lane (in a jam every lane crawls, so anyone is). */
+  fitForFastLane(v: Veh) {
+    return v.style !== 'normal' || this.level.jam > 0 || v.v0 * 3.6 >= this.level.fastLaneKmh - 6;
   }
 
   /** The lane a car's speed belongs in: it keeps left down to this one when the road is clear. */
@@ -463,7 +470,11 @@ export class Traffic {
       const T = v.raging && lead.isPlayer ? 0.35 : v.T;
       const s0 = v.raging && lead.isPlayer ? 1.2 : v.s0;
       const sStar = s0 + Math.max(0, v.v * T + (v.v * (v.v - lead.v)) / (2 * Math.sqrt(v.a * v.b)));
-      acc -= v.a * (sStar / gap) ** 2;
+      const z = sStar / gap;
+      if (v.v > v0) acc -= v.a * z * z;
+      // Improved IDM: closer than it wants to be, brake; further, keep (nearly) its own speed.
+      // (The plain IDM eases off long before that, so a whole lane settles well under its speed.)
+      else acc = z >= 1 ? v.a * (1 - z * z) : acc * (1 - z ** ((2 * v.a) / Math.max(acc, 1e-3)));
       // Stuck behind you while you dawdle: toot, and the impatient ones say something.
       if (lead.isPlayer && !v.raging && gap < 18 && player.v < v0 * 0.75 && v.honkCd <= 0 && chance(0.4 + v.temper * 0.5)) {
         v.honkCd = rand(3, 7) * (1.3 - v.temper);
@@ -562,9 +573,11 @@ export class Traffic {
       (v.flashTarget !== (lead.veh?.id ?? -1) || v.flashRun < 3);
     const movingOver = v.style === 'speeder' && lead?.veh && lead.veh.pendingLane >= 0;
     // Stuck behind something slower: try to the right, then (this is Malaysia) the left.
+    // Only a car that can keep up with the fast lane pulls out into it.
     if (lead && !waiting && !movingOver && lead.gap < 55 && lead.v < v0 - 2.5) {
       for (const to of [v.lane + 1, v.lane - 1]) {
         if (!allowedLane(v.kind, to) || closed === to) continue;
+        if (to === FAST_LANE && !this.fitForFastLane(v)) continue;
         const g = this.laneGaps(v, to, player);
         if (g.ahead > lead.gap + 10 && g.aheadV > lead.v + 1 && this.safeLane(v, to, player)) {
           this.startLaneChange(v, to, signalled, player);
@@ -573,10 +586,11 @@ export class Traffic {
       }
     }
     // Keep left when it's clear, down to the lane that suits its speed (fast-lane
-    // cruisers stay in the fast lane).
-    if (v.lane > this.homeLane(v) && closed !== v.lane - 1 && chance(0.45)) {
+    // cruisers stay in the fast lane). Out of the fast lane as soon as there's room.
+    const fromFast = v.lane === FAST_LANE;
+    if (v.lane > this.homeLane(v) && closed !== v.lane - 1 && (fromFast || chance(0.45))) {
       const g = this.laneGaps(v, v.lane - 1, player);
-      if (g.ahead > 55 && this.safeLane(v, v.lane - 1, player)) this.startLaneChange(v, v.lane - 1, signalled, player);
+      if (g.ahead > (fromFast ? 30 : 55) && this.safeLane(v, v.lane - 1, player)) this.startLaneChange(v, v.lane - 1, signalled, player);
     }
   }
 

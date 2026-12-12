@@ -119,10 +119,10 @@ export class Sfx {
     if (!ctx) return;
     const t = ctx.currentTime;
     const kmh = speed * 3.6;
-    const gears = kind === 'four' ? [0, 55, 90, 125, 160, 195, 999] : [0, 35, 60, 88, 999];
+    const gears = kind === 'four' ? [0, 45, 75, 105, 135, 165, 999] : [0, 35, 60, 88, 999];
     let g = 1;
     while (kmh > gears[g] && g < gears.length - 1) g++;
-    const lo = gears[g - 1], hi = Math.min(gears[g], kind === 'four' ? 240 : 140);
+    const lo = gears[g - 1], hi = Math.min(gears[g], kind === 'four' ? 205 : 145);
     const inGear = Math.max(0, Math.min(1, (kmh - lo * 0.75) / (hi - lo * 0.75)));
     const rpm = kind === 'four' ? 3500 + inGear * 9000 : 3000 + inGear * 6500;
     let f = kind === 'four' ? rpm / 60 : rpm / 120;

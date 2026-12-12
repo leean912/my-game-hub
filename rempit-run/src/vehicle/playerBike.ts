@@ -34,7 +34,7 @@ export const bikeTuning = {
   /** How fast the steering builds up while you hold A/D (per second; full lock after 1/this s). */
   steerRamp: 5,
   /** Superman: extra top speed (km/h), and how much of your steering is left (0..1). */
-  supermanKmh: 10,
+  supermanKmh: 20,
   supermanSteer: 0.45,
   /** Balance regained per second while riding clean. */
   balanceRecover: 16,

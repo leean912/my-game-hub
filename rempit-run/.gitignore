@@ -1,0 +1,9 @@
+node_modules
+dist
+.DS_Store
+*.local
+.env
+.env.*
+# Voice generator: Kokoro clip cache and previews (the generated public/voices/ is committed)
+tools/voices/.cache/
+tools/voices/preview.wav

@@ -6,6 +6,7 @@ games, each game lives under its own path.
 | Game | Path | What it is |
 |---|---|---|
 | [Parking Rush](sri-petaling-parking/) | `/parking-rush/` | 3D parking game on real Sri Petaling and SS15 streets: find one of the last free bays before the snatchers, past double-parkers, bay savers, motorbikes and jams. Three.js + Rapier + Vite. |
+| [Rempit Run](rempit-run/) | `/rempit-run/` | Satirical motorbike run from Seremban to KL on the highway: points for flashing and honking at lane-changers, lane splitting, knocking off mirrors, kicking doors, shouting and speed. Three lives, road rage, rain, toll plazas. Three.js + Vite. |
 
 ## Layout
 
@@ -14,6 +15,7 @@ games.json              the list of games (shown as cards on the hub page, built
 hub/index.html          the hub page (cards go where <!-- GAMES --> is); hub/thumbs/ has the card pictures
 scripts/build-hub.mjs   builds every game and the hub page into dist/
 sri-petaling-parking/   Parking Rush (its own package.json, README, tests)
+rempit-run/             Rempit Run (its own package.json, README, tests)
 wrangler.jsonc          Cloudflare: serve dist/ as a static site
 ```
 

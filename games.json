@@ -13,5 +13,20 @@
       "Keyboard"
     ],
     "status": "Prototype"
+  },
+  {
+    "slug": "rempit-run",
+    "dir": "rempit-run",
+    "title": "Rempit Run",
+    "tagline": "Seremban to KL on a kapcai, scoring points for every bad habit",
+    "description": "47 km of the Seremban–KL highway, compressed. Flash and honk cars out of their lane changes, lane split between lorries, knock off side mirrors, kick doors and shout at everyone. Three lives, road rage, rain under the flyovers, and a toll plaza at the end. Satire: don't do any of this.",
+    "thumb": "thumbs/rempit-run.jpg",
+    "thumbAlt": "A motorcyclist squeezing between a lorry and a car on a highway lined with oil palms, shouting \"Woi, laju sikit!\"",
+    "tags": [
+      "3D",
+      "Riding",
+      "Keyboard"
+    ],
+    "status": "Prototype"
   }
 ]

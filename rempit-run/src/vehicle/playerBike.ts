@@ -5,11 +5,17 @@ import { buildBikeRig, poseRider, type BikeRig } from './bikeMesh.ts';
 import { BIKES, type BikeSpec } from './bikes.ts';
 import type { RiderLook } from './carMesh.ts';
 
-// Your bike. Arcade handling in road coordinates (s along the road, x across
-// it, + = left): throttle and brake change the speed, steering changes how fast
-// you move across the lanes, and the lean you see comes from that sideways
-// acceleration plus the bend of the road. Bends push you wide unless you steer
-// into them.
+// Your bike, tracked in road coordinates (s along the road, x across it, + =
+// left) but steered like a real one: it has a heading, A/D turn it, and it only
+// ever goes where it's pointing. Let go and it stops turning and holds that
+// heading, so nothing steers for you: where the road bends you lean into it
+// yourself, or ride straight on into the barrier. The lean you see is what that
+// turn needs (speed × turn rate). The keys are on/off, so the steering eases in:
+// a tap is a small turn, holding the key turns harder.
+//
+// Superman (Space, on any bike): lie flat on the bike with both legs stretched
+// out behind. Less wind, so a higher top speed, but steering from up on the
+// tank is heavy, and with your legs out back you can't kick anyone.
 //
 // Balance (0-100) is what keeps you on: every knock (a mirror, a kick that
 // bounces back, a pothole, a tyre strip, a scrape) takes some and sets off a
@@ -20,15 +26,16 @@ export interface BikeControls {
   brake: number;
   /** +1 = left, -1 = right. */
   steer: number;
-  /** Superman tuck (Shift), on bikes that have one. */
-  tuck: boolean;
 }
-export const NO_CONTROLS: BikeControls = { throttle: 0, brake: 0, steer: 0, tuck: false };
+export const NO_CONTROLS: BikeControls = { throttle: 0, brake: 0, steer: 0 };
 
 /** Live tuning (the debug panel's sliders). */
 export const bikeTuning = {
-  /** How strongly bends push you wide (s, the bigger the wider). */
-  curveDrift: 0.12,
+  /** How fast the steering builds up while you hold A/D (per second; full lock after 1/this s). */
+  steerRamp: 5,
+  /** Superman: extra top speed (km/h), and how much of your steering is left (0..1). */
+  supermanKmh: 10,
+  supermanSteer: 0.45,
   /** Balance regained per second while riding clean. */
   balanceRecover: 16,
   /** Seconds lying on the road after a crash. */
@@ -36,6 +43,13 @@ export const bikeTuning = {
 };
 
 const KICK_TIME = 0.45;
+/** A crashed bike slides on in a straight line, so bends carry it wide. */
+const CRASH_DRIFT = 0.12;
+/** How much of the real lean for a turn you see (less is calmer), and how quickly it follows. */
+const LEAN_LOOK = 0.75;
+const LEAN_RATE = 6;
+/** The furthest the bike can point away from the road's direction (rad). */
+const HEADING_MAX = 0.6;
 const RIDER_LOOK: RiderLook = { skin: 0xc68a5e, shirt: 0xf2c14e, pants: 0x1f2a44, helmet: 0xf2f2f2 };
 
 export interface Kick { side: 1 | -1; t: number; resolved: boolean }
@@ -55,14 +69,18 @@ export class PlayerBike {
   s = 0;
   x = laneX(0);
   v = 0;
-  vx = 0;
+  /** Heading relative to the road (rad, + = pointing left of it). */
+  psi = 0;
+  /** How fast you're turning (rad/s, + = left). */
+  omega = 0;
   lean = 0;
   yaw = 0;
   balance = 100;
   wobble = 0;
   private wobbleT = 0;
-  /** 0..1 how far into the superman tuck. */
-  tuckAmt = 0;
+  /** Superman on (Space toggles it), and 0..1 how far into the pose. */
+  superman = false;
+  superAmt = 0;
   throttle = 0;
   kick: Kick | null = null;
   state: 'riding' | 'down' = 'riding';
@@ -75,8 +93,10 @@ export class PlayerBike {
   headYaw = 0;
   /** Seconds since the last knock (balance only comes back after a moment). */
   private sinceJolt = 9;
-  private latAcc = 0;
-  private prevVx = 0;
+  /** The steering after easing in (-1..1). */
+  private steerIn = 0;
+  /** Sideways slide of the bike on its side after a crash (m/s). */
+  private slideVx = 0;
   private prev = { s: 0, x: 0, lean: 0, yaw: 0 };
   crash: Crash | null = null;
   private scene: THREE.Object3D | null;
@@ -104,14 +124,15 @@ export class PlayerBike {
     this.s = s;
     this.x = x;
     this.v = v;
-    this.vx = 0;
+    this.psi = this.omega = this.steerIn = this.slideVx = 0;
     this.lean = this.yaw = 0;
     this.balance = 100;
     this.wobble = 0;
     this.kick = null;
     this.state = 'riding';
     this.crash = null;
-    this.tuckAmt = 0;
+    this.superman = false;
+    this.superAmt = 0;
     if (this.rig.rider.parent !== this.rig.lean) this.rig.lean.add(this.rig.rider);
     this.rig.rider.position.set(0, 0, 0);
     this.rig.rider.rotation.set(0, 0, 0);
@@ -119,8 +140,29 @@ export class PlayerBike {
   }
 
   get kmh() { return this.v * 3.6; }
-  get hasTuck() { return this.spec.tuckKmh > this.spec.topKmh; }
-  get topSpeed() { return lerp(this.spec.topKmh, this.spec.tuckKmh, this.tuckAmt) / 3.6; }
+
+  /** Sideways speed across the road (m/s, + = left). */
+  get vx() { return this.state === 'down' ? this.slideVx : this.v * Math.sin(this.psi); }
+  /** Knocked sideways (a scrape, a bounce off a lorry or the rail): the bike ends up pointing that way. */
+  set vx(val: number) {
+    if (this.state === 'down') this.slideVx = val;
+    else this.psi = Math.asin(clamp(val / Math.max(this.v, 2), -HEADING_MAX, HEADING_MAX));
+  }
+
+  /** The fastest you can turn right now (rad/s): sharp at walking pace, limited by grip at speed. */
+  turnMax() {
+    const g = this.spec.turnG * (0.55 + 0.45 * this.grip);
+    const heavy = lerp(1, bikeTuning.supermanSteer, this.superAmt);
+    return Math.min(this.spec.turnRate, g / Math.max(this.v, 0.5)) * clamp(this.v / 2, 0, 1) * heavy;
+  }
+  get topSpeed() { return (this.spec.topKmh + bikeTuning.supermanKmh * this.superAmt) / 3.6; }
+
+  /** Space: into the superman, or back up. Returns whether you're in it now. */
+  toggleSuperman(): boolean {
+    if (this.state !== 'riding' || this.kick) return this.superman;
+    this.superman = !this.superman;
+    return this.superman;
+  }
 
   savePrev() {
     this.prev.s = this.s;
@@ -140,7 +182,7 @@ export class PlayerBike {
 
   /** Swing a leg out to the left (+1) or right (-1). Returns false if you can't right now. */
   startKick(side: 1 | -1): boolean {
-    if (this.state !== 'riding' || this.kick || this.tuckAmt > 0.5) return false;
+    if (this.state !== 'riding' || this.kick || this.superAmt > 0.2) return false; // legs out back: no kicking
     this.kick = { side, t: 0, resolved: false };
     return true;
   }
@@ -152,13 +194,15 @@ export class PlayerBike {
   /** Off the bike: the rider is thrown, the bike slides. */
   startCrash() {
     if (this.state !== 'riding') return;
+    const vx = this.vx;
     this.state = 'down';
     this.downT = 0;
     this.kick = null;
-    const side = this.lean !== 0 ? Math.sign(this.lean) : this.vx >= 0 ? 1 : -1;
+    const side = this.lean !== 0 ? Math.sign(this.lean) : vx >= 0 ? 1 : -1;
+    this.slideVx = vx;
     this.crash = {
       rs: this.s, rx: this.x, ry: this.rig.seat.y,
-      vs: this.v * 0.8, vxr: this.vx * 0.8 + side * 1.5, vy: 2.5 + Math.min(4, this.v * 0.08),
+      vs: this.v * 0.8, vxr: vx * 0.8 + side * 1.5, vy: 2.5 + Math.min(4, this.v * 0.08),
       rot: new THREE.Euler(0, 0, 0, 'YXZ'),
       spin: new THREE.Vector3(4 + Math.random() * 6, (Math.random() - 0.5) * 6, side * (3 + Math.random() * 4)),
       side,
@@ -177,9 +221,8 @@ export class PlayerBike {
     this.invuln = Math.max(0, this.invuln - dt);
     this.sinceJolt += dt;
 
-    // Tuck: only on bikes that have one, and not while kicking.
-    const wantTuck = c.tuck && this.hasTuck && !this.kick;
-    this.tuckAmt = clamp(this.tuckAmt + (wantTuck ? 3 : -4) * dt, 0, 1);
+    // Into the superman (or back up), over a third of a second or so.
+    this.superAmt = clamp(this.superAmt + (this.superman ? 2.8 : -3.5) * dt, 0, 1);
 
     // Along the road.
     const vtop = this.topSpeed * 1.02;
@@ -190,28 +233,26 @@ export class PlayerBike {
     if (!c.throttle && !c.brake) a -= 0.5 + this.v * 0.012; // engine braking
     a -= 0.12 + this.v * this.v * 0.00012; // drag
     a -= 9.81 * f.grade * 0.6;
-    if (this.v > this.topSpeed * 1.05) a -= 2; // came out of the tuck: settle back
+    if (this.v > this.topSpeed * 1.05) a -= 2; // came out of the superman: settle back
     this.v = Math.max(0, this.v + a * dt);
 
-    // Across it.
-    const speedK = clamp(this.v / 9, 0.25, 1);
-    const latMax = spec.latMax * speedK * (1 - 0.3 * this.tuckAmt);
-    const target = c.steer * latMax;
-    const resp = spec.latResponse * (0.45 + 0.55 * this.grip);
-    this.vx += (target - this.vx) * (1 - Math.exp(-resp * dt));
+    // Steering: ease it in (and let go, or swap sides, quicker), then turn.
+    const ramp = (c.steer === 0 || c.steer * this.steerIn < 0 ? bikeTuning.steerRamp * 2 : bikeTuning.steerRamp) * lerp(1, 0.6, this.superAmt);
+    this.steerIn += clamp(c.steer - this.steerIn, -ramp * dt, ramp * dt);
+    this.omega = this.steerIn * this.turnMax();
+    // Move where the bike points. The road turning under you changes your heading
+    // relative to it (ride straight on and a bend takes the road away from you).
+    const sDot = (this.v * Math.cos(this.psi)) / (1 - f.k * this.x);
+    this.psi = clamp(this.psi + (this.omega - f.k * sDot) * dt, -HEADING_MAX, HEADING_MAX);
     // Wobble shakes you sideways.
     this.wobbleT += dt;
-    this.vx += Math.sin(this.wobbleT * 9.5) * this.wobble * 2.2 * dt;
-    const vCurve = -f.k * this.v * this.v * bikeTuning.curveDrift;
-    this.x += (this.vx + vCurve) * dt;
+    this.x += (this.v * Math.sin(this.psi) + Math.sin(this.wobbleT * 9.5) * this.wobble * 0.35) * dt;
+    this.s += sDot * dt;
 
-    // What you see: lean from sideways acceleration plus the bend; yaw from sideways speed.
-    const acc = (this.vx - this.prevVx) / dt;
-    this.prevVx = this.vx;
-    this.latAcc = damp(this.latAcc, acc, 10, dt);
-    const leanTarget = Math.atan((this.latAcc * 1.3 + f.k * this.v * this.v) / 9.81);
-    this.lean = clamp(damp(this.lean, leanTarget, 9, dt), -0.75, 0.75) + Math.sin(this.wobbleT * 11) * this.wobble * 0.05;
-    this.yaw = Math.atan2(this.vx + vCurve, Math.max(this.v, 3));
+    // What you see: the lean that turn needs (toned down), and the bike pointing where it's going.
+    const leanTarget = Math.atan((this.v * this.omega) / 9.81) * LEAN_LOOK;
+    this.lean = clamp(damp(this.lean, leanTarget, LEAN_RATE, dt), -0.75, 0.75) + Math.sin(this.wobbleT * 11) * this.wobble * 0.05;
+    this.yaw = this.psi;
 
     // Balance comes back while you ride clean (slower in the rain).
     if (this.sinceJolt > 0.4) this.balance = Math.min(100, this.balance + bikeTuning.balanceRecover * (0.6 + 0.4 * this.grip) * dt);
@@ -223,7 +264,6 @@ export class PlayerBike {
       if (this.kick.t > KICK_TIME) this.kick = null;
     }
     this.headYaw = damp(this.headYaw, 0, 2.5, dt);
-    this.s += this.v * dt;
   }
 
   private updateCrash(dt: number, k: number) {
@@ -231,9 +271,9 @@ export class PlayerBike {
     this.downT += dt;
     // The bike slides on its side and stops.
     this.v = Math.max(0, this.v - 7 * dt);
-    this.vx *= Math.exp(-2 * dt);
+    this.slideVx *= Math.exp(-2 * dt);
     this.s += this.v * dt;
-    this.x += (this.vx - k * this.v * this.v * bikeTuning.curveDrift) * dt;
+    this.x += (this.slideVx - k * this.v * this.v * CRASH_DRIFT) * dt;
     this.lean = damp(this.lean, cr.side * 1.42, 8, dt);
     this.yaw = damp(this.yaw, cr.side * 0.6, 2, dt);
     // The rider: thrown up and forward, tumbles, lands, slides.
@@ -268,13 +308,13 @@ export class PlayerBike {
     r.root.position.set(p.x, p.y, p.z);
     r.root.rotation.set(-Math.atan(f.grade), f.h + lerp(this.prev.yaw, this.yaw, alpha), 0, 'YXZ');
     r.lean.rotation.z = -lerp(this.prev.lean, this.lean, alpha);
-    // Wheels spin, front wheel turns a little with the sideways speed.
+    // Wheels spin; the front wheel turns with the steering (most at low speed).
     const spin = (this.s / 0.3) % (Math.PI * 2);
     for (const w of r.wheels) w.rotation.x = spin;
-    r.fork.rotation.y = clamp(this.vx * 0.05, -0.25, 0.25);
+    r.fork.rotation.y = this.state === 'riding' ? clamp((1.3 * this.omega) / Math.max(this.v, 2), -0.4, 0.4) : 0;
     if (this.state === 'riding') {
-      const pitch = 0.32 + this.tuckAmt * 0.85 + (this.spec.id === 'bigbike' ? 0.25 : 0);
-      poseRider(r, pitch, this.kick?.side ?? 0, this.kickOut, this.headYaw);
+      const pitch = 0.32 + (this.spec.id === 'bigbike' ? 0.25 : 0);
+      poseRider(r, pitch, this.kick?.side ?? 0, this.kickOut, this.headYaw, this.superAmt);
       // Blink while you can't be hurt (just back on the bike).
       r.root.visible = this.invuln <= 0 || Math.floor(time * 10) % 2 === 0;
     } else if (this.crash) {

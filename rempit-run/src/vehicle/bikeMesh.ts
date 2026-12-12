@@ -3,7 +3,8 @@ import { GLASS_MAT, TRIM_MAT, TYRE_MAT, WHEEL_GEO, boxPart, lightMat, riderMat, 
 import type { BikeId } from './bikes.ts';
 
 // Your bike and rider, with the joints the game moves: the whole thing leans,
-// the front wheel steers, the rider tucks (Shift), kicks out sideways (Q/E),
+// the front wheel steers, the rider goes superman (Space: lies flat on the bike
+// with both legs stretched out straight behind), kicks out sideways (Q/E),
 // turns his head to shout, and comes off in a crash.
 //
 // Origin on the ground under the middle of the bike, nose toward +Z, +X = left.
@@ -17,18 +18,22 @@ export interface BikeRig {
   /** Front fork (turns a little with the steering). */
   fork: THREE.Group;
   rider: THREE.Group;
-  /** Pivots at the hips: forward for the tuck. */
+  /** Pivots at the hips: forward, and flat on the bike in the superman. */
   torso: THREE.Group;
   head: THREE.Group;
-  /** Hip pivots: [left (+X), right]. Swing out sideways to kick. */
+  /** Hip pivots: [left (+X), right]. Swing out sideways to kick, back for the superman. */
   legs: THREE.Group[];
+  /** Knee pivots (same order): straighten the leg for the superman. */
+  knees: THREE.Group[];
+  /** Shoulder pivot: the arms keep reaching for the handlebar however far the torso goes down. */
+  arms: THREE.Group;
   headLamp: THREE.MeshStandardMaterial;
   tailLamp: THREE.MeshStandardMaterial;
   /** Where the rider sits (for the crash: the rider is lifted off and thrown from here). */
   seat: THREE.Vector3;
 }
 
-const SEAT_H: Record<BikeId, number> = { kapcai: 0.8, scooter: 0.76, bigbike: 0.84 };
+const SEAT_H: Record<BikeId, number> = { kapcai: 0.8, bigbike: 0.84 };
 
 export function buildBikeRig(id: BikeId, color: number, look: RiderLook): BikeRig {
   const root = new THREE.Group();
@@ -39,9 +44,9 @@ export function buildBikeRig(id: BikeId, color: number, look: RiderLook): BikeRi
   const headLamp = lightMat(0xdddddd, 0xfff4d0);
   const tailLamp = lightMat(0x7a0d0d, 0xff1a1a);
   const seatH = SEAT_H[id];
-  const wheelR = id === 'scooter' ? 0.25 : id === 'bigbike' ? 0.33 : 0.3;
-  const wb = id === 'bigbike' ? 0.72 : id === 'scooter' ? 0.64 : 0.66; // half wheelbase
-  const tyreW = id === 'bigbike' ? 0.19 : id === 'scooter' ? 0.13 : 0.1;
+  const wheelR = id === 'bigbike' ? 0.33 : 0.3;
+  const wb = id === 'bigbike' ? 0.72 : 0.66; // half wheelbase
+  const tyreW = id === 'bigbike' ? 0.19 : 0.1;
 
   const fork = new THREE.Group();
   fork.position.set(0, 0, wb);
@@ -70,15 +75,6 @@ export function buildBikeRig(id: BikeId, color: number, look: RiderLook): BikeRi
       boxPart(chrome, 0.08, 0.08, 0.7, -0.19, 0.38, -0.36, 0.12),    // the loud exhaust
       boxPart(TRIM_MAT, 0.12, 0.28, 0.42, 0, 0.42, -0.08),           // engine
     );
-  } else if (id === 'scooter') {
-    lean.add(
-      boxPart(paint, 0.42, 0.62, 0.18, 0, 0.66, wb - 0.16, -0.18),   // front apron
-      boxPart(paint, 0.4, 0.08, 0.56, 0, 0.34, 0.08),                // floorboard
-      boxPart(paint, 0.44, 0.38, 0.74, 0, 0.56, -0.38),              // fat rear body
-      boxPart(TRIM_MAT, 0.34, 0.1, 0.62, 0, seatH, -0.34),           // seat
-      boxPart(chrome, 0.36, 0.2, 0.3, 0, 1.0, wb + 0.04),            // the shopping basket
-      boxPart(TRIM_MAT, 0.1, 0.16, 0.5, -0.17, 0.3, -0.45),          // muffler
-    );
   } else {
     lean.add(
       boxPart(paint, 0.46, 0.5, 0.42, 0, 0.84, wb - 0.08, -0.3),     // front fairing
@@ -95,7 +91,7 @@ export function buildBikeRig(id: BikeId, color: number, look: RiderLook): BikeRi
     boxPart(chrome, 0.05, 0.62, 0.05, 0.08, wheelR + 0.32, -0.05, -0.3),
     boxPart(chrome, 0.05, 0.62, 0.05, -0.08, wheelR + 0.32, -0.05, -0.3),
     boxPart(TRIM_MAT, id === 'bigbike' ? 0.62 : 0.7, 0.05, 0.05, 0, id === 'bigbike' ? 0.98 : 1.04, -0.2),
-    boxPart(headLamp, 0.18, 0.12, 0.04, 0, id === 'scooter' ? 0.9 : 0.88, 0.1),
+    boxPart(headLamp, 0.18, 0.12, 0.04, 0, 0.88, 0.1),
   );
   lean.add(boxPart(tailLamp, 0.18, 0.08, 0.04, 0, 0.78, -wb - 0.26));
 
@@ -106,27 +102,35 @@ export function buildBikeRig(id: BikeId, color: number, look: RiderLook): BikeRi
   const rider = new THREE.Group();
   lean.add(rider);
   const hipY = seatH + 0.08, hipZ = -0.24;
-  const legs: THREE.Group[] = [];
+  const legs: THREE.Group[] = [], knees: THREE.Group[] = [];
   for (const sx of [1, -1]) {
     const leg = new THREE.Group();
     leg.position.set(0.13 * sx, hipY, hipZ);
-    leg.add(
-      boxPart(pants, 0.15, 0.15, 0.46, 0, -0.02, 0.2),          // thigh, forward
-      boxPart(pants, 0.13, 0.44, 0.13, 0.04 * sx, -0.28, 0.42), // shin, down to the peg
-      boxPart(TRIM_MAT, 0.12, 0.08, 0.24, 0.04 * sx, -0.5, 0.48), // selipar, naturally
+    leg.add(boxPart(pants, 0.15, 0.15, 0.46, 0, -0.02, 0.2)); // thigh, forward
+    const knee = new THREE.Group();
+    knee.position.set(0.04 * sx, -0.02, 0.42);
+    knee.add(
+      boxPart(pants, 0.13, 0.44, 0.13, 0, -0.26, 0),        // shin, down to the peg
+      boxPart(TRIM_MAT, 0.12, 0.08, 0.24, 0, -0.48, 0.06),  // selipar, naturally
     );
+    leg.add(knee);
     rider.add(leg);
     legs.push(leg);
+    knees.push(knee);
   }
   const torso = new THREE.Group();
   torso.position.set(0, hipY, hipZ);
   rider.add(torso);
   torso.add(boxPart(jacket, 0.4, 0.56, 0.25, 0, 0.28, 0));
   if (id === 'kapcai') torso.add(boxPart(shirt, 0.3, 0.2, 0.02, 0, 0.42, -0.135)); // the shirt shows at the back
+  const SHOULDER_Y = 0.5;
+  const arms = new THREE.Group();
+  arms.position.set(0, SHOULDER_Y, 0);
+  torso.add(arms);
   for (const sx of [1, -1]) {
-    torso.add(
-      boxPart(jacket, 0.11, 0.11, 0.42, 0.24 * sx, 0.44, 0.2, 0.35),
-      boxPart(skin, 0.09, 0.09, 0.32, 0.27 * sx, 0.34, 0.5, 0.2),
+    arms.add(
+      boxPart(jacket, 0.11, 0.11, 0.42, 0.24 * sx, 0.44 - SHOULDER_Y, 0.2, 0.35),
+      boxPart(skin, 0.09, 0.09, 0.32, 0.27 * sx, 0.34 - SHOULDER_Y, 0.5, 0.2),
     );
   }
   const head = new THREE.Group();
@@ -140,19 +144,38 @@ export function buildBikeRig(id: BikeId, color: number, look: RiderLook): BikeRi
       : boxPart(GLASS_MAT, 0.24, 0.1, 0.02, 0, 0.12, 0.19),
   );
   root.traverse((o) => { if ((o as THREE.Mesh).isMesh) o.castShadow = true; });
-  return { root, lean, wheels, fork, rider, torso, head, legs, headLamp, tailLamp, seat: new THREE.Vector3(0, hipY, hipZ) };
+  return { root, lean, wheels, fork, rider, torso, head, legs, knees, arms, headLamp, tailLamp, seat: new THREE.Vector3(0, hipY, hipZ) };
 }
 
-/** Set the rider's pose: forward lean of the torso (rad), kick (−1 right .. +1 left, 0..1 out), head turn (rad). */
-export function poseRider(r: BikeRig, torsoPitch: number, kickSide: number, kickOut: number, headYaw: number) {
-  r.torso.rotation.x = torsoPitch;
+const smooth = (a: number, b: number, t: number) => { const x = Math.min(1, Math.max(0, (t - a) / (b - a))); return x * x * (3 - 2 * x); };
+
+/** The superman: chest down on the seat and tank, legs straight out behind and lifted a little. */
+const SUPERMAN_PITCH = 1.42;
+const SUPERMAN_HIP = Math.PI + 0.18;
+
+/**
+ * Set the rider's pose: forward lean of the torso (rad), kick (−1 right .. +1 left, 0..1 out), head turn (rad),
+ * and how far into the superman (0..1): the legs swing back off the pegs and straighten, the body goes flat.
+ */
+export function poseRider(r: BikeRig, torsoPitch: number, kickSide: number, kickOut: number, headYaw: number, superman = 0) {
+  const pitch = torsoPitch + (SUPERMAN_PITCH - torsoPitch) * smooth(0, 0.7, superman);
+  r.torso.rotation.x = pitch;
+  // Lying down, the rider slides back a little and drops onto the seat.
+  r.torso.position.z = r.seat.z - 0.12 * superman;
+  r.torso.position.y = r.seat.y - 0.06 * superman;
   for (let i = 0; i < 2; i++) {
     const sx = i === 0 ? 1 : -1;
     const kicking = kickSide === sx ? kickOut : 0;
-    // Swing the leg out sideways and straighten it.
-    r.legs[i].rotation.set(-kicking * 0.5, 0, sx * kicking * 1.25);
+    // Kick: swing the leg out sideways. Superman: swing it back (down past the peg,
+    // then up behind) and straighten the knee once it's clear of the bike.
+    r.legs[i].rotation.set(-kicking * 0.5 + SUPERMAN_HIP * smooth(0, 1, superman), 0, sx * kicking * 1.25 + sx * 0.06 * superman);
+    r.legs[i].position.z = r.seat.z - 0.12 * superman;
+    r.legs[i].position.y = r.seat.y - 0.06 * superman;
+    r.knees[i].rotation.x = -Math.PI / 2 * smooth(0.45, 1, superman);
   }
-  r.head.rotation.y = headYaw;
+  // Still holding the bars, and still looking down the road.
+  r.arms.rotation.x = -(pitch - torsoPitch) - 0.95 * smooth(0, 0.7, superman);
+  r.head.rotation.set(-(pitch - torsoPitch) * 0.85, headYaw, 0, 'YXZ');
 }
 
 /** A rider standing next to his parked bike under a flyover, in a raincoat. */

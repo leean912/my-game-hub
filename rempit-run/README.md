@@ -35,12 +35,15 @@ Deployed as part of the Malaysia Game Hub at `/rempit-run/` (see the README at t
 2. **Lane splitting** between two vehicles: points for every metre you gain on them; ×2 for a gap under 1 m, ×3 under
    0.5 m, ×2 again next to a lorry.
 3. **Side mirrors:** clip one off with your handlebar, or kick it (level with the front doors): +250.
-4. **Shout** at someone (**Space**): +50, less each time at the same car. Some shout back, some start raging.
+4. **Shout** at someone (**T**): +50, less each time at the same car. Some shout back, some start raging.
 5. **Speed:** distance points ×0.5 from 60 km/h, ×1.5 over 110, ×2 over 130, ×3 over 160 (capped by your bike).
+   Go **superman** (**Space**) for +10 km/h: flat on the bike, legs straight out behind. Steering goes heavy (less
+   than half), and with your legs out back you can't kick.
 6. **Kick** a car (**Q** left, **E** right): +150 and a dent. Lorries, tankers and buses just bounce you off.
 7. **Don't fall off:** knocks cost balance; at zero, or hitting something hard, you're off. Three lives.
 
-Smaller ones: shaving past a car (near miss) +50; honking or flashing a slow car in your lane until it moves over +50.
+Smaller ones: shaving past a car (near miss) +50; honking or flashing a slow car in your lane until it moves over +50
+(a lane hogger won't: it taps its brakes at you, or answers back).
 
 Every stunt raises the **combo** (×1.5, ×2 … up to ×8) for 4.5 s; crawling under 60 km/h or crashing ends it. Annoy a
 driver enough and they **rage**: they chase you, tailgate, swerve and honk. Get 150 m clear for +500. Riding clean
@@ -51,16 +54,21 @@ course), plus a time bonus and 500 per life left.
 
 | Bike | |
 |---|---|
-| Kapcai | Underbone 110, jacket worn backwards. 120 km/h, 134 in the superman tuck (Shift). Narrow and nimble: the lane-splitting king. Speed points up to ×2 |
-| Skuter Mak | Your mother's scooter with the basket. 96 km/h, very steady, shouts score ×1.5 |
-| Big Bike | 230 km/h and speed points up to ×3, but wide and twitchy between the cars |
+| Kapcai | Underbone 110, jacket worn backwards. 120 km/h (130 in superman). Narrow and nimble: the lane-splitting king. Speed points up to ×2 |
+| Big Bike | 230 km/h (240 in superman) and speed points up to ×3, but wide and twitchy between the cars |
 
 | Ride | |
 |---|---|
 | 1. Pagi Hari Biasa | Weekday morning, a shower around Nilai |
 | 2. Petang Hujan | The afternoon storm all the way, riders sheltering under every flyover |
 | 3. Balik KL Lepas Raya | Post-Raya jam, stop-go for kilometres, no lorries: lane-splitting heaven |
-| 4. Malam Jumaat | Friday night: faster traffic, short fuses, lorry convoys, rain near Kajang |
+| 4. Malam Jumaat | Friday night: faster traffic, short fuses, lorry convoys, rain near Kajang. Everyone drives with their lights on: tail lights going away, headlights coming at you, beams on the road |
+
+The fast lane is the right one, by the median. Most cars in it cruise at about 110 km/h; the other two lanes are
+slower (the left one slowest, with the lorries). Now and then a **speeder** comes up the fast lane from behind at
+130-160, sits on the tail of whatever is in the way and flashes it (you too) until it moves over, and every couple of
+minutes there's a **lane hogger**: well under 110 in the fast lane, and it never moves over, however much it's
+flashed. The traffic queues behind it and undertakes on the left.
 
 Also on the road: debris, potholes and gravel, road works closing a lane (cones +10 each), riders in raincoats under
 the flyovers (they'll tell you what they think), and the R&R across the median.
@@ -71,31 +79,34 @@ the flyovers (they'll tell you what they think), and the R&R across the median.
 |---|---|
 | W / ↑ | Throttle |
 | S / ↓ | Brake |
-| A D / ← → | Lean across the lanes |
-| Shift | Superman tuck (kapcai: higher top speed, no kicking) |
+| A D / ← → | Steer. Nothing steers for you: let go and the bike holds its heading, so lean into the bends yourself |
+| Space | Superman: lie flat, legs out behind (+10 km/h, heavy steering, no kicking). Space again to sit up |
 | F | Flash your headlight |
 | H | Horn (hold it: it counts as another honk every 0.9 s) |
 | Q / E | Kick left / right |
-| Space | Shout |
+| T | Shout |
 | C | Chase / helmet camera |
 | R | Look back: tap to switch, hold to glance |
 | Esc | Pause |
 | G | Debug panel (bike tuning, god mode, jump to a km, fps) |
-| 1 2 3 / Enter | Pick a bike |
+| 1 2 / Enter | Pick a bike |
 | 1 2 3 4 / Enter | Pick a ride (Esc goes back to the bikes) |
 | R / N / M | On the result: ride again / next ride / menu |
 
 ## Voices
 
-People's lines (all in `src/game/lines.ts`, in Manglish) are meant to be spoken with recorded voices made by Kokoro
-TTS, the same pipeline as Parking Rush. They haven't been recorded yet (the model couldn't be downloaded where this
-was built), so for now everyone babbles and the words show in the speech bubbles. To record them, on a machine that
-can download the Kokoro model from Hugging Face:
+Every line people say (all in `src/game/lines.ts`, in Manglish) is spoken with a recorded voice made by Kokoro TTS,
+the same pipeline as Parking Rush: two women's and two men's voices for other road users, one for you, pre-rendered
+into `public/voices/` (one MP3 per voice plus `voices.json`). Kokoro has no Malay, so the tool turns Malay words into
+phonemes itself (see the top of `tools/voices/make-voices.ts`). `npm test` fails if any line has no recording.
+
+After adding or changing a line, record again (only new or changed lines are generated):
 
 ```bash
 cd tools/voices
-npm install
+npm install                  # once (downloads the Kokoro model, ~90 MB, on the first run)
 node make-voices.ts          # writes public/voices/*.mp3 and voices.json; the game picks them up
+node make-voices.ts --dry    # print how every line will be pronounced, without generating anything
 ```
 
 ## Code map
@@ -105,8 +116,9 @@ node make-voices.ts          # writes public/voices/*.mp3 and voices.json; the g
 | `src/route/route.ts` | The road: km markers, landmarks, the hand-drawn curve and gradients, the lanes, toll plazas, flyovers |
 | `src/world/highway.ts` | The streamed world: 100 m chunks of road, rails, land, plantations, towns, signs, flyovers, plazas, KL skyline |
 | `src/world/env.ts` | Sky, sun, fog, rain and lightning per time of day |
-| `src/vehicle/` | The three bikes (specs, models, riding physics) and the cars, lorries, tankers and buses |
-| `src/ai/traffic.ts` | Highway traffic: car-following, signalled and unsignalled lane changes, road rage |
+| `src/world/nightLights.ts` | Every vehicle's lights at night: lamp glows and headlight beams on the road (three draw calls for all of them) |
+| `src/vehicle/` | The two bikes (specs, models, riding physics) and the cars, lorries, tankers and buses |
+| `src/ai/traffic.ts` | Highway traffic: car-following, the fast lane (cruisers, speeders, lane hoggers), signalled and unsignalled lane changes, road rage |
 | `src/game/` | The rules and scoring, levels, hazards and road works, everything people say |
 | `src/ui/` | Menus, HUD, speech bubbles |
 | `scripts/smoke-test.ts` | The headless test |

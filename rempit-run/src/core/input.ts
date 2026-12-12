@@ -42,7 +42,6 @@ export class Input {
       throttle: this.isDown('KeyW', 'ArrowUp') ? 1 : 0,
       brake: this.isDown('KeyS', 'ArrowDown') ? 1 : 0,
       steer: (left ? 1 : 0) - (right ? 1 : 0),
-      tuck: this.isDown('ShiftLeft', 'ShiftRight'),
     };
   }
 }

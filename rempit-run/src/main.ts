@@ -5,6 +5,7 @@ import { CameraRig, type CamTarget } from './core/cameraRig.ts';
 import { createDebug } from './core/debug.ts';
 import { Environment } from './world/env.ts';
 import { Highway, setNight, setWet } from './world/highway.ts';
+import { NightLights } from './world/nightLights.ts';
 import { Game } from './game/game.ts';
 import { LEVELS } from './game/levels.ts';
 import { BIKES } from './vehicle/bikes.ts';
@@ -38,6 +39,9 @@ function boot() {
   // Your headlight: lights the road ahead at night and in the storm (and flares when you flash).
   const headLight = new THREE.SpotLight(0xfff0d6, 0, 120, 0.42, 0.6, 1);
   scene.add(headLight, headLight.target);
+  // At night everyone's lights are on: lamp glows and headlight pools on the road.
+  const nightLights = new NightLights();
+  scene.add(nightLights.group);
   const rig = new CameraRig(window.innerWidth / window.innerHeight);
   const input = new Input(window);
   const sfx = new Sfx();
@@ -108,6 +112,7 @@ function boot() {
     const tod = game.level.timeOfDay;
     env.setTimeOfDay(tod);
     setNight(tod === 'night');
+    nightLights.setOn(tod === 'night');
   };
 
   /** The scene behind the menu: your bike waiting at the Seremban toll plaza. */
@@ -134,7 +139,7 @@ function boot() {
       eye = p.rig.head.getWorldPosition(eyePos);
       eye.y += 0.05;
     }
-    return { x: r.position.x, y: r.position.y, z: r.position.z, heading: r.rotation.y, speed: p.v, lean: p.lean, head: 1.5 - p.tuckAmt * 0.38, eye };
+    return { x: r.position.x, y: r.position.y, z: r.position.z, heading: r.rotation.y, speed: p.v, lean: p.lean, head: 1.5 - p.superAmt * 0.6, eye };
   };
   const eyePos = new THREE.Vector3();
 
@@ -237,7 +242,8 @@ function boot() {
       }
       if (input.wasPressed('KeyQ')) game.playerKick(1);
       if (input.wasPressed('KeyE')) game.playerKick(-1);
-      if (input.wasPressed('Space')) game.playerShout();
+      if (input.wasPressed('Space')) game.playerSuperman();
+      if (input.wasPressed('KeyT')) game.playerShout();
     }
     // Horn: sounds for as long as you hold H. Held, it counts as another honk every so often.
     const horn = s === 'playing' && (input.isDown('KeyH') || input.wasPressed('KeyH'));
@@ -295,6 +301,7 @@ function boot() {
     p.rig.head.visible = !(rig.mode === 'helmet' && !rig.rear && p.state === 'riding');
     const t = camTarget();
     rig.update(dt, t);
+    nightLights.update(rig.camera.position, game.traffic, game.player, game.playerBraking);
     env.update(dt, rig.camera, t.x, t.y, t.z, game.rain);
     // The road stays wet for a while after the rain stops.
     wet += ((game.rain > 0.05 ? 1 : 0) - wet) * Math.min(1, dt * (game.rain > 0.05 ? 0.5 : 0.05));

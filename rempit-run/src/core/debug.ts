@@ -23,15 +23,16 @@ export function createDebug(o: DebugOptions) {
   for (const b of BIKES) {
     const f = bikes.addFolder(b.name);
     f.add(b, 'topKmh', 60, 300, 1).name('top km/h');
-    f.add(b, 'tuckKmh', 60, 300, 1).name('tuck km/h');
     f.add(b, 'accel', 1, 12, 0.1).name('accel m/s²');
     f.add(b, 'brake', 2, 14, 0.1).name('brake m/s²');
-    f.add(b, 'latMax', 1, 8, 0.1).name('sideways m/s');
-    f.add(b, 'latResponse', 1, 16, 0.1).name('sideways response');
+    f.add(b, 'turnRate', 0.2, 3, 0.05).name('sharpest turn rad/s');
+    f.add(b, 'turnG', 2, 15, 0.1).name('cornering grip m/s²');
     f.add(b, 'wobble', 0.3, 2, 0.05).name('knock sensitivity');
     f.close();
   }
-  bikes.add(bikeTuning, 'curveDrift', 0, 0.4, 0.01).name('drift in curves');
+  bikes.add(bikeTuning, 'steerRamp', 1, 20, 0.5).name('steering build-up /s');
+  bikes.add(bikeTuning, 'supermanKmh', 0, 40, 1).name('superman extra km/h');
+  bikes.add(bikeTuning, 'supermanSteer', 0.1, 1, 0.05).name('superman steering left');
   bikes.add(bikeTuning, 'balanceRecover', 0, 40, 1).name('balance recovery /s');
   bikes.add(bikeTuning, 'downTime', 1, 6, 0.1).name('seconds on the ground');
 
@@ -53,7 +54,7 @@ export function createDebug(o: DebugOptions) {
   gui.add(o.stats, 'drawCalls').name('draw calls').listen().disable();
   gui.add({
     copy() {
-      const text = JSON.stringify(BIKES.map(({ id, topKmh, tuckKmh, accel, brake, latMax, latResponse, wobble }) => ({ id, topKmh, tuckKmh, accel, brake, latMax, latResponse, wobble })), null, 2);
+      const text = JSON.stringify(BIKES.map(({ id, topKmh, accel, brake, turnRate, turnG, wobble }) => ({ id, topKmh, accel, brake, turnRate, turnG, wobble })), null, 2);
       console.log(text);
       navigator.clipboard?.writeText(text).catch(() => {});
     },

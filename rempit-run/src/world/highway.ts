@@ -443,7 +443,18 @@ export class Highway {
     const posts: THREE.BufferGeometry[] = [];
     const lo = () => 0.5, hi = () => 0.84;
     const runs: [number, number][] = [];
-    // Split the chunk into plain runs (no rails at the plazas or across ramps).
+    // The outer rails run the whole way, following the edge in and out of the plazas
+    // (where it narrows, riding straight on runs you into it).
+    for (const side of [1, -1]) ribbon(r, s0, s1, 5, (s) => side * (edgeAt(s) + 0.6), (s) => side * (edgeAt(s) + 0.6), lo, hi);
+    for (let s = Math.ceil(s0 / 4) * 4; s < s1; s += 4) {
+      if (plazaAt(s) < 0.01) continue;
+      const f = frameAt(s, F);
+      for (const x of [edgeAt(s) + 0.68, -edgeAt(s) - 0.68]) {
+        worldAt(s, x, P);
+        posts.push(new THREE.BoxGeometry(0.12, 0.85, 0.12).translate(P.x, f.y + 0.42, P.z));
+      }
+    }
+    // The median rails: split the chunk into plain runs (none at the plazas).
     let start = -1;
     for (let s = s0; s <= s1; s += 5) {
       const ok = plazaAt(s) < 0.01;
@@ -452,10 +463,7 @@ export class Highway {
     }
     for (const [a, b] of runs) {
       const concrete = concreteMedian((a + b) / 2);
-      for (const side of [1, -1]) {
-        ribbon(r, a, b, 5, (s) => side * (edgeAt(s) + 0.6), (s) => side * (edgeAt(s) + 0.6), lo, hi);
-        if (!concrete) ribbon(r, a, b, 5, () => side * X_MEDIAN_RAIL, () => side * X_MEDIAN_RAIL, lo, hi);
-      }
+      if (!concrete) for (const side of [1, -1]) ribbon(r, a, b, 5, () => side * X_MEDIAN_RAIL, () => side * X_MEDIAN_RAIL, lo, hi);
       for (let s = Math.ceil(a / 4) * 4; s < b; s += 4) {
         const f = frameAt(s, F);
         for (const x of concrete ? [edgeAt(s) + 0.68, -edgeAt(s) - 0.68] : [edgeAt(s) + 0.68, -edgeAt(s) - 0.68, X_MEDIAN_RAIL - 0.08, -X_MEDIAN_RAIL + 0.08]) {

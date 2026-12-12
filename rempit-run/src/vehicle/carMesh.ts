@@ -297,11 +297,34 @@ export interface LightState {
   reverse?: boolean;
   left?: boolean;
   right?: boolean;
+  /** Lights on (at night): the tail lights glow all the time, and brighter when braking. */
+  night?: boolean;
+}
+
+/** Where a vehicle's headlamps and tail lamps are (its own coordinates, nose toward +Z), for the night glow. */
+export interface LampSpots { head: THREE.Vector3[]; tail: THREE.Vector3[] }
+const LAMP_SPOTS = new Map<string, LampSpots>();
+export function lampSpots(t: CarType): LampSpots {
+  let s = LAMP_SPOTS.get(t.key);
+  if (s) return s;
+  if (t.bike) {
+    const wz = t.length / 2 - 0.3;
+    s = { head: [new THREE.Vector3(0, 0.86, wz + 0.19)], tail: [new THREE.Vector3(0, 0.76, -wz - 0.24)] };
+  } else {
+    // As in carGeos.
+    const ly = CLEARANCE + t.bodyH * 0.62, W = t.width, L = t.length;
+    s = {
+      head: [new THREE.Vector3(W * 0.3, ly, L / 2 + 0.01), new THREE.Vector3(-W * 0.3, ly, L / 2 + 0.01)],
+      tail: [new THREE.Vector3(W * 0.33, ly, -L / 2 - 0.01), new THREE.Vector3(-W * 0.33, ly, -L / 2 - 0.01)],
+    };
+  }
+  LAMP_SPOTS.set(t.key, s);
+  return s;
 }
 
 export function setLights(m: CarMesh, s: LightState) {
   m.lights.head.emissiveIntensity = s.head ?? 0.25;
-  m.lights.tail.emissiveIntensity = s.brake ? 2.2 : 0.35;
+  m.lights.tail.emissiveIntensity = s.brake ? 2.2 : s.night ? 0.9 : 0.35;
   m.lights.rev.emissiveIntensity = s.reverse ? 1.8 : 0;
   m.lights.indL.emissiveIntensity = s.left ? 2.5 : 0;
   m.lights.indR.emissiveIntensity = s.right ? 2.5 : 0;

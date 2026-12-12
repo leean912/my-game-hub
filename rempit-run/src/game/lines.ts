@@ -17,6 +17,10 @@ export const TALK = {
   raging: 0.5,
   /** A driver stuck behind you while you dawdle. */
   tailgater: 0.3,
+  /** A speeder flashing whoever is dawdling in the fast lane in front of it (only near you). */
+  speeder: 0.3,
+  /** A lane hogger answering back when it's flashed (only near you). */
+  hogger: 0.5,
   /** A rider under a flyover as you blast past in the rain. */
   shelter: 0.5,
 };
@@ -52,6 +56,10 @@ export const RAGE_LINES = ['Siap kau!', 'Berhenti tepi!', 'Aku kejar sampai KL!'
 export const GIVE_UP_LINES = ['Cis, laju gila!', 'Nasib baik kau!', 'Lain kali!'];
 /** Stuck behind you while you dawdle in their lane. */
 export const TAILGATE_LINES = ['Laju sikit!', 'Tepi la!', 'Jalan la bro!', 'Ini highway la!'];
+/** A speeder flashing whoever is in its way in the fast lane. */
+export const SPEEDER_LINES = ['Tepi! Tepi!', 'Lorong laju ni!', 'Masuk kiri la!', 'Bawa macam siput!'];
+/** A lane hogger flashed from behind, not moving over. */
+export const HOGGER_LINES = ['Saya ikut had laju!', 'Sabar la!', 'Nak cepat pergi mana?', 'Potong kiri la!'];
 /** You scraped along their side. */
 export const SCRAPED_LINES = ['Woi! Calar!', 'Buta ke?!', 'Tengok la jalan!'];
 /** Shouting back at a kick from a lorry driver. */

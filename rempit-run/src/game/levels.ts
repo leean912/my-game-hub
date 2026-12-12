@@ -10,8 +10,14 @@ export interface LevelDef {
   subtitle: string;
   /** Vehicles per lane per km of game road (1 game km = 5 real km). */
   density: number;
-  /** Cars' preferred speeds (km/h). */
+  /** Cars' preferred speeds in the slow (lower half) and middle (upper half) lanes (km/h). */
   carKmh: [number, number];
+  /** Most cars in the fast lane (on the right, by the median) cruise at about this (km/h). */
+  fastLaneKmh: number;
+  /** About every this many seconds a speeder comes up the fast lane from behind you (well over the fast-lane speed, flashing whatever is in front). */
+  speederEvery: number;
+  /** About every this many seconds a lane hogger turns up in the fast lane ahead of you (well under the speed, never moving over). */
+  hoggerEvery: number;
   /** Shares of the traffic (the rest are cars). */
   lorries: number;
   buses: number;
@@ -40,7 +46,10 @@ export const LEVELS: LevelDef[] = [
     name: 'Pagi Hari Biasa',
     subtitle: 'An ordinary weekday morning. Commuters, lorries, a quick shower around Nilai, and riders hiding under every flyover.',
     density: 9,
-    carKmh: [90, 125],
+    carKmh: [85, 108],
+    fastLaneKmh: 110,
+    speederEvery: 90,
+    hoggerEvery: 150,
     lorries: 0.14,
     buses: 0.04,
     bikes: 0.08,
@@ -59,7 +68,10 @@ export const LEVELS: LevelDef[] = [
     name: 'Petang Hujan',
     subtitle: 'The afternoon storm, all the way to KL. Spray, puddles, slippery lines, and the flyovers packed with riders waiting it out.',
     density: 10,
-    carKmh: [80, 115],
+    carKmh: [80, 105],
+    fastLaneKmh: 110,
+    speederEvery: 110,
+    hoggerEvery: 130,
     lorries: 0.16,
     buses: 0.05,
     bikes: 0.06,
@@ -79,6 +91,9 @@ export const LEVELS: LevelDef[] = [
     subtitle: 'Everyone drives back to KL on the same day. Stop-go for kilometres, lorries banned for the holiday: lane-splitting heaven.',
     density: 26,
     carKmh: [45, 75],
+    fastLaneKmh: 110,
+    speederEvery: 120,
+    hoggerEvery: 180,
     lorries: 0.02,
     buses: 0.06,
     bikes: 0.12,
@@ -97,7 +112,10 @@ export const LEVELS: LevelDef[] = [
     name: 'Malam Jumaat',
     subtitle: 'Friday night. Fewer cars but faster, lorry convoys, short fuses everywhere, and a shower near Kajang. Good luck.',
     density: 8,
-    carKmh: [100, 150],
+    carKmh: [90, 110],
+    fastLaneKmh: 110,
+    speederEvery: 50,
+    hoggerEvery: 140,
     lorries: 0.26,
     buses: 0.05,
     bikes: 0.06,

@@ -97,7 +97,7 @@ export class CameraRig {
       this.pos.set(damp(this.pos.x, this.tmp.x, 9, dt), damp(this.pos.y, this.tmp.y, 6, dt), damp(this.pos.z, this.tmp.z, 9, dt));
       this.tmp.set(t.x + fx * 7, t.y + 1.1, t.z + fz * 7);
       this.look.set(damp(this.look.x, this.tmp.x, 12, dt), damp(this.look.y, this.tmp.y, 12, dt), damp(this.look.z, this.tmp.z, 12, dt));
-      this.roll = damp(this.roll, this.rear ? 0 : t.lean * 0.35, 6, dt);
+      this.roll = damp(this.roll, this.rear ? 0 : t.lean * 0.2, 4, dt);
       cam.position.copy(this.pos);
       cam.up.set(Math.cos(t.heading) * this.roll, 1, -Math.sin(t.heading) * this.roll).normalize();
       cam.lookAt(this.look);

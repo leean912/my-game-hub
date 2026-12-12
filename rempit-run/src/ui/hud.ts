@@ -2,6 +2,7 @@ import type { Game, GameState, PopupKind } from '../game/game.ts';
 import { fmtTime, speedMult } from '../game/game.ts';
 import { LEVELS } from '../game/levels.ts';
 import { BIKES, type BikeSpec } from '../vehicle/bikes.ts';
+import { bikeTuning } from '../vehicle/playerBike.ts';
 import { FINISH_S, KM_FINISH, LANDMARKS, START_PLAZA_S, realKm, sAtKm } from '../route/route.ts';
 
 // Everything on screen that isn't the 3D world: the bike picker and level
@@ -120,7 +121,7 @@ export class Hud {
           <div><span>Handling</span><b>${pips(b.stats.handling)}</b></div>
           <div><span>Balance</span><b>${pips(b.stats.balance)}</b></div>
         </div>
-        <div class="bc-meta">Top ${b.tuckKmh > b.topKmh ? `${b.topKmh} (tuck ${b.tuckKmh})` : b.topKmh} km/h · speed points up to ×${b.speedCap}${b.shoutBonus > 1 ? ` · shouts ×${b.shoutBonus}` : ''}</div>
+        <div class="bc-meta">Top ${b.topKmh} km/h (superman ${b.topKmh + bikeTuning.supermanKmh}) · speed points up to ×${b.speedCap}</div>
         <div class="bc-stars">${'★'.repeat(got)}${'☆'.repeat(LEVELS.length * 3 - got)}</div>`;
       card.onclick = () => this.actions.chooseBike(i);
       list.appendChild(card);
@@ -223,13 +224,13 @@ export class Hud {
     setTimeout(() => el.remove(), big ? 2300 : 2000);
   }
 
-  /** Points scored: float up on the right. */
+  /** Points scored: they pop up at the bottom middle and rise as newer ones come in. */
   score(points: number, label: string) {
     const el = document.createElement('div');
     el.className = `pts${points >= 400 ? ' big' : ''}`;
     el.innerHTML = `<b>+${points.toLocaleString()}</b> ${label}`;
     this.scores.prepend(el);
-    while (this.scores.children.length > 6) this.scores.lastElementChild?.remove();
+    while (this.scores.children.length > 3) this.scores.lastElementChild?.remove();
     setTimeout(() => el.classList.add('fade'), 1400);
     setTimeout(() => el.remove(), 1900);
   }
@@ -279,8 +280,7 @@ export class Hud {
     const sm = $(h, '.spd-mult');
     sm.textContent = mult > 0 ? `pts ×${mult}` : 'too slow';
     sm.className = `spd-mult m${String(mult).replace('.', '_')}`;
-    $(h, '.tuck').classList.toggle('on', p.tuckAmt > 0.5);
-    $(h, '.tuck').classList.toggle('hidden', !p.hasTuck);
+    $(h, '.tuck').classList.toggle('on', p.superAmt > 0.5);
     // Prompts.
     const sp = $(h, '.split');
     sp.classList.toggle('hidden', !game.split.active);
@@ -317,10 +317,9 @@ export class Hud {
   }
 }
 
-/** Little side-on pictures of the three bikes (inline SVG, no image files). */
+/** Little side-on pictures of the bikes (inline SVG, no image files). */
 const BIKE_ICON: Record<string, string> = {
   kapcai: `<svg viewBox="0 0 120 64" class="bike-svg"><circle cx="24" cy="46" r="14" class="tyre"/><circle cx="96" cy="46" r="14" class="tyre"/><path d="M24 46 L52 30 L78 30 L96 46" class="frame"/><path d="M40 26 h30 l6 8 h-40z" fill="#1f6fd1"/><path d="M78 30 L88 12 h8" class="frame"/><path d="M20 40 q-8 -2 -14 4" class="pipe"/><circle cx="62" cy="10" r="7" fill="#eee"/><path d="M58 16 L52 30 L66 32 L76 22" class="rider"/></svg>`,
-  scooter: `<svg viewBox="0 0 120 64" class="bike-svg"><circle cx="26" cy="50" r="10" class="tyre"/><circle cx="96" cy="50" r="10" class="tyre"/><path d="M14 40 q10 -14 40 -10 l14 0 q6 12 -4 18 h-50z" fill="#e6d6b8"/><path d="M80 48 L90 16 h8" class="frame"/><rect x="88" y="16" width="16" height="10" rx="2" fill="#b98a4a"/><circle cx="56" cy="8" r="7" fill="#d23a7a"/><path d="M54 14 L48 30 L64 30 L84 20" class="rider"/></svg>`,
   bigbike: `<svg viewBox="0 0 120 64" class="bike-svg"><circle cx="22" cy="46" r="15" class="tyre"/><circle cx="98" cy="46" r="15" class="tyre"/><path d="M30 30 L52 18 L86 18 L104 28 L92 40 L44 42z" fill="#c9182b"/><path d="M86 18 L98 46" class="frame"/><path d="M22 46 L44 40" class="frame"/><circle cx="62" cy="6" r="7" fill="#222"/><path d="M60 12 L50 22 L66 26 L84 16" class="rider"/></svg>`,
 };
 
@@ -352,7 +351,7 @@ const TEMPLATE = `
   <div class="popups"></div>
   <div class="countdown hidden"></div>
   <div class="keys">
-    <b>W/S</b> gas · brake &nbsp; <b>A/D</b> lean &nbsp; <b>Shift</b> tuck &nbsp; <b>F</b> flash &nbsp; <b>H</b> horn &nbsp; <b>Q/E</b> kick left/right &nbsp; <b>Space</b> shout &nbsp; <b>C</b> camera &nbsp; <b>R</b> look back &nbsp; <b>Esc</b> pause
+    <b>W/S</b> gas · brake &nbsp; <b>A/D</b> steer &nbsp; <b>Space</b> superman &nbsp; <b>F</b> flash &nbsp; <b>H</b> horn &nbsp; <b>Q/E</b> kick left/right &nbsp; <b>T</b> shout &nbsp; <b>C</b> camera &nbsp; <b>R</b> look back &nbsp; <b>Esc</b> pause
   </div>
 </div>
 
@@ -368,8 +367,8 @@ const TEMPLATE = `
         <li><b>Car signalling into your lane?</b> Flash it (<b>F</b>) and honk it (<b>H</b>) until it gives up. Both within 2 s: bonus.</li>
         <li><b>Lane splitting</b> between two vehicles. Tighter gap, more points. Next to a lorry: double.</li>
         <li><b>Side mirrors:</b> clip them off with your handlebar, or kick them (<b>Q/E</b> when you're level with the front doors).</li>
-        <li><b>Shout</b> at people (<b>Space</b>). Some shout back. Some take it personally.</li>
-        <li><b>Speed:</b> over 110 km/h ×1.5, 130 ×2, 160 ×3 (if your bike can).</li>
+        <li><b>Shout</b> at people (<b>T</b>). Some shout back. Some take it personally.</li>
+        <li><b>Speed:</b> over 110 km/h ×1.5, 130 ×2, 160 ×3 (if your bike can). Go <b>superman</b> (<b>Space</b>) for +${bikeTuning.supermanKmh} km/h, but the steering goes heavy.</li>
         <li><b>Kick</b> cars (<b>Q</b> left, <b>E</b> right). Lorries and buses: you'll bounce off.</li>
         <li><b>Don't fall off.</b> Knocks cost balance. 3 lives, then it's the emergency ward.</li>
       </ol>
@@ -387,7 +386,7 @@ const TEMPLATE = `
     <div class="menu-top"><button id="btn-back" class="ghost">← Bikes <kbd>Esc</kbd></button> <span class="chosen"></span></div>
     <div class="logo"><span class="r-sign">R</span><div><h1>Rempit Run</h1><p class="tag">Plaza Tol Seremban → Plaza Tol Sungai Besi. Pick your ride out.</p></div></div>
     <div class="levels"></div>
-    <div class="keys-inline"><b>W/S</b> throttle, brake · <b>A/D</b> lean across the lanes · <b>Shift</b> superman tuck (kapcai) · <b>F</b> flash · <b>H</b> horn (hold) · <b>Q/E</b> kick left/right · <b>Space</b> shout · <b>C</b> helmet cam · <b>R</b> look back (tap or hold) · <b>Esc</b> pause · <b>G</b> debug</div>
+    <div class="keys-inline"><b>W/S</b> throttle, brake · <b>A/D</b> steer (nothing steers for you: lean into the bends yourself) · <b>Space</b> superman (lie flat, legs out behind: +${bikeTuning.supermanKmh} km/h, heavy steering, no kicking) · <b>F</b> flash · <b>H</b> horn (hold) · <b>Q/E</b> kick left/right · <b>T</b> shout · <b>C</b> helmet cam · <b>R</b> look back (tap or hold) · <b>Esc</b> pause · <b>G</b> debug</div>
     <div class="menu-foot">
       <button class="btn-mute ghost">🔊 Sound on</button>
     </div>

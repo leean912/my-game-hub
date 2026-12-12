@@ -6,7 +6,7 @@ import {
 import { BIKE, BUS, CAR_COLORS, LORRY, LORRY_BIG, TANKER, carHeight, randomCarType, type CarType } from '../vehicle/carTypes.ts';
 import { buildBikeMesh, buildCarMesh, disposeCarMesh, randomRider, setLights, setSimpleLights, simpleCarMesh, type CarMesh } from '../vehicle/carMesh.ts';
 import type { LevelDef } from '../game/levels.ts';
-import { GIVE_UP_LINES, RAGE_LINES, TAILGATE_LINES, TALK } from '../game/lines.ts';
+import { GIVE_UP_LINES, HOGGER_LINES, RAGE_LINES, SPEEDER_LINES, TAILGATE_LINES, TALK } from '../game/lines.ts';
 
 // Highway traffic in road coordinates (s along, x across; see route.ts).
 //
@@ -15,6 +15,12 @@ import { GIVE_UP_LINES, RAGE_LINES, TAILGATE_LINES, TALK } from '../game/lines.t
 // changes lanes when stuck behind something slower. Most lane changes are
 // signalled first (indicator on for 1-2.5 s), and that moment is when you can
 // flash and honk them back out of it; some drivers never signal at all.
+//
+// The fast lane is the right one, by the median (Malaysia drives on the left).
+// Most cars in it cruise at about 110; speeders come up much faster, sit on the
+// tail of whatever is slower and flash it until it moves over, and now and then
+// a lane hogger sits in it well under the speed and never moves over, so the
+// traffic queues behind it and undertakes on the left.
 //
 // Annoy a driver enough (mirror, kick, shouting, flash + honk) and they start
 // raging: they chase you, sit on your tail, honk, flash and swerve at you to box
@@ -25,6 +31,8 @@ import { GIVE_UP_LINES, RAGE_LINES, TAILGATE_LINES, TALK } from '../game/lines.t
 // way round if you stop).
 
 export type VehKind = 'car' | 'lorry' | 'bus' | 'tanker' | 'bike';
+/** How a car drives: most are normal; speeders and lane hoggers live in the fast lane. */
+export type DriveStyle = 'normal' | 'speeder' | 'hogger';
 
 /** Traffic window around the player (m). */
 export const BEHIND = 220;
@@ -79,6 +87,16 @@ export class Veh {
   booth = 0;
   /** Its own temper, 0..1. */
   temper = 0;
+  style: DriveStyle = 'normal';
+  /** When something faster behind it last flashed it (traffic time), and the flasher's own cooldown and count. */
+  flashedFromBehindAt = -99;
+  flashCd = 0;
+  flashes = 0;
+  /** What a speeder is flashing (vehicle id, -1 = you) and how many times in a row. */
+  flashTarget = 0;
+  flashRun = 0;
+  /** Brake lights tapped (a hogger's answer to being flashed), seconds left. */
+  brakeTapT = 0;
   /** Sideways offset on top of the lane (a swerve after a kick, or at you when raging). */
   swerve = 0;
   swerveV = 0;
@@ -130,6 +148,8 @@ export class Veh {
 
 /** Lanes a kind of vehicle may use (lorries and tankers keep out of the fast lane, as the law says). */
 const allowedLane = (kind: VehKind, lane: number) => lane >= 0 && lane < LANES && (kind === 'lorry' || kind === 'tanker' ? lane <= 1 : true);
+/** The fast lane (by the median). */
+export const FAST_LANE = LANES - 1;
 
 /** Booths each lane fans out to at a plaza (lane 2 by the median gets the first three). */
 const boothFor = (lane: number) => (LANES - 1 - lane) * 3 + Math.floor(Math.random() * 3);
@@ -153,8 +173,11 @@ export class Traffic {
   closedLane: (s: number) => number = () => -1;
   private f: Frame = { x: 0, y: 0, z: 0, h: 0, k: 0, grade: 0 };
   private p = { x: 0, y: 0, z: 0 };
+  /** Seconds until the next lane hogger turns up ahead of you, and the next speeder comes up behind you. */
+  hoggerT = 0;
+  speederT = 0;
   /** The other carriageway: cheap meshes, no interaction. */
-  private oncoming: { s: number; lane: number; v: number; mesh: THREE.Group; len: number }[] = [];
+  readonly oncoming: { s: number; lane: number; v: number; mesh: THREE.Group; len: number; type: CarType }[] = [];
 
   constructor(scene: THREE.Object3D | null, hooks: TrafficHooks) {
     this.scene = scene;
@@ -165,7 +188,7 @@ export class Traffic {
     for (const c of this.cars) disposeCarMesh(c.mesh);
     this.cars = [];
     for (const o of this.oncoming) o.mesh.removeFromParent();
-    this.oncoming = [];
+    this.oncoming.length = 0;
   }
 
   get ragingCount() { return this.cars.reduce((n, c) => n + (c.raging ? 1 : 0), 0); }
@@ -175,6 +198,8 @@ export class Traffic {
     this.clear();
     this.level = level;
     this.night = night;
+    this.hoggerT = level.hoggerEvery * rand(0.3, 0.6);
+    this.speederT = rand(4, 10);
     setSimpleLights(night);
     // Lay vehicles out lane by lane with random gaps, around the player.
     const mean = 1000 / level.density;
@@ -210,7 +235,7 @@ export class Traffic {
       const t = this.randomType(i % 3 === 0 ? 0 : 2);
       const mesh = simpleCarMesh(t, pick(CAR_COLORS));
       this.scene?.add(mesh);
-      this.oncoming.push({ s: player.s + rand(-300, AHEAD), lane: i % LANES, v: rand(80, 115) / 3.6 * (level.jam > 0 ? 1.1 : 1), mesh, len: t.length });
+      this.oncoming.push({ s: player.s + rand(-300, AHEAD), lane: i % LANES, v: rand(80, 115) / 3.6 * (level.jam > 0 ? 1.1 : 1), mesh, len: t.length, type: t });
     }
   }
 
@@ -244,7 +269,8 @@ export class Traffic {
     return v;
   }
 
-  private setup(v: Veh, t: CarType, kind: VehKind, lane: number) {
+  /** Fit a vehicle out: type, temper, speed (by its lane and style). */
+  private setup(v: Veh, t: CarType, kind: VehKind, lane: number, style: DriveStyle = 'normal') {
     const L = this.level;
     v.type = t;
     v.kind = kind;
@@ -264,16 +290,33 @@ export class Traffic {
       case 'bike':
         v.v0 = kmh(70, 100); v.a = 2.2; v.b = 4; v.T = 0.9; v.s0 = 2; break;
       default: {
-        // Faster in the fast lane, slower on the left; aggressive drivers push it.
+        // The fast lane: most cruise at about the fast-lane speed, a few go much
+        // faster (speeders) and the odd one sits well under it (a lane hogger).
+        // The slow lane takes the lower half of the level's range, the middle lane the upper half.
         const [lo, hi] = L.carKmh;
-        v.v0 = kmh(lo, hi) + (lane - 1) * 2.5 + v.temper * 2;
-        v.a = rand(1.4, 2.3);
-        v.T = lerp(1.6, 0.7, v.temper);
+        const fast = L.fastLaneKmh;
+        v.style = style;
+        const mid = (lo + hi) / 2;
+        if (style === 'speeder') v.v0 = kmh(fast + 20, fast + 50);
+        else if (style === 'hogger') v.v0 = kmh(fast - 25, fast - 12);
+        else if (lane === FAST_LANE) v.v0 = kmh(fast + 2, fast + 10); // settles a few km/h under this with traffic ahead
+        else v.v0 = lane === 0 ? kmh(lo, mid) : kmh(mid, hi);
+        if (style === 'speeder') v.temper = Math.max(v.temper, 0.6);
+        v.a = style === 'speeder' ? rand(2.2, 3) : rand(1.4, 2.3);
+        v.T = style === 'speeder' ? rand(0.5, 0.75) : lerp(1.6, 0.7, v.temper);
       }
     }
     if (L.jam > 0 && kind !== 'bike') v.v0 = Math.min(v.v0, kmh(L.carKmh[0], L.carKmh[1]));
     v.decideT = rand(0.5, 3);
     v.anger = 0;
+  }
+
+  /** The lane a car's speed belongs in: it keeps left down to this one when the road is clear. */
+  private homeLane(v: Veh): number {
+    if (v.style !== 'normal') return FAST_LANE;
+    const [lo, hi] = this.level.carKmh;
+    const kmh = v.v0 * 3.6;
+    return kmh >= this.level.fastLaneKmh - 6 ? FAST_LANE : kmh >= (lo + hi) / 2 ? 1 : 0;
   }
 
   /** The speed a vehicle settles at here (its preference, slowed by the jam waves and the plazas). */
@@ -376,6 +419,10 @@ export class Traffic {
 
   update(dt: number, player: PlayerObstacle) {
     this.time += dt;
+    this.hoggerT -= dt;
+    if (this.hoggerT <= 0) this.placeHogger(player);
+    this.speederT -= dt;
+    if (this.speederT <= 0) this.placeSpeeder(player);
     const cars = this.cars;
     // Keep the list sorted by s (it nearly always is already).
     for (let i = 1; i < cars.length; i++) {
@@ -399,7 +446,9 @@ export class Traffic {
     v.pyaw = v.yaw;
     v.honkCd -= dt;
     v.talkCd -= dt;
+    v.flashCd -= dt;
     v.flashT = Math.max(0, v.flashT - dt);
+    v.brakeTapT = Math.max(0, v.brakeTapT - dt);
     if (v.bubble && (v.bubble.life -= dt) <= 0) v.bubble = null;
 
     if (v.raging) this.rage(v, dt, player);
@@ -422,6 +471,7 @@ export class Traffic {
         if (v.talkCd <= 0 && chance(TALK.tailgater)) { v.say(pick(TAILGATE_LINES), 'angry'); this.hooks.say(v, v.bubble!.text, 'angry'); }
         if (chance(v.temper)) v.flashT = 0.6;
       }
+      if (v.style === 'speeder' && !v.raging && v.lane === FAST_LANE && lead.gap < 40 && lead.v < v0 - 3 && v.flashCd <= 0) this.flashAhead(v, lead.veh, player);
     }
     v.acc = clamp(acc, -9, v.a);
     v.v = Math.max(0, v.v + v.acc * dt);
@@ -438,6 +488,31 @@ export class Traffic {
     v.yaw = Math.atan2(v.vx, Math.max(v.v, 4));
     // Indicator goes off once it's arrived.
     if (v.pendingLane < 0 && v.signal !== 0 && Math.abs(laneTarget(v) - v.x) < 0.35) v.signal = 0;
+  }
+
+  /** A speeder on the tail of something slower in the fast lane: flash it (you too, if it's you), sometimes honk. */
+  private flashAhead(v: Veh, ahead: Veh | null, player: PlayerObstacle) {
+    v.flashCd = rand(1.2, 2.8);
+    v.flashT = 0.5;
+    v.flashes++;
+    const id = ahead?.id ?? -1;
+    if (v.flashTarget !== id) { v.flashTarget = id; v.flashRun = 0; }
+    v.flashRun++;
+    if (v.honkCd <= 0 && chance(0.25)) {
+      v.honkCd = rand(3, 6);
+      this.hooks.honk(v, rand(0.2, 0.5));
+    }
+    const near = Math.abs(player.s - v.s) < 60;
+    if (ahead) {
+      ahead.flashedFromBehindAt = this.time;
+      ahead.decideT = Math.min(ahead.decideT, rand(0.4, 1.2)); // notices, and thinks about moving over
+      if (ahead.style === 'hogger') {
+        // Doesn't budge. Taps the brakes at you, or answers back.
+        if (chance(0.3)) ahead.brakeTapT = 0.7;
+        if (near && ahead.talkCd <= 0 && v.talkCd > 0 && chance(TALK.hogger)) { ahead.say(pick(HOGGER_LINES), 'sorry'); this.hooks.say(ahead, ahead.bubble!.text, 'sorry'); return; }
+      }
+    }
+    if (near && v.talkCd <= 0 && chance(TALK.speeder)) { v.say(pick(SPEEDER_LINES), 'angry'); this.hooks.say(v, v.bubble!.text, 'angry'); }
   }
 
   private laneLogic(v: Veh, i: number, dt: number, player: PlayerObstacle) {
@@ -468,10 +543,26 @@ export class Traffic {
       v.decideT = 0.6;
       return;
     }
+    // A lane hogger stays put, whatever is behind it (and goes back to the fast lane after road works).
+    if (v.style === 'hogger') {
+      if (v.lane < FAST_LANE && closed !== FAST_LANE && this.closedLane(v.s) !== FAST_LANE && this.safeLane(v, v.lane + 1, player)) this.startLaneChange(v, v.lane + 1, signalled, player);
+      return;
+    }
+    // Flashed by something faster behind: move over when there's room.
+    if (v.lane > 0 && this.time - v.flashedFromBehindAt < 3 && closed !== v.lane - 1 && this.safeLane(v, v.lane - 1, player)) {
+      this.startLaneChange(v, v.lane - 1, signalled, player);
+      v.flashedFromBehindAt = -99;
+      return;
+    }
     const lead = this.leaderOf(v, i, player);
     const v0 = this.flowSpeed(v);
+    // A speeder flashes first and gives the car in front the chance to move over;
+    // it only undertakes once that's clearly not happening (a hogger, or no room).
+    const waiting = v.style === 'speeder' && lead && (lead.veh?.pendingLane ?? -1) < 0 &&
+      (v.flashTarget !== (lead.veh?.id ?? -1) || v.flashRun < 3);
+    const movingOver = v.style === 'speeder' && lead?.veh && lead.veh.pendingLane >= 0;
     // Stuck behind something slower: try to the right, then (this is Malaysia) the left.
-    if (lead && lead.gap < 55 && lead.v < v0 - 2.5) {
+    if (lead && !waiting && !movingOver && lead.gap < 55 && lead.v < v0 - 2.5) {
       for (const to of [v.lane + 1, v.lane - 1]) {
         if (!allowedLane(v.kind, to) || closed === to) continue;
         const g = this.laneGaps(v, to, player);
@@ -481,10 +572,11 @@ export class Traffic {
         }
       }
     }
-    // Drift back left when it's clear (some never do: fast-lane campers).
-    if (v.lane > 0 && closed !== v.lane - 1 && v.temper < 0.75 && chance(0.25)) {
+    // Keep left when it's clear, down to the lane that suits its speed (fast-lane
+    // cruisers stay in the fast lane).
+    if (v.lane > this.homeLane(v) && closed !== v.lane - 1 && chance(0.45)) {
       const g = this.laneGaps(v, v.lane - 1, player);
-      if (g.ahead > 70 && this.safeLane(v, v.lane - 1, player)) this.startLaneChange(v, v.lane - 1, signalled, player);
+      if (g.ahead > 55 && this.safeLane(v, v.lane - 1, player)) this.startLaneChange(v, v.lane - 1, signalled, player);
     }
   }
 
@@ -524,10 +616,70 @@ export class Traffic {
     }
   }
 
-  /** Put a vehicle on the road (tests, and the debug panel). */
-  spawn(t: CarType, lane: number, s: number, v: number, x?: number): Veh {
+  /**
+   * A lane hogger turns up in the fast lane ahead of you, out of sight: one of the cars already there settles
+   * well under the fast-lane speed and stops moving over (or a new one, if the lane's empty up there).
+   */
+  private placeHogger(player: PlayerObstacle) {
+    this.hoggerT = this.level.hoggerEvery * rand(0.7, 1.3);
+    const lo = player.s + 280, hi = Math.min(player.s + AHEAD - 40, FINISH_S - 400);
+    if (hi <= lo || plazaAt(player.s) > 0.3) { this.hoggerT = 5; return; }
+    if (this.cars.some((c) => c.style === 'hogger' && c.s > player.s - 50 && c.s < player.s + AHEAD)) { this.hoggerT = 10; return; }
+    const kmh = (a: number, b: number) => rand(a, b) / 3.6;
+    const fast = this.level.fastLaneKmh;
+    const pickable = this.cars.filter((c) => c.kind === 'car' && c.lane === FAST_LANE && c.pendingLane < 0 && !c.raging && c.style === 'normal' && c.s > lo && c.s < hi);
+    let v = pickable.length ? pick(pickable) : null;
+    if (!v) {
+      const s = rand(lo, hi);
+      if (this.cars.some((o) => Math.abs(o.s - s) < 30 && Math.abs(o.x - laneX(FAST_LANE)) < LANE_W * 0.8)) { this.hoggerT = 4; return; }
+      v = this.makeVeh(FAST_LANE, randomCarType());
+      if (!v || v.kind !== 'car') { if (v) disposeCarMesh(v.mesh); this.hoggerT = 4; return; }
+      v.s = v.ps = s;
+      v.x = v.px = laneTarget(v);
+      v.v = kmh(fast - 25, fast - 12);
+      this.dropFurthestBehind(player);
+      this.cars.push(v);
+    }
+    v.style = 'hogger';
+    v.v0 = kmh(fast - 25, fast - 12);
+    if (this.level.jam > 0) v.v0 = Math.min(v.v0, kmh(this.level.carKmh[0], this.level.carKmh[1]));
+    v.T = lerp(1.6, 1.1, v.temper);
+  }
+
+  /** A speeder comes up the fast lane from behind you (it joins out of sight, well back). */
+  private placeSpeeder(player: PlayerObstacle) {
+    this.speederT = this.level.speederEvery * rand(0.6, 1.4);
+    // Some, not a convoy: at most two about at once.
+    if (this.cars.filter((c) => c.style === 'speeder' && c.s > player.s - BEHIND && c.s < player.s + AHEAD).length >= 2) return;
+    const s = player.s - BEHIND + rand(20, 80);
+    if (s < START_PLAZA_S + 300 || player.s > FINISH_S - 500) { this.speederT = 5; return; }
+    if (this.cars.some((o) => Math.abs(o.s - s) < 40 && Math.abs(o.x - laneX(FAST_LANE)) < LANE_W * 0.8)) { this.speederT = 3; return; }
+    const t = randomCarType();
+    const v = new Veh();
+    this.setup(v, t, this.kindOf(t), FAST_LANE, 'speeder');
+    if (v.kind !== 'car') { disposeCarMesh(v.mesh); this.speederT = 2; return; }
+    v.s = v.ps = s;
+    v.x = v.px = laneTarget(v);
+    v.v = this.flowSpeed(v) * 0.92;
+    this.dropFurthestBehind(player);
+    this.cars.push(v);
+  }
+
+  /** Make room for a new vehicle: the car furthest back behind you goes (it was about to be recycled anyway). */
+  private dropFurthestBehind(player: PlayerObstacle) {
+    let k = -1;
+    for (let i = 0; i < this.cars.length; i++) {
+      const c = this.cars[i];
+      if (c.isBike || c.raging || c.s > player.s - 120) continue;
+      if (k < 0 || c.s < this.cars[k].s) k = i;
+    }
+    if (k >= 0) { disposeCarMesh(this.cars[k].mesh); this.cars.splice(k, 1); }
+  }
+
+  /** Put a vehicle on the road (tests, and the debug panel): a normal driver unless a style is given. */
+  spawn(t: CarType, lane: number, s: number, v: number, x?: number, style: DriveStyle = 'normal'): Veh {
     const n = new Veh();
-    this.setup(n, t, this.kindOf(t), lane);
+    this.setup(n, t, this.kindOf(t), lane, style);
     n.s = n.ps = s;
     n.x = n.px = x ?? laneTarget(n);
     n.v = v;
@@ -606,7 +758,8 @@ export class Traffic {
       const flash = c.flashT > 0 && Math.floor(time * 12) % 2 === 0;
       setLights(m, {
         head: flash ? 4 : this.night ? 2.2 : 0.25,
-        brake: c.acc < -1.2 || c.v < 0.5,
+        brake: Traffic.braking(c),
+        night: this.night,
         left: blink && c.signal === 1,
         right: blink && c.signal === -1,
       });
@@ -620,6 +773,9 @@ export class Traffic {
       o.mesh.rotation.set(Math.atan(f.grade), f.h + Math.PI, 0, 'YXZ');
     }
   }
+
+  /** Brake lights on: braking, stopped, or a hogger tapping them at you. */
+  static braking(c: Veh) { return c.acc < -1.2 || c.v < 0.5 || c.brakeTapT > 0; }
 
   /** Where a vehicle's roof is, for its speech bubble. */
   roofOf(c: Veh, out: { x: number; y: number; z: number }) {

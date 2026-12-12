@@ -11,7 +11,7 @@ import { Traffic, type PlayerObstacle, type Veh } from '../ai/traffic.ts';
 import { Hazards, type Shelter } from './hazards.ts';
 import { LEVELS, type LevelDef } from './levels.ts';
 import {
-  BIKER_LINES, CANCEL_LINES, CUT_IN_LINES, KICKED_LINES, LORRY_LINES, MIRROR_LINES, PLAYER_CRASH_LINES, PLAYER_ESCAPE_LINES,
+  BIKER_LINES, CANCEL_LINES, CUT_IN_LINES, HOGGER_LINES, KICKED_LINES, LORRY_LINES, MIRROR_LINES, PLAYER_CRASH_LINES, PLAYER_ESCAPE_LINES,
   PLAYER_KICK_LINES, PLAYER_MIRROR_LINES, PLAYER_SHOUT_LINES, RAGE_LINES, SCRAPED_LINES, SHELTER_LINES, SHELTER_SHOUT_BACK,
   SHOUT_BACK_LINES, SHOUT_BACK_MEEK, TALK,
 } from './lines.ts';
@@ -343,12 +343,18 @@ export class Game {
     if (p.x < inner) { side = -1; p.x = inner; }
     else if (p.x > outer) { side = 1; p.x = outer; }
     if (side) {
-      const impact = Math.abs(p.vx);
+      // How hard you hit it. Leaving a plaza the rail sweeps in as the road narrows,
+      // so riding straight on runs you into it.
+      const edgeV = side > 0 ? (edgeAt(p.s + 1) - edgeAt(p.s)) * p.v : 0;
+      const impact = Math.max(0, side * (p.vx - edgeV));
       if (impact > 3.4) { this.crash('Cium penghadang! Into the guardrail'); return; }
-      p.vx = -side * Math.max(0.6, impact * 0.4);
-      p.jolt(10 + impact * 7);
-      p.v *= 0.985;
-      this.events.sound('scrape', 0.5 + impact * 0.15);
+      // Deflected: you end up running along it, bounced off a little if you hit it hard.
+      p.vx = edgeV - side * (impact > 1 ? Math.min(1.2, impact * 0.3) : 0);
+      if (impact > 0.6) {
+        p.jolt(impact * 9);
+        p.v *= 0.985;
+        this.events.sound('scrape', 0.5 + impact * 0.15);
+      }
     }
     // Toll booth islands at the plazas.
     if (plazaAt(p.s) > 0.95) {
@@ -529,6 +535,8 @@ export class Game {
   }
 
   get flashing() { return this.flashT > 0; }
+  /** Your brake light: off the throttle and still rolling. */
+  get playerBraking() { return this.player.throttle === 0 && this.player.v > 1; }
 
   /** Mark the cars ahead as flashed/honked at, and hurry a slow one in your lane out of the way. */
   private nudgeAhead(what: 'honk' | 'flash') {
@@ -540,7 +548,13 @@ export class Game {
       else c.flashedAt = this.time;
       if (!c.isBike && !c.raging) c.anger += 0.04;
       // A slow car right ahead of you in your lane might move over (it's polite, or scared).
+      // A lane hogger won't: it taps its brakes at you, or answers back.
       const inPath = Math.abs(c.x - p.x) < (c.w + p.spec.width) / 2 + 0.2;
+      if (inPath && d > 0 && d < 30 && c.style === 'hogger' && !c.raging) {
+        if (chance(0.3)) c.brakeTapT = 0.7;
+        if (c.talkCd <= 0 && chance(TALK.hogger)) this.carSay(c, pick(HOGGER_LINES), 'sorry', 0.4);
+        continue;
+      }
       if (inPath && d > 0 && d < 30 && !c.isBike && !c.raging && c.pendingLane < 0 && c.v < p.v + 2 && chance(0.45 - c.temper * 0.3)) {
         const to = c.lane > 0 ? c.lane - 1 : c.lane + 1;
         if (this.traffic.startLaneChange(c, to, true, this.playerObstacle())) {
@@ -549,6 +563,13 @@ export class Game {
         }
       }
     }
+  }
+
+  /** Space: into the superman, or back up. */
+  playerSuperman() {
+    if (this.state !== 'playing' || this.player.state !== 'riding') return;
+    const before = this.player.superman;
+    if (this.player.toggleSuperman() !== before) this.events.sound('whoosh', this.player.superman ? 0.6 : 0.3);
   }
 
   /** Q / E: kick left (+1) or right (-1). */
@@ -636,11 +657,10 @@ export class Game {
       const d = Math.hypot(sh.s - p.s, (X_EMERGENCY_MID - p.x) * 1.2);
       if (d < Math.min(bd, 16)) { bd = d; shelter = sh; best = null; }
     }
-    const bonus = this.bike.shoutBonus;
     if (shelter) {
       const sh = shelter;
       this.stats.shouts++;
-      this.addPoints(Math.round(75 * bonus / (1 + sh.shouts++)), 'Jerit! Shouted at the shelterers', 'shout');
+      this.addPoints(Math.round(75 / (1 + sh.shouts++)), 'Jerit! Shouted at the shelterers', 'shout');
       this.later(0.8, () => this.shelterSay(sh, pick(SHELTER_SHOUT_BACK)));
       return;
     }
@@ -653,7 +673,7 @@ export class Game {
     this.stats.shouts++;
     const base = c.raging ? 150 : [50, 30, 15, 5][Math.min(3, c.shouts)];
     c.shouts++;
-    this.addPoints(Math.round(base * bonus), c.raging ? 'Jerit balik! Shouted at a raging driver' : 'Jerit! Shouted', 'shout');
+    this.addPoints(Math.round(base), c.raging ? 'Jerit balik! Shouted at a raging driver' : 'Jerit! Shouted', 'shout');
     if (!c.isBike) this.anger(c, 0.25);
     this.later(0.8, () => {
       if (!this.traffic.cars.includes(c) || !chance(TALK.shoutBack)) return;
@@ -796,7 +816,7 @@ export class Game {
     if (p.x > X_OUT + 0.3 || plazaAt(p.s) > 0.2) return;
     const mine = laneOf(p.x);
     const cands = this.traffic.cars.filter((c) =>
-      !c.isBike && !c.raging && c.pendingLane < 0 && Math.abs(c.lane - mine) === 1 && c.s - p.s > 10 && c.s - p.s < 42 && Math.abs(c.x - laneX(c.lane)) < 0.4);
+      !c.isBike && !c.raging && c.style !== 'hogger' && c.pendingLane < 0 && Math.abs(c.lane - mine) === 1 && c.s - p.s > 10 && c.s - p.s < 42 && Math.abs(c.x - laneX(c.lane)) < 0.4);
     if (!cands.length) { this.directorT = 1.5; return; }
     const c = pick(cands);
     const signalled = !chance(this.level.noSignal * 0.5);
@@ -1022,7 +1042,8 @@ export class Game {
     p.sync(alpha, time);
     const night = this.level.timeOfDay === 'night' || this.level.timeOfDay === 'storm';
     p.rig.headLamp.emissiveIntensity = this.flashing ? 8 : night ? 3 : 0.6;
-    p.rig.tailLamp.emissiveIntensity = p.throttle === 0 && p.v > 1 ? 2.2 : 0.5;
+    const lightsOn = this.level.timeOfDay === 'night';
+    p.rig.tailLamp.emissiveIntensity = this.playerBraking ? 2.2 : lightsOn ? 0.9 : 0.5;
     this.traffic.sync(alpha, time);
   }
 }

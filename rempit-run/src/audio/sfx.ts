@@ -111,34 +111,24 @@ export class Sfx {
 
   /**
    * The bike's engine. kind: 'single' = a kapcai's buzzy single through four
-   * gears, 'cvt' = a scooter's drone that just goes up and stays there,
-   * 'four' = a big bike's four-cylinder howl through six gears.
+   * gears, 'four' = a big bike's four-cylinder howl through six gears.
    * speed in m/s, throttle 0/1, on = engine running, scrape 0..1 = metal on the road.
    */
-  engine(speed: number, throttle: number, on: boolean, kind: 'single' | 'cvt' | 'four' = 'single', scrape = 0) {
+  engine(speed: number, throttle: number, on: boolean, kind: 'single' | 'four' = 'single', scrape = 0) {
     const ctx = this.ctx;
     if (!ctx) return;
     const t = ctx.currentTime;
     const kmh = speed * 3.6;
-    let f: number, cut: number, vol: number;
-    if (kind === 'cvt') {
-      const rpm = 2200 + Math.min(1, kmh / 55) * 5200 + throttle * 600;
-      f = rpm / 120;
-      cut = 500 + throttle * 700 + kmh * 6;
-      vol = 0.05 + throttle * 0.035;
-    } else {
-      const gears = kind === 'four' ? [0, 55, 90, 125, 160, 195, 999] : [0, 35, 60, 88, 999];
-      let g = 1;
-      while (kmh > gears[g] && g < gears.length - 1) g++;
-      const lo = gears[g - 1], hi = Math.min(gears[g], kind === 'four' ? 240 : 140);
-      const inGear = Math.max(0, Math.min(1, (kmh - lo * 0.75) / (hi - lo * 0.75)));
-      const rpm = kind === 'four' ? 3500 + inGear * 9000 : 3000 + inGear * 6500;
-      f = kind === 'four' ? rpm / 60 : rpm / 120;
-      if (kind === 'four') f *= 0.5; // an octave down: a howl, not a whistle
-      cut = (kind === 'four' ? 900 : 450) + throttle * 1100 + kmh * 8;
-      vol = (kind === 'four' ? 0.045 : 0.055) + throttle * 0.04;
-    }
-    this.engOsc2.type = kind === 'cvt' ? 'triangle' : 'square';
+    const gears = kind === 'four' ? [0, 55, 90, 125, 160, 195, 999] : [0, 35, 60, 88, 999];
+    let g = 1;
+    while (kmh > gears[g] && g < gears.length - 1) g++;
+    const lo = gears[g - 1], hi = Math.min(gears[g], kind === 'four' ? 240 : 140);
+    const inGear = Math.max(0, Math.min(1, (kmh - lo * 0.75) / (hi - lo * 0.75)));
+    const rpm = kind === 'four' ? 3500 + inGear * 9000 : 3000 + inGear * 6500;
+    let f = kind === 'four' ? rpm / 60 : rpm / 120;
+    if (kind === 'four') f *= 0.5; // an octave down: a howl, not a whistle
+    const cut = (kind === 'four' ? 900 : 450) + throttle * 1100 + kmh * 8;
+    const vol = (kind === 'four' ? 0.045 : 0.055) + throttle * 0.04;
     this.engOsc1.frequency.setTargetAtTime(f, t, 0.04);
     this.engOsc2.frequency.setTargetAtTime(kind === 'four' ? f * 1.5 + 2 : f * 0.5 + 1.5, t, 0.04);
     this.engFilter.frequency.setTargetAtTime(cut, t, 0.06);

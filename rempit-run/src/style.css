@@ -54,12 +54,13 @@ canvas.game { display: block; width: 100%; height: 100%; }
 .rt-info { display: flex; justify-content: space-between; font-weight: 800; }
 .rt-km { color: var(--yellow); }
 
-.scores { position: absolute; top: 96px; right: 16px; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; width: 320px; }
-.pts { background: var(--panel); border-radius: 8px; padding: 3px 10px; font-size: 14px; color: var(--muted); animation: slidein 0.2s ease-out; transition: opacity 0.5s, transform 0.5s; }
+/* Points scored: bottom middle, the newest at the bottom, older ones rising and fading. */
+.scores { position: absolute; bottom: 16px; left: 50%; transform: translateX(-50%); display: flex; flex-direction: column-reverse; align-items: center; gap: 4px; width: min(36vw, 420px); pointer-events: none; }
+.pts { background: var(--panel); border-radius: 8px; padding: 3px 10px; font-size: 14px; color: var(--muted); white-space: nowrap; animation: slidein 0.2s ease-out; transition: opacity 0.5s, transform 0.5s; }
 .pts b { color: var(--green); font-size: 16px; }
 .pts.big b { color: var(--yellow); font-size: 20px; }
 .pts.fade { opacity: 0; transform: translateY(-10px); }
-@keyframes slidein { from { transform: translateX(30px); opacity: 0; } }
+@keyframes slidein { from { transform: translateY(12px); opacity: 0; } }
 
 .speedo {
   position: absolute; left: 16px; bottom: 16px; background: var(--panel); border-radius: 12px; padding: 8px 14px;
@@ -76,7 +77,7 @@ canvas.game { display: block; width: 100%; height: 100%; }
 .tuck { font-weight: 900; font-size: 10px; letter-spacing: 0.1em; color: #4a525c; text-align: center; }
 .tuck.on { color: #4aa3ff; text-shadow: 0 0 8px rgba(74,163,255,0.8); }
 
-.prompts { position: absolute; bottom: 96px; left: 50%; transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; gap: 6px; }
+.prompts { position: absolute; bottom: 116px; left: 50%; transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; gap: 6px; }
 .prompts > div { background: var(--panel); border-radius: 30px; padding: 6px 16px; font-weight: 800; font-size: 15px; white-space: nowrap; }
 .sig { border: 2px solid var(--orange); animation: blink 0.35s infinite alternate; }
 .sig b { background: var(--orange); color: #000; padding: 1px 8px; border-radius: 6px; margin: 0 4px; }
@@ -87,7 +88,7 @@ canvas.game { display: block; width: 100%; height: 100%; }
 .rage { background: rgba(198, 40, 40, 0.92) !important; }
 .wet { color: #9fd0ff; font-size: 13px !important; }
 
-.keys { position: absolute; right: 16px; bottom: 16px; font-size: 12px; color: var(--muted); background: var(--panel); padding: 8px 12px; border-radius: 10px; max-width: 40vw; text-align: right; }
+.keys { position: absolute; right: 16px; bottom: 16px; font-size: 12px; color: var(--muted); background: var(--panel); padding: 8px 12px; border-radius: 10px; max-width: 30vw; text-align: right; }
 .keys b { color: var(--text); }
 @keyframes blink { to { opacity: 0.55; } }
 .rearview {
@@ -181,6 +182,8 @@ kbd { font: 700 11px ui-monospace, monospace; background: rgba(0,0,0,0.25); padd
 @media (max-width: 760px) {
   .tl { width: 170px; font-size: 12px; }
   .keys { display: none; }
+  .scores { bottom: 96px; width: 90vw; }
+  .prompts { bottom: 190px; }
   h1 { font-size: 26px; }
   .r-sign { width: 60px; height: 60px; font-size: 44px; }
   .route { width: 60vw; }
@@ -213,7 +216,7 @@ kbd { font: 700 11px ui-monospace, monospace; background: rgba(0,0,0,0.25); padd
 #bikes, #levels { background: linear-gradient(180deg, rgba(8,10,14,0.1), rgba(8,10,14,0.65)); }
 .r-sign { flex: none; width: 84px; height: 84px; border-radius: 50%; background: #c62828; color: #fff; display: grid; place-items: center; font: 900 58px/1 system-ui; border: 6px solid #fff; box-shadow: 0 0 0 3px #c62828; transform: rotate(-8deg); }
 .menu-box h3 { margin: 4px 0 10px; color: var(--muted); font-size: 14px; text-transform: uppercase; letter-spacing: 0.1em; }
-.bike-list { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+.bike-list { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; }
 .bike-card {
   display: grid; gap: 6px; align-content: start; text-align: left; padding: 12px; border-radius: 14px; cursor: pointer; position: relative;
   background: #1c222a; color: var(--text); border: 2px solid transparent; font: inherit; font-weight: 400; transition: transform 0.1s, border-color 0.1s;

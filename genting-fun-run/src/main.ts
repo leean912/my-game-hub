@@ -23,8 +23,8 @@ import { SpeechBubbles } from './ui/bubbles.ts';
 // once at the start (the real road is 19 km of it).
 
 const FIXED_DT = 1 / 60;
-const VEHICLE_KEY = 'lh-vehicle';
-const MUTE_KEY = 'lh-muted';
+const VEHICLE_KEY = 'gfr-vehicle';
+const MUTE_KEY = 'gfr-muted';
 
 function boot() {
   const app = document.getElementById('app')!;
@@ -335,7 +335,7 @@ function boot() {
 
 // Building the mountain takes a moment: show something first.
 const app = document.getElementById('app')!;
-app.innerHTML = '<div class="overlay loading"><div class="small-box"><h2>Lumba Haram</h2><p class="tag">Building the road up Genting…</p></div></div>';
+app.innerHTML = '<div class="overlay loading"><div class="small-box"><h2>Genting Fun Run</h2><p class="tag">Building the road up Genting…</p></div></div>';
 setTimeout(() => {
   try {
     app.innerHTML = '';

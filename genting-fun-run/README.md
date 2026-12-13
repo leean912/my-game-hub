@@ -1,4 +1,4 @@
-# Lumba Haram (prototype)
+# Genting Fun Run (prototype)
 
 A satirical browser 3D race: eight of you up the **real road to Genting Highlands**, from the Karak Highway
 ramp at Genting Sempah to Jalan Tan Sri Lim Goh Tong at Resorts World. 18.7 km at full size, every bend and
@@ -13,7 +13,7 @@ towers at the top) all come from the same data.
 ## Run it
 
 ```bash
-cd lumba-haram
+cd genting-fun-run
 npm install        # first time only
 npm run dev        # then open the URL it prints
 ```
@@ -26,7 +26,7 @@ npm run dev        # then open the URL it prints
 | `npm run build` | Production build into `dist/` |
 | `npm run build-map` | Rebuild the map from the raw data (see below) |
 
-Deployed as part of the Malaysia Game Hub at `/lumba-haram/` (see the README at the root of the repo).
+Deployed as part of the Malaysia Game Hub at `/genting-fun-run/` (see the README at the root of the repo).
 
 ## The race
 

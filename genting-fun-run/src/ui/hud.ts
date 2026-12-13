@@ -25,10 +25,10 @@ const pips = (n: number) => '●'.repeat(n) + '○'.repeat(5 - n);
 const hex = (c: number) => `#${c.toString(16).padStart(6, '0')}`;
 
 export function bestTime(v: string, level: string) {
-  try { return Number(localStorage.getItem(`lh-best-${v}-${level}`)) || 0; } catch { return 0; }
+  try { return Number(localStorage.getItem(`gfr-best-${v}-${level}`)) || 0; } catch { return 0; }
 }
 export function bestStars(v: string, level: string) {
-  try { return Number(localStorage.getItem(`lh-best-${v}-${level}-stars`)) || 0; } catch { return 0; }
+  try { return Number(localStorage.getItem(`gfr-best-${v}-${level}-stars`)) || 0; } catch { return 0; }
 }
 
 export type MenuScreen = 'vehicles' | 'levels';
@@ -414,7 +414,7 @@ const TEMPLATE = `
 <div id="vehicles" class="overlay">
   <div class="menu-box">
     <div class="menu-top hub-only"><a class="ghost hub-link" href="../">← Malaysia Game Hub</a></div>
-    <div class="logo"><span class="r-sign">LH</span><div><h1>Lumba Haram</h1><p class="tag">Eight of you, the real road up Genting Highlands, 18.7 km from the Karak Highway at Genting Sempah to the top at Resorts World, through the traffic. Satire: illegal racing kills. Don't.</p></div></div>
+    <div class="logo"><span class="r-sign">GFR</span><div><h1>Genting Fun Run</h1><p class="tag">Eight of you, the real road up Genting Highlands, 18.7 km from the Karak Highway at Genting Sempah to the top at Resorts World, through the traffic. Satire: illegal racing kills. Don't.</p></div></div>
     <h3>Pick your ride (the seven rivals get the same)</h3>
     <div class="bike-list"></div>
     <div class="howto">
@@ -433,7 +433,7 @@ const TEMPLATE = `
 <div id="levels" class="overlay hidden">
   <div class="menu-box">
     <div class="menu-top"><button id="btn-back" class="ghost">← Rides <kbd>Esc</kbd></button> <span class="chosen"></span></div>
-    <div class="logo"><span class="r-sign">LH</span><div><h1>Lumba Haram</h1><p class="tag">Genting Sempah → Resorts World Genting. Pick your race.</p></div></div>
+    <div class="logo"><span class="r-sign">GFR</span><div><h1>Genting Fun Run</h1><p class="tag">Genting Sempah → Resorts World Genting. Pick your race.</p></div></div>
     <div class="levels"></div>
     <div class="keys-inline"><b>W/S</b> throttle, brake · <b>A/D</b> steer (nothing steers for you) · <b>Space</b> or <b>Shift</b> (hold) drift: the back steps out and you turn much tighter, but lose speed · <b>F</b> flash · <b>H</b> horn (hold) · <b>T</b> shout · <b>C</b> camera · <b>R</b> look back (tap or hold) · <b>Esc</b> pause · <b>G</b> debug</div>
     <div class="menu-foot">

@@ -738,7 +738,7 @@ export class Game {
       return { name: r.name, you: r === p, time, finished: r.finishT >= 0, color: r.color };
     }).sort((a, b) => a.time - b.time);
     const place = standings.findIndex((s) => s.you) + 1;
-    const key = `lh-best-${this.spec.id}-${this.level.id}`;
+    const key = `gfr-best-${this.spec.id}-${this.level.id}`;
     let best = 0;
     try { best = Number(localStorage.getItem(key)) || 0; } catch { /* no storage */ }
     const newBest = !best || p.finishT < best;

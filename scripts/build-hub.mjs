@@ -49,4 +49,19 @@ const cards = games.map((g) => `
         </a>`).join('');
 const page = readFileSync(join(ROOT, 'hub', 'index.html'), 'utf8').replace('<!-- GAMES -->', cards.trim());
 writeFileSync(join(OUT, 'index.html'), page);
+
+// Cloudflare Web Analytics (visits and page views, no cookies): its snippet goes before </body> on every page
+// in dist/, the hub and each game. Only the built site gets it, so `npm run dev` in a game sends nothing.
+// The token isn't a secret (it's in every page); it's from Cloudflare dashboard -> Analytics -> Web analytics,
+// for the site malaysia-game-hub.siderman912.workers.dev.
+const BEACON = `<!-- Cloudflare Web Analytics --><script type='module' src='https://static.cloudflareinsights.com/beacon.min.js' data-cf-beacon='{"token": "92f4c52726fd40b784628ade003a3d59"}'></script><!-- End Cloudflare Web Analytics -->`;
+const pages = readdirSync(OUT, { recursive: true }).filter((f) => f.endsWith('.html'));
+for (const f of pages) {
+  const file = join(OUT, f);
+  const html = readFileSync(file, 'utf8');
+  if (html.includes('static.cloudflareinsights.com')) continue;
+  if (!html.includes('</body>')) throw new Error(`${f} has no </body> for the Web Analytics snippet`);
+  writeFileSync(file, html.replace('</body>', `${BEACON}\n</body>`));
+}
+console.log(`\nWeb Analytics snippet added to ${pages.length} page(s): ${pages.join(', ')}`);
 console.log(`\nMalaysia Game Hub built: dist/ with ${games.length} game(s): ${games.map((g) => `/${g.slug}/`).join(', ')}`);

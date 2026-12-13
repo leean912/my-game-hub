@@ -1,0 +1,470 @@
+import type { Game, GameState, PopupKind } from '../game/game.ts';
+import { fmtTime, ordinal } from '../game/game.ts';
+import { LEVELS } from '../game/levels.ts';
+import { VEHICLES, type VehicleSpec } from '../vehicle/vehicles.ts';
+import { FINISH_S, MAP_SOURCE, PLACES, RACE_LEN, START_S, UP } from '../route/route.ts';
+
+// Everything on screen that isn't the 3D world: the vehicle picker and the
+// three races, the race HUD (your place, the clock, the order, a strip of the
+// climb with everyone on it, a map of the road, the speedo and altitude),
+// pause, and the results.
+
+export interface HudActions {
+  chooseVehicle(index: number): void;
+  play(levelIndex: number): void;
+  retry(): void;
+  next(): void;
+  menu(): void;
+  resume(): void;
+  toggleMute(): boolean;
+}
+
+const $ = <T extends HTMLElement>(root: ParentNode, sel: string) => root.querySelector(sel) as T;
+const stars = (n: number) => '★'.repeat(n) + '☆'.repeat(3 - n);
+const pips = (n: number) => '●'.repeat(n) + '○'.repeat(5 - n);
+const hex = (c: number) => `#${c.toString(16).padStart(6, '0')}`;
+
+export function bestTime(v: string, level: string) {
+  try { return Number(localStorage.getItem(`lh-best-${v}-${level}`)) || 0; } catch { return 0; }
+}
+export function bestStars(v: string, level: string) {
+  try { return Number(localStorage.getItem(`lh-best-${v}-${level}-stars`)) || 0; } catch { return 0; }
+}
+
+export type MenuScreen = 'vehicles' | 'levels';
+
+/** The climb, as a profile: [fraction along the race, height] every 50 m. */
+const PROFILE = (() => {
+  const out: [number, number][] = [];
+  for (let s = START_S; s <= FINISH_S; s += 50) out.push([(s - START_S) / RACE_LEN, UP.y[Math.round(s / UP.ds)]]);
+  return out;
+})();
+const Y_LO = Math.min(...PROFILE.map((p) => p[1])) - 40, Y_HI = Math.max(...PROFILE.map((p) => p[1])) + 20;
+const profileY = (y: number) => 40 - ((y - Y_LO) / (Y_HI - Y_LO)) * 36;
+
+export class Hud {
+  private root: HTMLElement;
+  private hud: HTMLElement;
+  private vehiclesEl: HTMLElement;
+  private levelsEl: HTMLElement;
+  private pause: HTMLElement;
+  private result: HTMLElement;
+  private popups: HTMLElement;
+  private actions: HudActions;
+  private lastCount = '';
+  private state: GameState = 'menu';
+  private lastPlace = 0;
+  private dots: HTMLElement[] = [];
+  private rows: HTMLElement[] = [];
+  private map: HTMLCanvasElement;
+  private mapBase: HTMLCanvasElement | null = null;
+  private mapFrame = 0;
+  screen: MenuScreen = 'vehicles';
+  vehicle: VehicleSpec = VEHICLES[0];
+
+  constructor(root: HTMLElement, actions: HudActions) {
+    this.root = root;
+    this.actions = actions;
+    root.insertAdjacentHTML('beforeend', TEMPLATE);
+    this.hud = $(root, '#hud');
+    this.vehiclesEl = $(root, '#vehicles');
+    this.levelsEl = $(root, '#levels');
+    this.pause = $(root, '#pause');
+    this.result = $(root, '#result');
+    this.popups = $(root, '.popups');
+    this.map = $(root, '.minimap');
+
+    $(root, '#btn-resume').onclick = () => actions.resume();
+    $(root, '#btn-restart').onclick = () => actions.retry();
+    $(root, '#btn-pmenu').onclick = () => actions.menu();
+    $(root, '#btn-retry').onclick = () => actions.retry();
+    $(root, '#btn-next').onclick = () => actions.next();
+    $(root, '#btn-rmenu').onclick = () => actions.menu();
+    $(root, '#btn-back').onclick = () => this.showVehicles();
+    for (const b of root.querySelectorAll<HTMLButtonElement>('.btn-mute')) {
+      b.onclick = () => {
+        const label = actions.toggleMute() ? '🔇 Sound off' : '🔊 Sound on';
+        for (const o of root.querySelectorAll<HTMLButtonElement>('.btn-mute')) o.textContent = label;
+      };
+    }
+    $(root, '.map-source').textContent = MAP_SOURCE;
+    this.buildStrip();
+    this.renderVehicles();
+  }
+
+  showVehicles() {
+    this.screen = 'vehicles';
+    this.renderVehicles();
+    this.refreshMenus();
+  }
+
+  showLevels(v: VehicleSpec) {
+    this.vehicle = v;
+    this.screen = 'levels';
+    this.renderLevels();
+    this.refreshMenus();
+  }
+
+  setMuted(m: boolean) {
+    for (const o of this.root.querySelectorAll<HTMLButtonElement>('.btn-mute')) o.textContent = m ? '🔇 Sound off' : '🔊 Sound on';
+  }
+
+  private refreshMenus() {
+    const inMenu = this.state === 'menu';
+    this.vehiclesEl.classList.toggle('hidden', !inMenu || this.screen !== 'vehicles');
+    this.levelsEl.classList.toggle('hidden', !inMenu || this.screen !== 'levels');
+  }
+
+  private renderVehicles() {
+    const list = $(this.vehiclesEl, '.bike-list');
+    list.innerHTML = '';
+    VEHICLES.forEach((v, i) => {
+      const got = LEVELS.reduce((n, l) => n + bestStars(v.id, l.id), 0);
+      const card = document.createElement('button');
+      card.className = `bike-card bike-${v.id}`;
+      card.innerHTML = `
+        <div class="bc-num"><kbd>${i + 1}</kbd></div>
+        <div class="bc-pic">${ICON[v.id]}</div>
+        <div class="bc-name">${v.name}</div>
+        <div class="bc-blurb">${v.blurb}</div>
+        <div class="bc-stats">
+          <div><span>Speed</span><b>${pips(v.stats.speed)}</b></div>
+          <div><span>Handling</span><b>${pips(v.stats.handling)}</b></div>
+          <div><span>Toughness</span><b>${pips(v.stats.toughness)}</b></div>
+        </div>
+        <div class="bc-meta">Top ${v.topKmh} km/h · 7 rivals on the same ${v.kind === 'bike' ? 'bikes' : 'cars'}</div>
+        <div class="bc-stars">${'★'.repeat(got)}${'☆'.repeat(LEVELS.length * 3 - got)}</div>`;
+      card.onclick = () => this.actions.chooseVehicle(i);
+      list.appendChild(card);
+    });
+  }
+
+  private renderLevels() {
+    const v = this.vehicle;
+    $(this.levelsEl, '.chosen').innerHTML = `${ICON[v.id]} <b>${v.name}</b>`;
+    const list = $(this.levelsEl, '.levels');
+    list.innerHTML = '';
+    LEVELS.forEach((l, i) => {
+      const card = document.createElement('button');
+      card.className = l.fog ? 'level-card nightmare' : 'level-card';
+      const best = bestTime(v.id, l.id);
+      const sky = l.fog ? '🌫 thick mist, lights on' : l.rainChance > 0 ? '⛅ day, showers about' : '☀ day';
+      const traffic = l.density >= 18 ? 'packed' : l.density >= 12 ? 'busy' : 'light';
+      card.innerHTML = `
+        <div class="lc-num">${i + 1}</div>
+        <div class="lc-body">
+          <div class="lc-name">${l.name} <small>${l.subtitle}</small></div>
+          <div class="lc-sub">${l.blurb}</div>
+          <div class="lc-start">${sky} · ${traffic} traffic · lane hoggers · sports cars racing through</div>
+        </div>
+        <div class="lc-stars"><span>${stars(bestStars(v.id, l.id))}</span><small>${best ? `best ${fmtTime(best, true)}` : 'not raced'}</small></div>`;
+      card.onclick = () => this.actions.play(i);
+      list.appendChild(card);
+    });
+  }
+
+  /** The strip across the top: the climb from Genting Sempah to the top, with everyone on it. */
+  private buildStrip() {
+    const svg = $(this.hud, '.climb');
+    const pts = PROFILE.map(([f, y]) => `${(f * 400).toFixed(1)},${profileY(y).toFixed(1)}`).join(' ');
+    svg.innerHTML = `<polygon points="0,42 ${pts} 400,42" class="cl-fill"/><polyline points="${pts}" class="cl-line"/>`;
+    const track = $(this.hud, '.strip-track');
+    for (const pl of PLACES.slice(1, -1)) {
+      const f = (pl.s - START_S) / RACE_LEN;
+      const m = document.createElement('div');
+      m.className = 'st-mark';
+      m.style.left = `${f * 100}%`;
+      m.innerHTML = `<span>${pl.short}</span>`;
+      track.appendChild(m);
+    }
+  }
+
+  showState(state: GameState, game: Game) {
+    this.state = state;
+    this.refreshMenus();
+    this.pause.classList.toggle('hidden', state !== 'paused');
+    this.result.classList.toggle('hidden', state !== 'result');
+    this.hud.classList.toggle('hidden', state === 'menu');
+    $(this.hud, '.lvl-name').textContent = `${game.spec.name} · ${game.level.name}`;
+    $(this.hud, '.keys').innerHTML = '<b>W/S</b> gas · brake &nbsp; <b>A/D</b> steer &nbsp; <b>Space</b>/<b>Shift</b> (hold) drift &nbsp; <b>F</b> flash &nbsp; <b>H</b> horn &nbsp; <b>T</b> shout &nbsp; <b>C</b> camera &nbsp; <b>R</b> look back &nbsp; <b>Esc</b> pause';
+    if (state === 'menu') {
+      if (this.screen === 'vehicles') this.renderVehicles();
+      else this.renderLevels();
+      this.popups.innerHTML = '';
+    }
+    if (state === 'countdown') {
+      this.lastPlace = 0;
+      this.buildRacers(game);
+    }
+    if (state === 'result' && game.result) this.renderResult(game);
+  }
+
+  /** Dots on the strip and rows in the standings, one per racer. */
+  private buildRacers(game: Game) {
+    const track = $(this.hud, '.strip-track');
+    for (const d of this.dots) d.remove();
+    this.dots = game.racers.map((r) => {
+      const d = document.createElement('i');
+      d.className = r === game.player ? 'st-dot you' : 'st-dot';
+      d.style.background = hex(r.color);
+      track.appendChild(d);
+      return d;
+    });
+    const list = $(this.hud, '.standings');
+    list.innerHTML = '';
+    this.rows = game.racers.map(() => {
+      const row = document.createElement('div');
+      row.className = 'sd-row';
+      list.appendChild(row);
+      return row;
+    });
+  }
+
+  private renderResult(game: Game) {
+    const r = game.result!;
+    const box = $(this.result, '.result-box');
+    box.classList.toggle('win', r.place <= 3);
+    box.classList.toggle('lose', r.place > 3);
+    $(this.result, '.r-title').textContent = r.title;
+    $(this.result, '.r-reason').textContent = r.reason;
+    $(this.result, '.r-stars').textContent = stars(r.stars);
+    const lead = r.standings[0].time;
+    $(this.result, '.r-lines').innerHTML = r.standings.map((s, i) => `
+      <tr class="${s.you ? 'you' : ''}"><td>${i + 1}.</td><td><i class="sw" style="background:${hex(s.color)}"></i>${s.you ? '<b>You</b>' : s.name}</td>
+      <td>${i === 0 ? fmtTime(s.time, true) : `+${(s.time - lead).toFixed(1)} s`}${s.finished ? '' : ' <small>(est.)</small>'}</td></tr>`).join('');
+    $(this.result, '.r-facts').innerHTML = r.facts.map((f) => `<div><span>${f.label}</span><b>${f.value}</b></div>`).join('');
+    $(this.result, '.r-best').textContent = r.newBest ? '🏆 New best time for this race!' : `Best: ${fmtTime(r.best, true)}`;
+    $(this.result, '#btn-next').classList.toggle('hidden', game.levelIndex >= LEVELS.length - 1);
+  }
+
+  popup(text: string, kind: PopupKind, big = false) {
+    const el = document.createElement('div');
+    el.className = `popup ${kind}${big ? ' big' : ''}`;
+    el.textContent = text;
+    this.popups.prepend(el);
+    while (this.popups.children.length > 4) this.popups.lastElementChild?.remove();
+    setTimeout(() => el.classList.add('fade'), big ? 1800 : 1500);
+    setTimeout(() => el.remove(), big ? 2300 : 2000);
+  }
+
+  update(game: Game, rearView = false) {
+    if (game.state === 'menu') return;
+    const h = this.hud;
+    const p = game.player;
+    $(h, '.rearview').classList.toggle('hidden', !rearView);
+    // Place and clock.
+    const pl = $(h, '.place');
+    pl.innerHTML = `${p.place}<small>/${game.racers.length}</small>`;
+    if (this.lastPlace && p.place !== this.lastPlace) {
+      pl.classList.remove('bump', 'up', 'down');
+      void pl.offsetWidth;
+      pl.classList.add('bump', p.place < this.lastPlace ? 'up' : 'down');
+    }
+    this.lastPlace = p.place;
+    $(h, '.clock').textContent = fmtTime(game.elapsed, true);
+    // Standings, with gaps to you in metres.
+    const order = game.standings();
+    order.forEach((r, i) => {
+      const row = this.rows[i];
+      if (!row) return;
+      const you = r === p;
+      const gap = Math.round(r.s - p.s);
+      const g = r.finishT >= 0 ? (p.finishT >= 0 && !you ? `${r.finishT < p.finishT ? '-' : '+'}${Math.abs(r.finishT - p.finishT).toFixed(1)}s` : '🏁') : you ? '' : `${gap > 0 ? '+' : ''}${gap} m`;
+      row.className = `sd-row${you ? ' you' : ''}${r.state === 'down' ? ' down' : ''}`;
+      row.innerHTML = `<span>${i + 1}</span><i style="background:${hex(r.color)}"></i><b>${you ? 'You' : r.name}</b><em>${r.state === 'down' ? '💥' : g}</em>`;
+    });
+    // The strip.
+    game.racers.forEach((r, i) => {
+      const d = this.dots[i];
+      if (!d) return;
+      const f = Math.max(0, Math.min(1, (r.s - START_S) / RACE_LEN));
+      d.style.left = `${f * 100}%`;
+      d.style.top = `${(profileY(UP.y[Math.max(0, Math.min(UP.n - 1, Math.round(r.s / UP.ds)))]) / 42) * 100}%`;
+    });
+    const left = Math.max(0, (FINISH_S - p.s) / 1000);
+    $(h, '.st-left').textContent = p.finishT >= 0 ? 'Finished!' : `${left.toFixed(1)} km to the top`;
+    // Speed, height, balance.
+    $(h, '.speed').textContent = String(Math.round(p.kmh));
+    const y = UP.y[Math.max(0, Math.min(UP.n - 1, Math.round(p.s / UP.ds)))];
+    $(h, '.alt').textContent = `${Math.round(y).toLocaleString('en-MY')} m`;
+    const grade = UP.g[Math.max(0, Math.min(UP.n - 1, Math.round(p.s / UP.ds)))] * 100;
+    $(h, '.grade').textContent = `${grade >= 0 ? '▲' : '▼'} ${Math.abs(grade).toFixed(0)}%`;
+    const mode = $(h, '.mode');
+    mode.textContent = 'DRIFT';
+    mode.classList.toggle('on', p.drifting);
+    const bal = $(h, '.bal');
+    bal.classList.toggle('hidden', !p.isBike);
+    const bf = $(h, '.bal-fill');
+    bf.style.width = `${Math.max(0, p.balance)}%`;
+    bf.classList.toggle('low', p.balance < 35);
+    // Prompts.
+    const sig = $(h, '.sig');
+    const t = game.signalTarget;
+    sig.classList.toggle('hidden', !t || game.state !== 'playing');
+    if (t) $(sig, '.sig-side').textContent = t.signal > 0 ? '◀ from your left' : 'from your right ▶';
+    const raging = game.traffic.ragingCount;
+    const rg = $(h, '.rage');
+    rg.classList.toggle('hidden', raging === 0 || game.state !== 'playing');
+    if (raging) $(rg, '.rage-t').textContent = raging === 1 ? 'A driver is after you! Get 150 m clear' : `${raging} drivers are after you! Get 150 m clear`;
+    $(h, '.wet').classList.toggle('hidden', game.rain < 0.3);
+    $(h, '.misty').classList.toggle('hidden', game.fog < 0.8);
+    this.drawMap(game);
+
+    const cd = $(h, '.countdown');
+    if (game.state === 'countdown') {
+      const n = game.countdown > 3 ? '' : String(Math.max(1, Math.ceil(game.countdown)));
+      if (n !== this.lastCount) {
+        cd.textContent = n;
+        cd.classList.remove('pop');
+        void cd.offsetWidth;
+        if (n) cd.classList.add('pop');
+        this.lastCount = n;
+      }
+      cd.classList.toggle('hidden', !n);
+    } else {
+      cd.classList.add('hidden');
+      this.lastCount = '';
+    }
+    void ordinal;
+  }
+
+  /** The road from above (north up), with everyone on it. */
+  private drawMap(game: Game) {
+    if (++this.mapFrame % 3) return;
+    const cv = this.map;
+    const W = cv.width, H = cv.height;
+    let minX = 1e9, maxX = -1e9, minZ = 1e9, maxZ = -1e9;
+    for (let i = Math.round(START_S / UP.ds); i <= Math.round(FINISH_S / UP.ds); i += 10) {
+      minX = Math.min(minX, UP.x[i]); maxX = Math.max(maxX, UP.x[i]); minZ = Math.min(minZ, UP.z[i]); maxZ = Math.max(maxZ, UP.z[i]);
+    }
+    const sc = Math.min((W - 16) / (maxX - minX), (H - 16) / (maxZ - minZ));
+    const ox = (W - (maxX - minX) * sc) / 2, oz = (H - (maxZ - minZ) * sc) / 2;
+    const px = (x: number) => ox + (x - minX) * sc, pz = (z: number) => oz + (z - minZ) * sc;
+    if (!this.mapBase) {
+      const b = document.createElement('canvas');
+      b.width = W; b.height = H;
+      const g = b.getContext('2d')!;
+      g.lineJoin = 'round';
+      g.strokeStyle = 'rgba(255,255,255,0.55)';
+      g.lineWidth = 2.5;
+      g.beginPath();
+      for (let i = Math.round(START_S / UP.ds); i <= Math.round(FINISH_S / UP.ds); i += 3) {
+        if (i === Math.round(START_S / UP.ds)) g.moveTo(px(UP.x[i]), pz(UP.z[i])); else g.lineTo(px(UP.x[i]), pz(UP.z[i]));
+      }
+      g.stroke();
+      const flag = (s: number, c: string) => { const i = Math.round(s / UP.ds); g.fillStyle = c; g.fillRect(px(UP.x[i]) - 3, pz(UP.z[i]) - 3, 6, 6); };
+      flag(START_S, '#ffffff');
+      flag(FINISH_S, '#ffd23f');
+      this.mapBase = b;
+    }
+    const g = cv.getContext('2d')!;
+    g.clearRect(0, 0, W, H);
+    g.drawImage(this.mapBase, 0, 0);
+    for (const r of [...game.racers].reverse()) {
+      const i = Math.max(0, Math.min(UP.n - 1, Math.round(r.s / UP.ds)));
+      const you = r === game.player;
+      g.fillStyle = hex(r.color);
+      g.strokeStyle = you ? '#fff' : '#000';
+      g.lineWidth = you ? 2 : 1;
+      g.beginPath();
+      g.arc(px(UP.x[i]), pz(UP.z[i]), you ? 5 : 3.5, 0, Math.PI * 2);
+      g.fill();
+      g.stroke();
+    }
+  }
+}
+
+/** Little side-on pictures (inline SVG, no image files). */
+const ICON: Record<string, string> = {
+  bigbike: `<svg viewBox="0 0 120 64" class="bike-svg"><circle cx="22" cy="46" r="15" class="tyre"/><circle cx="98" cy="46" r="15" class="tyre"/><path d="M30 30 L52 18 L86 18 L104 28 L92 40 L44 42z" fill="#c9182b"/><path d="M86 18 L98 46" class="frame"/><path d="M22 46 L44 40" class="frame"/><circle cx="62" cy="6" r="7" fill="#222"/><path d="M60 12 L50 22 L66 26 L84 16" class="rider"/></svg>`,
+  sports: `<svg viewBox="0 0 120 64" class="bike-svg"><path d="M6 44 L10 34 L34 30 L50 20 L80 20 L96 30 L114 34 L116 44 Z" fill="#f2c400"/><path d="M52 22 L78 22 L90 30 L46 30 Z" fill="#1b2430"/><path d="M8 30 h12 v4 h-12z" fill="#222"/><circle cx="30" cy="46" r="10" class="tyre"/><circle cx="92" cy="46" r="10" class="tyre"/></svg>`,
+};
+
+const TEMPLATE = `
+<div id="hud" class="hidden">
+  <div class="panel tl">
+    <div class="lvl-name"></div>
+    <div class="place-row"><div class="place">8<small>/8</small></div><div class="clock">0:00.0</div></div>
+    <div class="bar bal" title="Balance"><div class="bal-fill"></div></div>
+  </div>
+  <div class="strip">
+    <div class="strip-track"><svg class="climb" viewBox="0 0 400 42" preserveAspectRatio="none"></svg></div>
+    <div class="st-info"><span>Genting Sempah</span><span class="st-left"></span><span>Resorts World</span></div>
+  </div>
+  <div class="panel tr">
+    <div class="standings"></div>
+    <canvas class="minimap" width="150" height="200"></canvas>
+  </div>
+  <div class="speedo">
+    <span class="speed">0</span><small>km/h</small>
+    <div class="spd-side"><span class="alt">0 m</span><span class="grade"></span><span class="mode">DRIFT</span></div>
+  </div>
+  <div class="prompts">
+    <div class="sig hidden">💡📯 <b>F + H</b> <span>Signalling into your lane, flash and honk!</span> <small class="sig-side"></small></div>
+    <div class="rage hidden">😡 <span class="rage-t"></span></div>
+    <div class="wet hidden">🌧 Wet road: less grip</div>
+    <div class="misty hidden">🌫 Thick mist: you won't see the bend until you're in it</div>
+  </div>
+  <div class="rearview hidden">◀ LOOKING BACK <small>R</small></div>
+  <div class="popups"></div>
+  <div class="countdown hidden"></div>
+  <div class="keys"></div>
+</div>
+
+<div id="vehicles" class="overlay">
+  <div class="menu-box">
+    <div class="menu-top hub-only"><a class="ghost hub-link" href="../">← Malaysia Game Hub</a></div>
+    <div class="logo"><span class="r-sign">LH</span><div><h1>Lumba Haram</h1><p class="tag">Eight of you, the real road up Genting Highlands, 18.7 km from the Karak Highway at Genting Sempah to the top at Resorts World, through the traffic. Satire: illegal racing kills. Don't.</p></div></div>
+    <h3>Pick your ride (the seven rivals get the same)</h3>
+    <div class="bike-list"></div>
+    <div class="howto">
+      <div><b>The race:</b> first to the top wins. 528 m up to 950, down into Gohtong Jaya, then the long climb with the hairpins past Chin Swee to 1,700 m. Climbs slow you, descents speed you up, and the bends decide everything.</div>
+      <div><b>Nothing steers for you:</b> turn into every bend yourself, brake before it, or meet the guardrail. A bike throws you off; a car spins. Either way it costs you time, not the race.</div>
+      <div><b>The traffic:</b> tour buses and lorries crawling up, a lane hogger sitting in the right lane, sports-car clubs blasting through. Flash (<b>F</b>) and honk (<b>H</b>) to hurry someone over (a hogger won't budge).</div>
+      <div><b>The rivals</b> ride rough: they block your line, lean on you when you're alongside, and have plenty to say. Shout back (<b>T</b>), at your own risk.</div>
+    </div>
+    <div class="menu-foot">
+      <button class="btn-mute ghost">🔊 Sound on</button>
+      <span>Satire. Don't do any of this. · <span class="map-source"></span> · sounds synthesised</span>
+    </div>
+  </div>
+</div>
+
+<div id="levels" class="overlay hidden">
+  <div class="menu-box">
+    <div class="menu-top"><button id="btn-back" class="ghost">← Rides <kbd>Esc</kbd></button> <span class="chosen"></span></div>
+    <div class="logo"><span class="r-sign">LH</span><div><h1>Lumba Haram</h1><p class="tag">Genting Sempah → Resorts World Genting. Pick your race.</p></div></div>
+    <div class="levels"></div>
+    <div class="keys-inline"><b>W/S</b> throttle, brake · <b>A/D</b> steer (nothing steers for you) · <b>Space</b> or <b>Shift</b> (hold) drift: the back steps out and you turn much tighter, but lose speed · <b>F</b> flash · <b>H</b> horn (hold) · <b>T</b> shout · <b>C</b> camera · <b>R</b> look back (tap or hold) · <b>Esc</b> pause · <b>G</b> debug</div>
+    <div class="menu-foot">
+      <button class="btn-mute ghost">🔊 Sound on</button>
+    </div>
+  </div>
+</div>
+
+<div id="pause" class="overlay hidden">
+  <div class="small-box">
+    <h2>Paused</h2>
+    <p class="tag">Pulled over at a lookout point for a selfie. Of course.</p>
+    <button id="btn-resume">Resume <kbd>Esc</kbd></button>
+    <button id="btn-restart" class="ghost">Restart</button>
+    <button id="btn-pmenu" class="ghost">Menu <kbd>M</kbd></button>
+  </div>
+</div>
+
+<div id="result" class="overlay hidden">
+  <div class="small-box result-box">
+    <h2 class="r-title"></h2>
+    <div class="r-reason"></div>
+    <div class="r-stars"></div>
+    <table class="r-lines standings-table"></table>
+    <div class="r-facts"></div>
+    <div class="r-best"></div>
+    <div class="r-buttons">
+      <button id="btn-retry">Race again <kbd>R</kbd></button>
+      <button id="btn-next">Next race <kbd>N</kbd></button>
+      <button id="btn-rmenu" class="ghost">Menu <kbd>M</kbd></button>
+    </div>
+  </div>
+</div>
+`;

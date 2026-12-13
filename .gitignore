@@ -21,6 +21,10 @@ credentials*.json
 # businesses' contact details the game doesn't use. Re-download them to rebuild a map
 # (see the game's README); the generated map files in src/world/maps/ are committed.
 *.osm
+# Lumba Haram's raw downloads (OSRM routes, the OSM extract, the 25 MB SRTM tile): see lumba-haram/README.md.
+lumba-haram/data/
+# The voice tools' cache of rendered clips.
+**/tools/voices/.cache/
 
 # Logs and test output
 *.log

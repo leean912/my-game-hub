@@ -1,0 +1,216 @@
+import { chance, clamp, rand } from '../core/math.ts';
+import { FINISH_S, X_LEFT, X_RIGHT, frameAt, laneX, type Frame } from '../route/route.ts';
+import type { RaceControls, Racer } from '../vehicle/racer.ts';
+import { curvatureAhead, paceAt, paceProfile } from './pace.ts';
+import type { Veh } from './traffic.ts';
+
+// The rivals' riding: the same bike or car as yours, with a computer on the
+// controls (throttle, brake, steering; the same physics as you, so no cheating).
+//
+// Speed: each rival knows how fast each bend can be taken at the share of its
+// grip it dares to use (its skill), and brakes in time for it. Now and then it
+// gets one wrong and runs wide. Into a hairpin too hot, it throws it into a drift.
+// Line: wide into a bend, clip the inside, out again; round traffic through
+// whichever gap is open, or sit behind if there's none.
+// Rough stuff: if you're right behind and faster, it moves across to cover
+// your line; alongside, the rough ones lean into you.
+
+export interface RivalCtx {
+  racers: Racer[];
+  player: Racer;
+  cars: Veh[];
+  /** Traffic is only about near you; rivals far from you get a slowdown instead. */
+  trafficNear: (s: number) => boolean;
+  hiddenTraffic: number;
+  time: number;
+}
+
+const F: Frame = { x: 0, y: 0, z: 0, h: 0, k: 0, grade: 0 };
+
+interface Obstacle { s: number; v: number; len: number; lo: number; hi: number; racer: Racer | null }
+
+export class RivalAI {
+  readonly r: Racer;
+  /** Share of its grip it uses in the bends (0.8 = careful .. 0.98 = on the limit). */
+  skill: number;
+  /** How rough (0..1): blocking, leaning on you. */
+  aggro: number;
+  private pace: Float32Array;
+  private lineX = 0;
+  /** A bend it's getting wrong (too fast) until this s. */
+  private mistakeUntil = -1;
+  private nextMistakeCheck = 0;
+  private bumpT = 0;
+  private bumpCd = rand(3, 8);
+  /** Drifting round a hairpin (seconds left). */
+  private hb = 0;
+  /** Stuck behind traffic right now (it flashes, and the traffic squeezes over). */
+  stuck = false;
+  /** Covering your line for a moment. */
+  private coverT = 0;
+  private obs: Obstacle[] = [];
+  /** Out of sight, it rides through a slowdown for the traffic you can't see. */
+  hidden = false;
+
+  constructor(r: Racer, skill: number, aggro: number) {
+    this.r = r;
+    this.skill = skill;
+    this.aggro = aggro;
+    const sp = r.spec;
+    // How fast it dares take the bends, and how hard it brakes for them.
+    this.pace = paceProfile(sp.turnG * skill * 0.97, sp.brake * 0.72, sp.topKmh / 3.6);
+  }
+
+  /** Annoy it (you shouted at it, bumped it): rougher from now on. */
+  provoke(amount: number) {
+    this.aggro = Math.min(1, this.aggro + amount);
+  }
+
+  controls(dt: number, ctx: RivalCtx, out: RaceControls): RaceControls {
+    const r = this.r;
+    out.throttle = 0; out.brake = 0; out.steer = 0; out.drift = false;
+    if (r.state !== 'riding') return out;
+    if (r.s > FINISH_S + 60) { out.brake = 0.6; return out; }
+    const f = frameAt(r.s, F);
+    const v = r.v;
+    const w = r.spec.width;
+    const halfL = X_LEFT - w / 2 - (r.isBike ? 0.2 : 0.3), halfR = X_RIGHT + w / 2 + (r.isBike ? 0.2 : 0.3);
+
+    // ---- how fast
+    let vAllowed = paceAt(this.pace, r.s + v * 0.3) * Math.sqrt(r.grip);
+    // Getting one wrong: carries too much speed into a bend.
+    if (r.s > this.nextMistakeCheck) {
+      this.nextMistakeCheck = r.s + 150;
+      const bendSoon = paceAt(this.pace, r.s + 80) < v - 6;
+      if (bendSoon && chance((1 - this.skill) * 0.9)) this.mistakeUntil = r.s + 160;
+    }
+    if (r.s < this.mistakeUntil) vAllowed *= 1.13;
+    this.hidden = !ctx.trafficNear(r.s);
+    if (this.hidden) vAllowed *= 1 - ctx.hiddenTraffic;
+
+    // ---- where across the road: the racing line
+    const kNear = curvatureAhead(r.s, 4, 4 + Math.max(16, v * 1.1));
+    const kFar = curvatureAhead(r.s, 25 + v * 1.2, 50 + v * 1.8);
+    const half = (halfL - halfR) / 2, mid = (halfL + halfR) / 2;
+    let target = mid + clamp(kNear * 160 - kFar * 70, -1, 1) * half;
+
+    // ---- traffic and the other racers: find the way through
+    // Every few centimetres across the road (lanes, the line between them, the shoulder), how far ahead it's
+    // clear for something your width; go for the best gap you can get to. A bike splits lanes and takes the
+    // shoulder; a car needs a lane (the traffic squeezes over for it when it's stuck: see Game).
+    const look = clamp(v * 2.6, 25, 95);
+    const len = r.spec.length;
+    const margin = r.isBike ? 0.2 : 0.35;
+    const obstacles = this.obs;
+    obstacles.length = 0;
+    for (const c of ctx.cars) {
+      const d = c.s - r.s;
+      if (d < -c.len - 3 || d > look + 10) continue;
+      // A car changing lanes takes up both while it does.
+      let lo = c.x - c.w / 2, hi = c.x + c.w / 2;
+      if (c.pendingLane >= 0) { const tx = laneX(c.pendingLane); lo = Math.min(lo, tx - c.w / 2); hi = Math.max(hi, tx + c.w / 2); }
+      obstacles.push({ s: c.s, v: c.v, len: c.len, lo, hi, racer: null });
+    }
+    for (const o of ctx.racers) {
+      if (o === r || o.state !== 'riding' && o.v > 1) continue;
+      const d = o.s - r.s;
+      if (d < -o.spec.length - 3 || d > look + 10) continue;
+      obstacles.push({ s: o.s, v: o.v, len: o.spec.length, lo: o.x - o.spec.width / 2, hi: o.x + o.spec.width / 2, racer: o });
+    }
+    /** Clear distance ahead at x (and the speed of whatever ends it). */
+    const clearAt = (x: number) => {
+      let dist = look, sp = 99;
+      const a = x - w / 2 - margin, b = x + w / 2 + margin;
+      for (const o of obstacles) {
+        if (b < o.lo || a > o.hi) continue;
+        const gap = o.s - r.s - (o.len + len) / 2;
+        if (o.s - r.s < -(o.len + len) / 2) continue; // behind
+        if (gap > 3 && o.v > v - 0.3) continue; // pulling away (or keeping pace): not in the way
+        const d = Math.max(0, gap);
+        if (d < dist) { dist = d; sp = o.v; }
+      }
+      return { dist, sp };
+    };
+    /** Can it get across from where it is to x without hitting something beside it? */
+    const reachable = (x: number) => {
+      const a = Math.min(r.x, x) - w / 2 - margin * 0.6, b = Math.max(r.x, x) + w / 2 + margin * 0.6;
+      const t = Math.abs(x - r.x) / 2.6;
+      for (const o of obstacles) {
+        if (b < o.lo || a > o.hi) continue;
+        // Overlapping lengthways now, or about to be before it's across.
+        const gap = o.s - r.s - (o.len + len) / 2;
+        if (o.s - r.s < -(o.len + len) / 2 - 0.5) continue;
+        if (gap < Math.max(1.5, (v - o.v) * t)) {
+          // Already level with it on this side: only a problem if it sits between here and x.
+          if (r.x >= o.hi + w / 2 && x >= o.hi + w / 2) continue;
+          if (r.x <= o.lo - w / 2 && x <= o.lo - w / 2) continue;
+          return false;
+        }
+      }
+      return true;
+    };
+    let best = target, bestScore = -1e9, bestClear = look, bestSp = 99;
+    for (let x = halfR; x <= halfL + 1e-6; x += 0.25) {
+      const c = clearAt(x);
+      if (!reachable(x)) continue;
+      const score = Math.min(c.dist, look) - Math.abs(x - r.x) * 2.2 - Math.abs(x - target) * (c.dist >= look ? 1.2 : 0.4);
+      if (score > bestScore) { bestScore = score; best = x; bestClear = c.dist; bestSp = c.sp; }
+    }
+    const blocked = bestClear < look;
+    if (bestScore > -1e9) target = best;
+    // Nowhere better than right behind something: follow it (brake in time).
+    const follow = (dist: number, sp: number) => Math.sqrt(Math.max(0, sp * sp + 2 * 6 * Math.max(0, dist - 4)));
+    if (blocked && bestSp < v) vAllowed = Math.min(vAllowed, follow(bestClear, bestSp));
+    // And whatever is right in front now, until it's across into the gap: brake for it if it can't get there in time.
+    const now = clearAt(r.x);
+    if (now.dist < look && now.sp < v) {
+      const across = Math.abs(target - r.x) / 2.6 + 0.4;
+      if (Math.abs(target - r.x) < 0.3 || now.dist / Math.max(0.1, v - now.sp) < across) vAllowed = Math.min(vAllowed, follow(now.dist, now.sp));
+    }
+    /** Stuck behind traffic: it flashes (and the traffic makes room: see Game). */
+    this.stuck = blocked && bestClear < 30 && bestSp < vAllowed - 2;
+    const blocker = blocked && bestClear < 40;
+
+    // ---- rough stuff with you
+    const p = ctx.player;
+    if (p.state === 'riding' && !blocker) {
+      const ds = r.s - p.s;
+      // You're right behind and coming: cover your line.
+      if (ds > 3 && ds < 22 && p.v > v - 0.5 && Math.abs(kNear) < 1 / 90 && this.coverT <= 0 && chance(this.aggro * dt * 2)) this.coverT = rand(1, 2.5);
+      if (this.coverT > 0) {
+        this.coverT -= dt;
+        if (ds > 2) target = clamp(p.x, halfR, halfL);
+      }
+      // Alongside: lean on you.
+      this.bumpCd -= dt;
+      if (Math.abs(ds) < len && Math.abs(p.x - r.x) < (w + p.spec.width) / 2 + 1.4 && this.bumpCd <= 0 && Math.abs(kNear) < 1 / 60) {
+        this.bumpCd = rand(4, 10) * (1.4 - this.aggro);
+        if (chance(this.aggro * 0.7)) this.bumpT = 0.55;
+      }
+    }
+    if (this.bumpT > 0) {
+      this.bumpT -= dt;
+      target = p.x;
+    }
+    // Ease across to the target (no sudden darts).
+    this.lineX += clamp(target - this.lineX, -3.2 * dt, 3.2 * dt);
+    if (Math.abs(this.lineX - r.x) > 3) this.lineX = r.x + Math.sign(this.lineX - r.x) * 3;
+    const tx = clamp(this.lineX, halfR, halfL);
+
+    // ---- steer: follow the road's bend, and turn towards the target a little way ahead
+    const L = clamp(v * 0.9, 6, 30);
+    const psiWant = Math.atan2(tx - r.x, L);
+    const omegaRoad = (f.k * v * Math.cos(r.psi)) / (1 - f.k * r.x);
+    const omega = omegaRoad + 2.6 * (psiWant - r.psi);
+    const tm = Math.max(0.05, r.turnMax());
+    out.steer = clamp(omega / tm, -1, 1);
+    // A drift round a hairpin it's arriving at too fast.
+    if (Math.abs(f.k) > 1 / 22 && v > 9 && Math.abs(out.steer) > 0.95 && this.hb <= 0 && chance(0.3 * dt * 60)) this.hb = 0.5;
+    if (this.hb > 0) { this.hb -= dt; out.drift = true; }
+
+    // ---- throttle and brake
+    if (v < vAllowed - 0.4) out.throttle = 1;
+    else if (v > vAllowed + 0.8) out.brake = clamp((v - vAllowed) / 5, 0.25, 1);
+    return out;
+  }
+}

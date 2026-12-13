@@ -1,0 +1,266 @@
+// Headless smoke test of the race (runs in Node with type stripping, no browser):
+//
+//   npm test
+//
+// The road, the physics, the rivals, the traffic, the weather and the voices.
+// A bot rides your bike (or drives your car) to the top on every race.
+
+import { Game, type GameEvents } from '../src/game/game.ts';
+import { LEVELS } from '../src/game/levels.ts';
+import { VEHICLES, vehicleById } from '../src/vehicle/vehicles.ts';
+import { NO_CONTROLS, Racer, tuning, type RaceControls } from '../src/vehicle/racer.ts';
+import { RivalAI } from '../src/ai/rivals.ts';
+import { DOWN, FINISH_S, RACE_LEN, ROUTE_LEN, START_S, UP, X_LEFT, frameAt, laneX } from '../src/route/route.ts';
+import * as LINES from '../src/game/lines.ts';
+
+let fails = 0, passes = 0;
+function check(ok: boolean, what: string) {
+  if (ok) passes++;
+  else fails++;
+  console.log(`${ok ? 'PASS' : 'FAIL'}  ${what}`);
+}
+
+const events: GameEvents & { log: string[] } = {
+  log: [],
+  popup(text) { this.log.push(text); },
+  sound() {},
+  horn() {},
+  voice() {},
+  stateChanged() {},
+};
+
+const DT = 1 / 60;
+
+/** Your bike or car, ridden by a bot (the rivals' AI, careful-ish). */
+function botFor(g: Game, skill = 0.92) {
+  const ai = new RivalAI(g.player, skill, 0);
+  const out: RaceControls = { throttle: 0, brake: 0, steer: 0, drift: false };
+  return () => ai.controls(DT, { racers: g.racers, player: g.player, cars: g.traffic.cars, trafficNear: () => true, hiddenTraffic: 0, time: g.time }, out);
+}
+
+function startRace(g: Game, level: number, vehicle: string) {
+  g.autoFlash = true;
+  g.loadRun(level, vehicleById(vehicle)!, true);
+  for (let i = 0; i < 200 && g.state !== 'playing'; i++) g.fixedUpdate(DT, NO_CONTROLS);
+}
+
+// ---------------------------------------------------------------- the road
+
+console.log('\n— the road');
+check(Math.abs(RACE_LEN - 18700) < 400, `race is ${(RACE_LEN / 1000).toFixed(2)} km (the real road, ~18.7 km)`);
+check(START_S > 150 && ROUTE_LEN - FINISH_S > 100, `road runs on before the start (${START_S.toFixed(0)} m) and past the finish (${(ROUTE_LEN - FINISH_S).toFixed(0)} m)`);
+{
+  const y0 = frameAt(START_S).y, y1 = frameAt(FINISH_S).y;
+  let top1 = 0, dip = 1e9, maxK = 0, maxG = 0;
+  for (let s = START_S; s < START_S + 6000; s += 10) top1 = Math.max(top1, frameAt(s).y);
+  for (let s = START_S + 6000; s < START_S + 11000; s += 10) dip = Math.min(dip, frameAt(s).y);
+  for (let s = START_S; s < FINISH_S; s += 2) { const f = frameAt(s); maxK = Math.max(maxK, Math.abs(f.k)); maxG = Math.max(maxG, Math.abs(f.grade)); }
+  check(y0 > 480 && y0 < 580, `start at ${y0.toFixed(0)} m (Genting Sempah, ~530 m)`);
+  check(y1 > 1600 && y1 < 1800, `finish at ${y1.toFixed(0)} m (Resorts World, ~1,700 m)`);
+  check(top1 > 900 && dip < top1 - 50, `up to ${top1.toFixed(0)} m, down to ${dip.toFixed(0)} m at Gohtong Jaya, then up again`);
+  check(1 / maxK > 9, `tightest bend ${(1 / maxK).toFixed(1)} m radius (the physics needs it well over the road's half width)`);
+  check(maxG < 0.17, `steepest ${(maxG * 100).toFixed(1)}%`);
+  check(DOWN.len > 15000, `the way down is there (${(DOWN.len / 1000).toFixed(1)} km)`);
+  let nan = false;
+  for (let i = 0; i < UP.n; i++) if (!Number.isFinite(UP.x[i] + UP.z[i] + UP.y[i] + UP.h[i] + UP.k[i])) nan = true;
+  check(!nan, 'road line has no NaNs');
+}
+
+// ---------------------------------------------------------------- handling
+
+console.log('\n— handling');
+{
+  const g = new Game(null, events);
+  startRace(g, 0, 'bigbike');
+  g.traffic.removeAll();
+  const p = g.player;
+  // Flat out (the hill and the bend held off: the test only wants the speed).
+  p.placeAt(START_S + 300, laneX(0), 30);
+  let top = 0;
+  for (let i = 0; i < 60 * 16; i++) {
+    const f = frameAt(p.s);
+    p.update(DT, { throttle: 1, brake: 0, steer: 0, drift: false });
+    p.psi = 0; p.x = laneX(0);
+    p.v += 9.81 * f.grade * DT;
+    top = Math.max(top, p.kmh);
+  }
+  check(Math.abs(top - 180) < 6, `big bike tops out at ${top.toFixed(0)} km/h (180)`);
+  check(!('superman' in p), 'no superman in this one');
+  // Gravity: rolling up a steep bit slows you, down speeds you up.
+  p.placeAt(START_S + 2000, laneX(0), 20);
+  let steep = START_S;
+  for (let s = START_S + 500; s < FINISH_S; s += 10) if (frameAt(s).grade > 0.12) { steep = s; break; }
+  p.placeAt(steep, laneX(0), 20);
+  const v0 = p.v;
+  for (let i = 0; i < 60; i++) { p.update(DT, NO_CONTROLS); p.psi = 0; }
+  check(p.v < v0 - 1.2, `coasting up a ${(frameAt(steep).grade * 100).toFixed(0)}% climb loses speed (${(v0 * 3.6).toFixed(0)} -> ${(p.kmh).toFixed(0)} km/h)`);
+  // Nothing steers for you: no input in a bend, and you run wide.
+  let bend = START_S;
+  for (let s = START_S + 500; s < FINISH_S; s += 4) if (Math.abs(frameAt(s).k) > 1 / 40) { bend = s - 30; break; }
+  p.placeAt(bend, 0, 14);
+  const k = Math.sign(frameAt(bend + 30).k);
+  for (let i = 0; i < 60 * 3 && p.state === 'riding'; i++) p.update(DT, { throttle: 0.4, brake: 0, steer: 0, drift: false });
+  check(Math.sign(-p.x) === k || Math.abs(p.x) > 3, `hands off in a bend, the bike runs wide (x ${p.x.toFixed(1)} m)`);
+
+  // Drift (Space held), on the bike and in the car: turns tighter, scrubs speed, the tail steps out.
+  for (const id of ['bigbike', 'sports']) {
+    const c = new Racer(null, vehicleById(id)!, 9, id, 0xffffff, { skin: 0, shirt: 0, pants: 0, helmet: 0 });
+    const turn = (drift: boolean) => {
+      c.placeAt(START_S + 300, 0, 18);
+      c.grip = 1;
+      for (let i = 0; i < 40; i++) c.update(DT, { throttle: 0, brake: 0, steer: 1, drift });
+      return { omega: c.omega, v: c.v, slip: c.slip };
+    };
+    const a = turn(false), b = turn(true);
+    const name = vehicleById(id)!.name;
+    check(b.omega > a.omega * 1.4, `${name}: a drift turns sharper (${a.omega.toFixed(2)} -> ${b.omega.toFixed(2)} rad/s, radius ${(a.v / a.omega).toFixed(0)} -> ${(b.v / b.omega).toFixed(0)} m)`);
+    check(b.v < a.v - 1, `${name}: and loses speed (${(a.v * 3.6).toFixed(0)} vs ${(b.v * 3.6).toFixed(0)} km/h)`);
+    check(Math.abs(b.slip) > 0.15, `${name}: the tail swings out (${b.slip.toFixed(2)} rad)`);
+  }
+}
+
+// ---------------------------------------------------------------- crashing
+
+console.log('\n— crashing');
+{
+  const g = new Game(null, events);
+  startRace(g, 0, 'bigbike');
+  g.traffic.removeAll();
+  const p = g.player;
+  p.placeAt(START_S + 1500, 0, 25);
+  p.psi = 0.5; // straight for the rail
+  let crashed = false;
+  for (let i = 0; i < 120 && !crashed; i++) { g.fixedUpdate(DT, NO_CONTROLS); crashed = p.state === 'down'; }
+  check(crashed, 'bike into the rail at speed: off');
+  const at = p.s;
+  let slid = 0, backAt = -1;
+  for (let i = 0; i < 60 * (tuning.downTime + 1) && backAt < 0; i++) {
+    g.fixedUpdate(DT, NO_CONTROLS);
+    if (p.state === 'down') slid = Math.max(slid, p.s - at);
+    else backAt = p.s;
+  }
+  check(p.state === 'riding' && p.x <= X_LEFT, 'back up and going after a few seconds, on the road');
+  check(backAt >= 0 && Math.abs(backAt - at) < 1, `back on where it came off (the bike slid ${slid.toFixed(0)} m; restarted ${(backAt - at).toFixed(1)} m from the crash)`);
+  startRace(g, 0, 'sports');
+  g.traffic.removeAll();
+  const c = g.player;
+  c.placeAt(START_S + 1500, 0, 25);
+  c.psi = 0.12; // a glancing scrape
+  for (let i = 0; i < 120; i++) g.fixedUpdate(DT, NO_CONTROLS);
+  check(c.state === 'riding', 'the car scrapes along the barrier without spinning');
+}
+
+// ---------------------------------------------------------------- full races
+
+console.log('\n— the races (a bot rides to the top)');
+for (const v of VEHICLES) {
+  for (let li = 0; li < LEVELS.length; li++) {
+    const g = new Game(null, events);
+    startRace(g, li, v.id);
+    const bot = botFor(g);
+    let t = 0, nan = false, maxCars = 0, sports = 0, hoggers = 0, minPlace = 9, crashesR = 0;
+    const seen = new Set<number>();
+    const down = new Map<number, boolean>();
+    while (g.state === 'playing' && t < 60 * 30) {
+      g.fixedUpdate(DT, g.player.state === 'riding' ? bot() : NO_CONTROLS);
+      t += DT;
+      for (const r of g.racers) {
+        if (!Number.isFinite(r.s + r.x + r.v)) nan = true;
+        const was = down.get(r.id) ?? false;
+        if (r !== g.player && r.state === 'down' && !was) crashesR++;
+        down.set(r.id, r.state === 'down');
+      }
+      maxCars = Math.max(maxCars, g.traffic.cars.length);
+      for (const c of g.traffic.cars) {
+        if (seen.has(c.id)) continue;
+        seen.add(c.id);
+        if (c.kind === 'sports') sports++;
+      }
+      hoggers = Math.max(hoggers, g.traffic.cars.filter((c) => c.style === 'hogger').length);
+      if (g.player.place < minPlace && t > 30) minPlace = g.player.place;
+    }
+    const r = g.result;
+    const name = `${v.name}, ${LEVELS[li].name}`;
+    check(!!r && g.state === 'result', `${name}: bot reaches the top in ${r ? r.time.toFixed(0) : '-'} s (${r ? r.place : '-'}th of 8; rivals' winning time ${r ? r.standings[0].time.toFixed(0) : '-'} s)`);
+    check(!nan, `${name}: no NaNs`);
+    if (r) {
+      const finished = g.racers.filter((x) => x.finishT >= 0).length;
+      const spread = r.standings[7].time - r.standings[0].time;
+      check(finished >= 1, `${name}: ${finished} over the line when you are; field spread ${spread.toFixed(0)} s`);
+      const kmh = (RACE_LEN / r.standings[0].time) * 3.6;
+      check(kmh > 45 && kmh < 140, `${name}: winner averages ${kmh.toFixed(0)} km/h`);
+    }
+    check(maxCars > 4, `${name}: traffic about (up to ${maxCars} vehicles at once)`);
+    console.log(`      sports cars seen ${sports}, lane hoggers at once ${hoggers}, rival crashes ${crashesR}, your best place ${minPlace}, your crashes ${g.stats.crashes}, bumps ${g.stats.bumps}`);
+    if (li === 2) check(g.fog > 0.6, `${name}: the mist is thick at the top (${g.fog.toFixed(2)})`);
+    if (li === 2) check(g.lightsOn, `${name}: everyone's lights are on in the mist`);
+  }
+}
+
+// ---------------------------------------------------------------- rain
+
+console.log('\n— weather');
+{
+  const g = new Game(null, events);
+  let rainy = 0;
+  for (let k = 0; k < 40; k++) {
+    g.loadRun(0, VEHICLES[0], true);
+    let any = false;
+    for (let t = 0; t < 600; t += 5) if (g.rainAt(t) > 0.3) any = true;
+    if (any) rainy++;
+  }
+  check(rainy > 10 && rainy < 38, `a shower in some races, not all (${rainy}/40)`);
+  g.loadRun(2, VEHICLES[0], true);
+  let wet = false;
+  for (let t = 0; t < 900; t += 5) if (g.rainAt(t) > 0) wet = true;
+  check(!wet, 'no rain in the Evil race (it has the mist)');
+}
+
+// ---------------------------------------------------------------- the rivals rough you up
+
+console.log('\n— rivals');
+{
+  const g = new Game(null, events);
+  startRace(g, 2, 'bigbike');
+  g.traffic.removeAll();
+  let bumps = 0;
+  for (let k = 0; k < 6; k++) {
+    // A rival alongside you on a straight, you holding your line.
+    let st = START_S + 800 + k * 1500;
+    for (let s = st; s < FINISH_S - 400; s += 10) if (Math.abs(frameAt(s).k) < 1 / 400 && Math.abs(frameAt(s + 60).k) < 1 / 400) { st = s; break; }
+    const r = g.rivals[0], ai = g.ais[0];
+    ai.aggro = 1;
+    g.player.placeAt(st, laneX(0), 22);
+    r.placeAt(st, laneX(0) - 1.6, 22);
+    for (const o of g.rivals.slice(1)) o.placeAt(st - 500, 0, 0);
+    const b0 = g.stats.bumps;
+    for (let i = 0; i < 60 * 8; i++) {
+      g.fixedUpdate(DT, { throttle: g.player.v < 22 ? 1 : 0, brake: 0, steer: Math.max(-1, Math.min(1, (laneX(0) - g.player.x) * 0.8 - g.player.psi * 3)), drift: false });
+      g.traffic.removeAll();
+    }
+    bumps += g.stats.bumps - b0;
+  }
+  check(bumps > 0, `a rough rival alongside leans on you (${bumps} bumps)`);
+}
+
+// ---------------------------------------------------------------- voices
+
+console.log('\n— voices');
+{
+  const { readFileSync, existsSync } = await import('node:fs');
+  const indexFile = new URL('../public/voices/voices.json', import.meta.url);
+  check(existsSync(indexFile), 'the recorded voices are there (public/voices/voices.json)');
+  if (existsSync(indexFile)) {
+    const index = JSON.parse(readFileSync(indexFile, 'utf8')) as { voices: Record<string, { file: string; clips: Record<string, [number, number]> }> };
+    const missing: string[] = [];
+    for (const [name, val] of Object.entries(LINES)) {
+      if (!Array.isArray(val)) continue;
+      const voices = name.startsWith('PLAYER_') ? ['p'] : ['f1', 'f2', 'm1', 'm2'];
+      for (const line of val as string[]) for (const v of voices) if (!index.voices[v]?.clips[line]) missing.push(`${v}: ${line}`);
+    }
+    check(missing.length === 0, `every line is recorded in every voice that can say it${missing.length ? ` (missing ${missing.length}, e.g. ${missing.slice(0, 3).join(' | ')})` : ''}`);
+  }
+}
+
+console.log(`\n${passes} passed, ${fails} failed`);
+process.exit(fails ? 1 : 0);

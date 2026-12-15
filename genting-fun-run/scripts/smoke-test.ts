@@ -10,7 +10,8 @@ import { LEVELS } from '../src/game/levels.ts';
 import { VEHICLES, vehicleById } from '../src/vehicle/vehicles.ts';
 import { NO_CONTROLS, Racer, tuning, type RaceControls } from '../src/vehicle/racer.ts';
 import { RivalAI } from '../src/ai/rivals.ts';
-import { DOWN, FINISH_S, RACE_LEN, ROUTE_LEN, START_S, UP, X_LEFT, frameAt, laneX } from '../src/route/route.ts';
+import { DOWN, FAST_LANE, FINISH_S, RACE_LEN, ROUTE_LEN, START_S, UP, X_LEFT, frameAt, laneX } from '../src/route/route.ts';
+import { CAR_TYPES } from '../src/vehicle/carTypes.ts';
 import * as LINES from '../src/game/lines.ts';
 
 let fails = 0, passes = 0;
@@ -241,6 +242,62 @@ console.log('\n— rivals');
     bumps += g.stats.bumps - b0;
   }
   check(bumps > 0, `a rough rival alongside leans on you (${bumps} bumps)`);
+}
+
+// ---------------------------------------------------------------- honking the traffic
+
+console.log('\n— honking the traffic');
+{
+  const g = new Game(null, events);
+  startRace(g, 0, 'sports');
+  const p = g.player;
+  let st = START_S + 2000;
+  for (let s = st; s < FINISH_S - 400; s += 10) if (Math.abs(frameAt(s).k) < 1 / 500 && Math.abs(frameAt(s + 120).k) < 1 / 500) { st = s; break; }
+  /** You 15 m behind a car in `lane` (nothing else about), honking it now and then; `each` runs every step. */
+  const scene = (lane: number, style: 'normal' | 'hogger', secs: number, honkEvery: number, each: (t: number) => void) => {
+    g.traffic.removeAll();
+    g.traffic.hoggerT = g.traffic.sportsT = 1e9;
+    (g as unknown as { directorT: number }).directorT = 1e9;
+    for (const r of g.rivals) r.placeAt(st - 600, 0, 0);
+    const c = g.traffic.spawn(CAR_TYPES.sedan, lane, st + 15, 14, undefined, style);
+    let nextHonk = 0.2;
+    for (let i = 0; i < secs * 60; i++) {
+      const t = i / 60;
+      p.placeAt(c.s - 15, laneX(lane), c.v);
+      if (honkEvery && t >= nextHonk) { g.playerHonk(); g.playerFlash(); nextHonk += honkEvery; }
+      g.fixedUpdate(DT, NO_CONTROLS);
+      each(t);
+    }
+    return c;
+  };
+
+  // In the left lane: it stays in its lane, and the driver tells you to go round on the right.
+  let drift = 0;
+  const left = scene(0, 'normal', 5, 1, () => { drift = Math.max(drift, Math.abs(g.traffic.cars[0].x - laneX(0))); });
+  check(left.lane === 0 && left.pendingLane < 0 && drift < 0.15, `honked in the left lane: the car stays in its lane (moved ${drift.toFixed(2)} m across)`);
+  const said = left.bubble?.text ?? '';
+  check((LINES.GO_RIGHT_LINES as string[]).includes(said), `... and the driver tells you to go round on the right ("${said}")`);
+
+  // In the right lane: it signals left first, then moves over.
+  let signalAt = -1, moveAt = -1;
+  const right = scene(FAST_LANE, 'normal', 10, 0, (t) => {
+    const c = g.traffic.cars[0];
+    if (t > 0.05 && t < 0.07) g.playerHonk();
+    if (signalAt < 0 && c.signal === 1) signalAt = t;
+    if (moveAt < 0 && Math.abs(c.x - laneX(FAST_LANE)) > 0.3) moveAt = t;
+  });
+  check(signalAt >= 0 && moveAt > signalAt + 1, `honked in the right lane: it signals left (at ${signalAt.toFixed(1)} s), then moves over (at ${moveAt.toFixed(1)} s)`);
+  check(right.lane === 0 && Math.abs(right.x - laneX(0)) < 0.3, '... and ends up in the left lane');
+
+  // A lane hogger takes its time, but gives in.
+  let stillAt2 = false, overAt = -1;
+  const hog = scene(FAST_LANE, 'hogger', 30, 1, (t) => {
+    const c = g.traffic.cars[0];
+    if (t > 1.7 && t < 1.75) stillAt2 = c.lane === FAST_LANE && c.signal === 0;
+    if (overAt < 0 && c.lane === 0) overAt = t;
+  });
+  check(stillAt2, 'a lane hogger ignores the first honks');
+  check(overAt > 0 && hog.style === 'normal', `... but gives in and moves over in the end (after ${overAt.toFixed(1)} s)`);
 }
 
 // ---------------------------------------------------------------- voices

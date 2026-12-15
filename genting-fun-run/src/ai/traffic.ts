@@ -1,12 +1,14 @@
 import * as THREE from 'three';
 import { chance, clamp, lerp, pick, rand } from '../core/math.ts';
 import {
-  DOWN, FAST_LANE, FINISH_S, LANES, LANE_W, START_S, UP, X_LEFT, X_LEFT_LINE, X_RIGHT, downWorldAt, frameAt, laneOf, laneX, worldAt, type Frame,
+  DOWN, FAST_LANE, FINISH_S, LANES, LANE_W, START_S, UP, X_LEFT_LINE, downWorldAt, frameAt, laneOf, laneX, worldAt, type Frame,
 } from '../route/route.ts';
-import { BIKE, BUS, CAR_COLORS, LORRY, SPORTS, carHeight, randomCarType, type CarType } from '../vehicle/carTypes.ts';
+import { BIKE, BUS, CAR_COLORS, LORRY, LORRY_BIG, SPORTS, TANKER, carHeight, randomCarType, type CarType } from '../vehicle/carTypes.ts';
 import { buildBikeMesh, buildCarMeshFast, disposeCarMesh, randomRider, setLights, setSimpleLights, simpleCarMesh, type CarMesh } from '../vehicle/carMesh.ts';
+import { buildGt3Mesh } from '../vehicle/gt3.ts';
+import { npcCarMesh, npcSimpleMesh } from '../vehicle/npcModels.ts';
 import type { LevelDef } from '../game/levels.ts';
-import { GIVE_UP_LINES, HOGGER_LINES, RAGE_LINES, SPEEDER_LINES, TAILGATE_LINES, TALK } from '../game/lines.ts';
+import { GIVE_UP_LINES, HOGGER_GIVE_IN_LINES, HOGGER_LINES, RAGE_LINES, SPEEDER_LINES, TAILGATE_LINES, TALK } from '../game/lines.ts';
 import { paceAt, paceProfile } from './pace.ts';
 
 // The traffic going up the mountain, in road coordinates (s along, x across;
@@ -18,11 +20,15 @@ import { paceAt, paceProfile } from './pace.ts';
 // (each kind of vehicle has its own idea of how fast a bend can be taken) and,
 // for the lorries and buses, crawling up the steep bits. It changes lanes when
 // stuck behind something slower, mostly signalling first (flash and honk them
-// out of it), some not at all.
+// out of it), some not at all. Everything keeps to its lane: honk or flash the
+// car in front of you and, in the right lane, it signals and moves over to the
+// left when there's room; in the left lane it stays put (go round it on the
+// right). See moveOver.
 //
 // The right lane is the fast lane. Now and then a lane hogger sits in it,
-// slow, and never moves over (flash it all you like); and groups of sports cars
-// come racing up from behind, flashing everything out of their way. Annoy a
+// slow, and takes its time about moving over (flash it all you like); and
+// groups of sports cars come racing up from behind, flashing everything out of
+// their way. Annoy a
 // driver enough (shouting, scraping along them) and they rage: chase you, sit
 // on your tail, swerve at you, until you get 150 m clear.
 //
@@ -91,9 +97,8 @@ export class Veh {
   flashTarget = 0;
   flashRun = 0;
   brakeTapT = 0;
-  /** Squeezed over to its edge of the road to let a racer through (seconds left), and how far. */
-  yieldT = 0;
-  yieldX = 0;
+  /** A lane hogger that's been flashed or honked: when it finally gives in and moves over (race time, s), or -1. */
+  giveWayAt = -1;
   swerve = 0;
   swerveV = 0;
   vx = 0;
@@ -134,7 +139,7 @@ export class Veh {
 const allowedLane = (kind: VehKind, lane: number) => lane >= 0 && lane < LANES && (kind === 'lorry' || kind === 'bus' ? lane === 0 : true);
 
 /** Where a vehicle wants to be across the road: its lane; riders keep their own line by the edge. */
-const laneTarget = (v: Veh) => (v.isBike ? v.x : laneX(v.lane) + (v.yieldT > 0 ? v.yieldX : 0));
+const laneTarget = (v: Veh) => (v.isBike ? v.x : laneX(v.lane));
 
 /** For each 10 m of the race road, the nearest point of the way down within 400 m (its s), or -1. */
 const UP_TO_DOWN = (() => {
@@ -228,7 +233,8 @@ export class Traffic {
     const nOn = Math.round(level.density * 0.6 * 2 * 900 / 1000);
     for (let i = 0; i < Math.min(nOn, 28); i++) {
       const t = this.randomType(i % 4 === 0 ? 0 : 1);
-      const mesh = simpleCarMesh(t, t === BUS ? pick([0xf2f2f2, 0x1f4e9c, 0xd9a400]) : pick(CAR_COLORS));
+      const color = t === BUS ? pick([0xf2f2f2, 0x1f4e9c, 0xd9a400]) : pick(CAR_COLORS);
+      const mesh = npcSimpleMesh(t, color) ?? simpleCarMesh(t, color);
       mesh.visible = false;
       this.scene?.add(mesh);
       this.oncoming.push({ s: -1, lane: i % 2, v: rand(35, 60) / 3.6, mesh, len: t.length, type: t });
@@ -238,7 +244,10 @@ export class Traffic {
   private randomType(lane: number): CarType {
     const L = this.level;
     const r = Math.random();
-    if (lane === 0 && r < L.lorries) return LORRY;
+    if (lane === 0 && r < L.lorries) {
+      const k = Math.random();
+      return k < 0.6 ? LORRY : k < 0.85 ? LORRY_BIG : TANKER;
+    }
     if (lane === 0 && r < L.lorries + L.buses) return BUS;
     return randomCarType();
   }
@@ -271,7 +280,11 @@ export class Traffic {
     v.style = style;
     v.temper = clamp(L.aggression + rand(-0.3, 0.3), 0, 1);
     const color = kind === 'bus' ? pick([0xf2f2f2, 0x1f4e9c, 0xd9a400, 0x2e6b46, 0xb3202a]) : kind === 'sports' ? pick([0xf2c400, 0xd81f26, 0xff6a00, 0x1d1d1f, 0x2f7fd8, 0xf2f2f2, 0x30b050]) : pick(CAR_COLORS);
-    v.mesh = kind === 'bike' ? buildBikeMesh(t, pick(CAR_COLORS), randomRider()) : buildCarMeshFast(t, color);
+    if (kind === 'bike') {
+      const rider = randomRider();
+      v.mesh = npcCarMesh(t, pick(CAR_COLORS), rider) ?? buildBikeMesh(t, pick(CAR_COLORS), rider);
+    } else if (kind === 'sports') v.mesh = buildGt3Mesh(color) ?? buildCarMeshFast(t, color);
+    else v.mesh = npcCarMesh(t, color) ?? buildCarMeshFast(t, color);
     this.scene?.add(v.mesh.root);
     const kmh = (lo: number, hi: number) => rand(lo, hi) / 3.6;
     switch (kind) {
@@ -437,7 +450,6 @@ export class Traffic {
     v.flashCd -= dt;
     v.flashT = Math.max(0, v.flashT - dt);
     v.brakeTapT = Math.max(0, v.brakeTapT - dt);
-    v.yieldT = Math.max(0, v.yieldT - dt);
     if (v.bubble && (v.bubble.life -= dt) <= 0) v.bubble = null;
     const player = riders[0];
 
@@ -495,6 +507,7 @@ export class Traffic {
       ahead.flashedFromBehindAt = this.time;
       ahead.decideT = Math.min(ahead.decideT, rand(0.4, 1.2));
       if (ahead.style === 'hogger') {
+        this.moveOver(ahead);
         if (chance(0.3)) ahead.brakeTapT = 0.7;
         if (near && ahead.talkCd <= 0 && v.talkCd > 0 && chance(TALK.hogger)) { ahead.say(pick(HOGGER_LINES), 'sorry'); this.hooks.say(ahead, ahead.bubble!.text, 'sorry'); return; }
       }
@@ -519,6 +532,15 @@ export class Traffic {
     v.decideT = v.kind === 'sports' ? rand(0.3, 0.8) : rand(1, 2.5);
     const signalled = v.kind !== 'sports' && !chance(this.level.noSignal * (0.5 + v.temper));
     if (v.style === 'hogger') {
+      // Flashed and honked long enough: it gives in, signals and moves over (and stops hogging).
+      if (v.giveWayAt >= 0 && this.time >= v.giveWayAt && v.lane > 0) {
+        v.style = 'normal';
+        v.giveWayAt = -1;
+        this.startLaneChange(v, v.lane - 1, true, riders);
+        const p = riders[0];
+        if (Math.abs(p.s - v.s) < 60 && v.talkCd <= 0 && chance(0.7)) { v.say(pick(HOGGER_GIVE_IN_LINES), 'sorry'); this.hooks.say(v, v.bubble!.text, 'sorry'); }
+        return;
+      }
       if (v.lane < FAST_LANE && this.safeLane(v, FAST_LANE, riders)) this.startLaneChange(v, FAST_LANE, signalled, riders);
       return;
     }
@@ -657,21 +679,20 @@ export class Traffic {
   }
 
   /**
-   * A racer stuck right behind: squeeze over to the edge of the road (the left lane onto the shoulder, the right
-   * lane to the right edge) so there's a way through the middle, and a car in the right lane moves left if it can.
-   * Even a lane hogger squeezes over (it still won't change lanes). Not onto a rider on the shoulder beside it.
+   * Flashed or honked from right behind (by you or a rival). In the right lane it signals left and moves over when
+   * there's room ('over'); a lane hogger takes its time about it, a few seconds and the stubborn ones longer ('later').
+   * In the left lane there's nowhere to go, so it stays put and you go round on the right ('stay'). Nothing for a bike
+   * or a raging driver ('no').
    */
-  makeRoom(v: Veh, riders: RiderObstacle[]) {
-    if (v.isBike || v.raging) return;
-    v.flashedFromBehindAt = this.time;
-    v.decideT = Math.min(v.decideT, 0.4);
-    const half = v.w / 2;
-    // Not if someone's already squeezing past on that side.
-    const side = v.lane === 0 ? 1 : -1;
-    const beside = (x: number, s: number) => Math.abs(s - v.s) < v.len / 2 + 8 && (x - v.x) * side > 0;
-    if (this.cars.some((o) => o !== v && o.isBike && beside(o.x, o.s)) || riders.some((r) => r.riding && beside(r.x, r.s))) return;
-    v.yieldX = side > 0 ? Math.max(0, X_LEFT - 0.25 - half - laneX(0)) : -Math.max(0, laneX(1) - (X_RIGHT + 0.25 + half));
-    v.yieldT = 4;
+  moveOver(v: Veh): 'over' | 'later' | 'stay' | 'no' {
+    if (v.isBike || v.raging) return 'no';
+    if (v.lane === 0) return v.pendingLane > 0 ? 'no' : 'stay';
+    if (v.style === 'hogger') {
+      if (v.giveWayAt < 0) v.giveWayAt = this.time + rand(3, 8) * (0.6 + v.temper * 0.9);
+      return 'later';
+    }
+    if (v.pendingLane < 0) this.startLaneChange(v, v.lane - 1, true, []);
+    return v.pendingLane === v.lane - 1 ? 'over' : 'no';
   }
 
   honkFrom(v: Veh, duration: number) {

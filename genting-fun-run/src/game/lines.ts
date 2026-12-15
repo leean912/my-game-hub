@@ -72,5 +72,9 @@ export const TAILGATE_LINES = ['Laju sikit!', 'Tepi la!', 'Jalan la bro!'];
 export const SPEEDER_LINES = ['Tepi! Tepi!', 'Lorong laju ni!', 'Masuk kiri la!', 'Bawa macam siput!'];
 /** A lane hogger flashed from behind, not moving over. */
 export const HOGGER_LINES = ['Saya ikut had laju!', 'Sabar la!', 'Nak cepat pergi mana?', 'Potong kiri la!'];
+/** A lane hogger finally moving over. */
+export const HOGGER_GIVE_IN_LINES = ['Ya la, ya la…', 'Pergi la, pergi!', 'Nak cepat sangat…'];
+/** You flashed or honked them from behind in the left lane: they're staying put, go round on the right. */
+export const GO_RIGHT_LINES = ['Potong kanan la!', 'Lorong kanan kosong tu!', 'Nak laju, ikut kanan!', 'Hon apa? Potong kanan la!'];
 /** You scraped along their side. */
 export const SCRAPED_LINES = ['Woi! Calar!', 'Buta ke?!', 'Tengok la jalan!'];

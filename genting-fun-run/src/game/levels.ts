@@ -31,7 +31,7 @@ export interface LevelDef {
   /** The rivals: how close to the limit they ride (share of their grip), and how rough they are (0..1). */
   rivalSkill: [number, number];
   rivalAggro: [number, number];
-  /** How much the traffic out of your sight slows the rivals who are far from you (share of their pace): on bikes, in cars. */
+  /** How much the traffic out of your sight slows the rivals who are far from you (share of their pace): on bikes, in cars (a car has to wait for a gap or for the car in front to move over). */
   hiddenTraffic: [number, number];
   /** Seconds between drivers just ahead of you deciding they want your lane. */
   signalEvery: number;
@@ -57,7 +57,7 @@ export const LEVELS: LevelDef[] = [
     fog: 0,
     rivalSkill: [0.8, 0.9],
     rivalAggro: [0.25, 0.55],
-    hiddenTraffic: [0.05, 0.14],
+    hiddenTraffic: [0.05, 0.3],
     signalEvery: 22,
   },
   {
@@ -79,7 +79,7 @@ export const LEVELS: LevelDef[] = [
     fog: 0,
     rivalSkill: [0.85, 0.94],
     rivalAggro: [0.45, 0.8],
-    hiddenTraffic: [0.06, 0.2],
+    hiddenTraffic: [0.06, 0.35],
     signalEvery: 15,
   },
   {
@@ -101,7 +101,7 @@ export const LEVELS: LevelDef[] = [
     fog: 1,
     rivalSkill: [0.89, 0.97],
     rivalAggro: [0.6, 1],
-    hiddenTraffic: [0.07, 0.24],
+    hiddenTraffic: [0.07, 0.4],
     signalEvery: 11,
   },
 ];

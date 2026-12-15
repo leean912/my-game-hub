@@ -44,7 +44,7 @@ export class RivalAI {
   private bumpCd = rand(3, 8);
   /** Drifting round a hairpin (seconds left). */
   private hb = 0;
-  /** Stuck behind traffic right now (it flashes, and the traffic squeezes over). */
+  /** Stuck behind traffic right now (it flashes: a car in the right lane moves over). */
   stuck = false;
   /** Covering your line for a moment. */
   private coverT = 0;
@@ -97,7 +97,7 @@ export class RivalAI {
     // ---- traffic and the other racers: find the way through
     // Every few centimetres across the road (lanes, the line between them, the shoulder), how far ahead it's
     // clear for something your width; go for the best gap you can get to. A bike splits lanes and takes the
-    // shoulder; a car needs a lane (the traffic squeezes over for it when it's stuck: see Game).
+    // shoulder; a car needs a lane (stuck behind something in the right lane, it flashes it over: see Game).
     const look = clamp(v * 2.6, 25, 95);
     const len = r.spec.length;
     const margin = r.isBike ? 0.2 : 0.35;
@@ -167,7 +167,7 @@ export class RivalAI {
       const across = Math.abs(target - r.x) / 2.6 + 0.4;
       if (Math.abs(target - r.x) < 0.3 || now.dist / Math.max(0.1, v - now.sp) < across) vAllowed = Math.min(vAllowed, follow(now.dist, now.sp));
     }
-    /** Stuck behind traffic: it flashes (and the traffic makes room: see Game). */
+    /** Stuck behind traffic: it flashes (a car in the right lane moves over: see Game). */
     this.stuck = blocked && bestClear < 30 && bestSp < vAllowed - 2;
     const blocker = blocked && bestClear < 40;
 

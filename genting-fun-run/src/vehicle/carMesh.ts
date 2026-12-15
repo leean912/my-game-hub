@@ -233,8 +233,8 @@ export function detachMirror(m: CarMesh, i: number): THREE.Mesh | null {
   return mir;
 }
 
-const SIMPLE_HEAD = new THREE.MeshStandardMaterial({ color: 0xdddddd, emissive: 0xfff4d0, emissiveIntensity: 0.4 });
-const SIMPLE_TAIL = new THREE.MeshStandardMaterial({ color: 0x7a0d0d, emissive: 0xff1a1a, emissiveIntensity: 0.5 });
+export const SIMPLE_HEAD = new THREE.MeshStandardMaterial({ color: 0xdddddd, emissive: 0xfff4d0, emissiveIntensity: 0.4 });
+export const SIMPLE_TAIL = new THREE.MeshStandardMaterial({ color: 0x7a0d0d, emissive: 0xff1a1a, emissiveIntensity: 0.5 });
 const SIMPLE_PAINT = new Map<number, THREE.MeshStandardMaterial>();
 /** A cheap car (4 draw calls, shared materials) for the other carriageway: no wheels, mirrors or indicators. */
 export function simpleCarMesh(t: CarType, color: number): THREE.Group {
@@ -289,6 +289,28 @@ export function boxPart(mat: THREE.Material, sx: number, sy: number, sz: number,
   return m;
 }
 
+/** A rider sitting on a kapcai (seat about 0.83 m up, feet on the pegs, hands on the bars), facing +Z. */
+export function buildRider(look: RiderLook): THREE.Group {
+  const g = new THREE.Group();
+  const skin = riderMat(look.skin), shirt = riderMat(look.shirt), pants = riderMat(look.pants), helmet = riderMat(look.helmet);
+  for (const sx of [1, -1]) {
+    g.add(
+      boxPart(pants, 0.15, 0.15, 0.48, 0.13 * sx, 0.9, -0.05),        // thigh
+      boxPart(pants, 0.13, 0.42, 0.13, 0.17 * sx, 0.62, 0.2),         // shin
+      boxPart(TRIM_MAT, 0.13, 0.08, 0.24, 0.17 * sx, 0.4, 0.25),      // shoe on the footrest
+      boxPart(shirt, 0.11, 0.11, 0.42, 0.24 * sx, 1.24, 0.12, 0.6),   // upper arm, reaching forward
+      boxPart(skin, 0.09, 0.09, 0.3, 0.3 * sx, 1.08, 0.42, 0.25),     // forearm
+    );
+  }
+  g.add(
+    boxPart(shirt, 0.4, 0.56, 0.24, 0, 1.24, -0.2, 0.28),              // torso, leaning forward
+    boxPart(skin, 0.11, 0.1, 0.11, 0, 1.55, -0.1),                     // neck
+    boxPart(helmet, 0.29, 0.29, 0.31, 0, 1.73, -0.05),                 // helmet
+    boxPart(GLASS_MAT, 0.24, 0.1, 0.02, 0, 1.72, 0.11),                // visor
+  );
+  return g;
+}
+
 /** A motorbike (nose toward +Z), with its rider unless `rider` is null (parked). */
 export function buildBikeMesh(t: CarType, color: number, rider: RiderLook | null): CarMesh {
   const root = new THREE.Group();
@@ -328,27 +350,8 @@ export function buildBikeMesh(t: CarType, color: number, rider: RiderLook | null
     root.add(pivot);
     wheels.push(pivot);
   }
-  let riderGroup: THREE.Group | undefined;
-  if (rider) {
-    riderGroup = new THREE.Group();
-    const skin = riderMat(rider.skin), shirt = riderMat(rider.shirt), pants = riderMat(rider.pants), helmet = riderMat(rider.helmet);
-    for (const sx of [1, -1]) {
-      riderGroup.add(
-        boxPart(pants, 0.15, 0.15, 0.48, 0.13 * sx, 0.9, -0.05),        // thigh
-        boxPart(pants, 0.13, 0.42, 0.13, 0.17 * sx, 0.62, 0.2),         // shin
-        boxPart(TRIM_MAT, 0.13, 0.08, 0.24, 0.17 * sx, 0.4, 0.25),      // shoe on the footrest
-        boxPart(shirt, 0.11, 0.11, 0.42, 0.24 * sx, 1.24, 0.12, 0.6),   // upper arm, reaching forward
-        boxPart(skin, 0.09, 0.09, 0.3, 0.3 * sx, 1.08, 0.42, 0.25),     // forearm
-      );
-    }
-    riderGroup.add(
-      boxPart(shirt, 0.4, 0.56, 0.24, 0, 1.24, -0.2, 0.28),              // torso, leaning forward
-      boxPart(skin, 0.11, 0.1, 0.11, 0, 1.55, -0.1),                     // neck
-      boxPart(helmet, 0.29, 0.29, 0.31, 0, 1.73, -0.05),                 // helmet
-      boxPart(GLASS_MAT, 0.24, 0.1, 0.02, 0, 1.72, 0.11),                // visor
-    );
-    root.add(riderGroup);
-  }
+  const riderGroup = rider ? buildRider(rider) : undefined;
+  if (riderGroup) root.add(riderGroup);
   return { root, wheels, lights, bodyMat, rider: riderGroup, mirrors: [] };
 }
 

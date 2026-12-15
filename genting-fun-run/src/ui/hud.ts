@@ -420,12 +420,12 @@ const TEMPLATE = `
     <div class="howto">
       <div><b>The race:</b> first to the top wins. 528 m up to 950, down into Gohtong Jaya, then the long climb with the hairpins past Chin Swee to 1,700 m. Climbs slow you, descents speed you up, and the bends decide everything.</div>
       <div><b>Nothing steers for you:</b> turn into every bend yourself, brake before it, or meet the guardrail. A bike throws you off; a car spins. Either way it costs you time, not the race.</div>
-      <div><b>The traffic:</b> tour buses and lorries crawling up, a lane hogger sitting in the right lane, sports-car clubs blasting through. Flash (<b>F</b>) and honk (<b>H</b>) to hurry someone over (a hogger won't budge).</div>
+      <div><b>The traffic:</b> tour buses and lorries crawling up, a lane hogger sitting in the right lane, sports-car clubs blasting through. Flash (<b>F</b>) or honk (<b>H</b>) the car in front: in the right lane it moves over to the left (a hogger takes its time); in the left lane, go round it on the right.</div>
       <div><b>The rivals</b> ride rough: they block your line, lean on you when you're alongside, and have plenty to say. Shout back (<b>T</b>), at your own risk.</div>
     </div>
     <div class="menu-foot">
       <button class="btn-mute ghost">🔊 Sound on</button>
-      <span>Satire. Don't do any of this. · <span class="map-source"></span> · sounds synthesised</span>
+      <span>Satire. Don't do any of this. · <span class="map-source"></span> · vehicle models by Polyfork (CC BY 4.0) · sounds synthesised</span>
     </div>
   </div>
 </div>

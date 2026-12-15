@@ -4,6 +4,7 @@ import { frameAt, laneX, worldAt, type Frame } from '../route/route.ts';
 import { buildBikeRig, poseRider, type BikeRig } from './bikeMesh.ts';
 import { buildCarMeshFast, setLights, type CarMesh, type RiderLook } from './carMesh.ts';
 import { SPORTS } from './carTypes.ts';
+import { buildGt3Mesh } from './gt3.ts';
 import { VEHICLES, type VehicleSpec } from './vehicles.ts';
 
 // A racer: you, or one of the seven rivals (the same physics for everyone; the
@@ -124,7 +125,7 @@ export class Racer {
       this.scene?.add(this.rig.root);
       return this.rig.root;
     }
-    this.car = buildCarMeshFast(SPORTS, this.color);
+    this.car = buildGt3Mesh(this.color) ?? buildCarMeshFast(SPORTS, this.color);
     this.rig = null;
     this.car.root.traverse((o) => { o.castShadow = true; });
     this.scene?.add(this.car.root);

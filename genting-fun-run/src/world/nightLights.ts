@@ -3,6 +3,8 @@ import { Traffic } from '../ai/traffic.ts';
 import { lampSpots, type LampSpots } from '../vehicle/carMesh.ts';
 import type { CarType } from '../vehicle/carTypes.ts';
 import { SPORTS } from '../vehicle/carTypes.ts';
+import { gt3LampSpots } from '../vehicle/gt3.ts';
+import { npcLampSpots } from '../vehicle/npcModels.ts';
 import type { Racer } from '../vehicle/racer.ts';
 
 // (From Rempit Run's night.) In the thick mist every vehicle drives with its lights on. The lamp boxes on the models
@@ -122,8 +124,8 @@ export class NightLights {
   update(cam: THREE.Vector3, traffic: Traffic, racers: Racer[]) {
     this.heads.n = this.tails.n = this.nPools = 0;
     if (this.on) {
-      for (const c of traffic.cars) this.vehicle(cam, c.mesh.root, lampSpots(c.type), Traffic.braking(c), c.type);
-      for (const o of traffic.oncoming) if (o.mesh.visible) this.vehicle(cam, o.mesh, lampSpots(o.type), false, o.type);
+      for (const c of traffic.cars) this.vehicle(cam, c.mesh.root, this.spots(c.type), Traffic.braking(c), c.type);
+      for (const o of traffic.oncoming) if (o.mesh.visible) this.vehicle(cam, o.mesh, this.spots(o.type), false, o.type);
       racers.forEach((r, i) => {
         if (r.state !== 'riding' || !r.root.visible) return;
         if (r.rig) {
@@ -131,7 +133,7 @@ export class NightLights {
           this.bikeSpots.head[0].set(0, 0.88, wb + 0.12);
           this.bikeSpots.tail[0].set(0, 0.78, -wb - 0.26);
           this.vehicle(cam, r.root, this.bikeSpots, r.braking, i === 0 ? null : BIKE_TYPE);
-        } else this.vehicle(cam, r.root, lampSpots(SPORTS), r.braking, i === 0 ? null : SPORTS);
+        } else this.vehicle(cam, r.root, gt3LampSpots() ?? lampSpots(SPORTS), r.braking, i === 0 ? null : SPORTS);
       });
     }
     this.heads.commit();
@@ -141,6 +143,11 @@ export class NightLights {
   }
 
   /** One vehicle: its lamps' glow (from the side each one faces) and, unless it's you, the pool ahead of it. */
+  /** Where a traffic vehicle's lamps are: on its model if it has one (the sports cars are the racers' GT3), else the box one's. */
+  private spots(t: CarType): LampSpots {
+    return (t.sports ? gt3LampSpots() : npcLampSpots(t)) ?? lampSpots(t);
+  }
+
   private vehicle(cam: THREE.Vector3, root: THREE.Object3D, spots: LampSpots, braking: boolean, type: CarType | null) {
     root.updateMatrix();
     const m = root.matrix;

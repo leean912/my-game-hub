@@ -40,13 +40,14 @@ time (a bike throws you off, a car spins), never the race.
 - **Big Bike:** 180 km/h, threads the gaps in the traffic. Knocks cost balance; at zero you're off.
 - **Sports Car:** 230 km/h, more grip, shrugs off a bump, too wide for the gaps.
 - **The rivals** use the same physics with a computer on the controls: they take racing lines, brake for the
-  bends, find a way through the traffic (on a bike: splitting lanes and riding the shoulder; in a car: the traffic squeezes
-  over to its edge of the road to let it through), cover your line when you're right behind, lean on you when you're alongside,
+  bends, find a way through the traffic (on a bike: splitting lanes and riding the shoulder; in a car: through the gaps,
+  flashing a slow car in the right lane over), cover your line when you're right behind, lean on you when you're alongside,
   sometimes get a bend wrong, drift the tightest hairpins, and have plenty to say (recorded voices). Shout back with **T**.
 - **The traffic:** cars, tour buses and lorries crawling up the left lane, a **lane hogger** in the right lane
-  every few minutes (flash and honk all you like, it won't move), and groups of **sports cars** racing up through
-  everything. Flash (**F**) and honk (**H**) a slow car ahead to hurry it over (in the car, the traffic just ahead squeezes over to
-  let you through the middle). Oncoming traffic on the way down.
+  every few minutes (flash and honk all you like, it takes its time moving over), and groups of **sports cars** racing up
+  through everything. Everyone keeps to their lane. Flash (**F**) or honk (**H**) the car in front of you: in the right
+  lane it signals and moves over to the left when there's room (a hogger only after a while, the stubborn ones longer);
+  in the left lane it stays put and the driver tells you to overtake on the right. Oncoming traffic on the way down.
 
 | Race | |
 |---|---|
@@ -114,3 +115,23 @@ cd tools/voices && npm install && node make-voices.ts
 
 Road and buildings © OpenStreetMap contributors (ODbL 1.0). Elevation: SRTM (NASA / USGS), public domain. Route via
 OSRM. Sounds synthesised with Web Audio; voices by Kokoro TTS. No real brands, makes or riders.
+
+The vehicle models (`public/models/`) are by [Polyfork](https://polyfork.dev), each
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), repainted in the game:
+
+| File | Model | In the game |
+|---|---|---|
+| `gt3.glb` | [GT3 Gymkhana Car](https://polyfork.dev/asset/model-of-a-gt3-32b70d) | the racers' Sports Car, and the sports cars in the traffic (`src/vehicle/gt3.ts`) |
+| `compact-hatchback.glb` | [Compact Hatchback](https://polyfork.dev/asset/compact-hatchback-386417) | kompak |
+| `small-hatchback.glb` | [Small Hatchback Car](https://polyfork.dev/asset/small-hatchback-car-7e8ab3) | hatchback |
+| `saloon.glb` | [Saloon Car](https://polyfork.dev/asset/saloon-car-06e7d9) | sedan |
+| `minivan.glb` | [Family Minivan](https://polyfork.dev/asset/family-minivan-924de0) | MPV |
+| `pickup.glb` | [Suburban Pickup Truck](https://polyfork.dev/asset/suburban-pickup-truck-d15ea2) | pickup |
+| `moped.glb` | [Delivery Moped](https://polyfork.dev/asset/delivery-moped-1aa2ce) | kapcai (the rider is the game's own) |
+| `lorry.glb` | [Delivery Truck](https://polyfork.dev/asset/delivery-truck-a9537e) | small lorry |
+| `box-lorry.glb` | [Box Truck](https://polyfork.dev/asset/box-truck-7ac56a) | box lorry |
+| `tanker.glb` | [Aviation Fuel Tanker Truck](https://polyfork.dev/asset/aviation-fuel-tanker-truck-37ed29) | tanker |
+| `bus.glb` | [Single-Deck City Bus](https://polyfork.dev/asset/single-deck-city-bus-397d79) | express bus |
+
+The traffic's models are set up in `src/vehicle/npcModels.ts` (which colour zone is the paint, which are the lamps).
+To look at them all side by side, run `npm run dev` and open `/tools/model-viewer.html`.

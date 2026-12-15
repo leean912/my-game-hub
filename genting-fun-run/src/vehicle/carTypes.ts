@@ -36,16 +36,16 @@ export const CAR_TYPES = {
   mpv: { key: 'mpv', length: 4.9, width: 1.85, bodyH: 0.85, cabinH: 0.8, cabinLen: 3.5, cabinZ: -0.3, wheelR: 0.33 },
 } satisfies Record<string, CarType>;
 
-/** Small delivery lorry (cab up front, box behind). */
+/** Small delivery lorry (cab up front, box behind). The sizes match its model (npcModels.ts). */
 export const LORRY: CarType = {
-  key: 'lorry', length: 6.6, width: 2.1, bodyH: 0.75, cabinH: 1.35, cabinLen: 1.7, cabinZ: 2.3, wheelR: 0.42,
-  cargo: { h: 2.2, len: 4.4, z: -0.95 }, heavy: true,
+  key: 'lorry', length: 6.0, width: 2.2, bodyH: 0.75, cabinH: 1.35, cabinLen: 1.6, cabinZ: 2.05, wheelR: 0.4,
+  cargo: { h: 2.2, len: 3.9, z: -0.95 }, heavy: true,
 };
 
-/** Big highway lorry: the ones that "race" each other side by side at 2 km/h difference. */
+/** Bigger box lorry. */
 export const LORRY_BIG: CarType = {
-  key: 'lorry-big', length: 10, width: 2.45, bodyH: 0.95, cabinH: 1.55, cabinLen: 2.0, cabinZ: 3.9, wheelR: 0.52,
-  cargo: { h: 2.75, len: 7.5, z: -1.15 }, heavy: true,
+  key: 'lorry-big', length: 8.0, width: 2.45, bodyH: 0.95, cabinH: 1.55, cabinLen: 1.9, cabinZ: 2.95, wheelR: 0.48,
+  cargo: { h: 2.6, len: 5.8, z: -1.0 }, heavy: true,
 };
 
 /** Fuel tanker. */

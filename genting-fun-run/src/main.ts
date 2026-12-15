@@ -12,6 +12,8 @@ import { Culler } from './world/cull.ts';
 import { Game } from './game/game.ts';
 import { LEVELS } from './game/levels.ts';
 import { VEHICLES } from './vehicle/vehicles.ts';
+import { loadGt3 } from './vehicle/gt3.ts';
+import { loadNpcModels } from './vehicle/npcModels.ts';
 import { frameAt } from './route/route.ts';
 import { Hud } from './ui/hud.ts';
 import { Sfx } from './audio/sfx.ts';
@@ -336,7 +338,18 @@ function boot() {
 // Building the mountain takes a moment: show something first.
 const app = document.getElementById('app')!;
 app.innerHTML = '<div class="overlay loading"><div class="small-box"><h2>Genting Fun Run</h2><p class="tag">Building the road up Genting…</p></div></div>';
-setTimeout(() => {
+// The vehicle models first (a moment at most). Without the racers' car they get the box one; traffic models that
+// are slow to come in carry on loading, and the traffic picks each one up as soon as it's there.
+const models = `${import.meta.env.BASE_URL}models/`;
+const carModel = Promise.race([
+  Promise.all([
+    loadGt3(`${models}gt3.glb`).catch((err) => console.warn('Car model not loaded, using the box car:', err)),
+    loadNpcModels(models),
+  ]),
+  new Promise((done) => setTimeout(done, 8000)),
+]);
+setTimeout(async () => {
+  await carModel;
   try {
     app.innerHTML = '';
     boot();

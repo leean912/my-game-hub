@@ -10,7 +10,7 @@ import { AHEAD, BEHIND, Traffic, type RiderObstacle, type Veh } from '../ai/traf
 import { RivalAI } from '../ai/rivals.ts';
 import { LEVELS, type LevelDef } from './levels.ts';
 import {
-  CANCEL_LINES, CUT_IN_LINES, HOGGER_LINES, PLAYER_CRASH_LINES, PLAYER_ESCAPE_LINES, PLAYER_PASS_LINES, PLAYER_SHOUT_LINES,
+  CANCEL_LINES, CUT_IN_LINES, GO_RIGHT_LINES, HOGGER_LINES, PLAYER_CRASH_LINES, PLAYER_ESCAPE_LINES, PLAYER_PASS_LINES, PLAYER_SHOUT_LINES,
   RAGE_LINES, RIVAL_BUMPED_LINES, RIVAL_BUMP_LINES, RIVAL_CRASH_LINES, RIVAL_PASSED_LINES, RIVAL_PASS_LINES, RIVAL_SHOUT_BACK,
   RIVAL_START_LINES, RIVAL_WIN_LINES, SCRAPED_LINES, SHOUT_BACK_LINES, SHOUT_BACK_MEEK, TALK,
 } from './lines.ts';
@@ -327,11 +327,10 @@ export class Game {
       }
       this.racerContacts();
       this.overtakes();
-      // The rivals flash whatever is dawdling in front of them in the right lane (so it moves over).
+      // The rivals flash whatever is dawdling in front of them (in the right lane it moves over; in the left lane they go round).
       if (Math.floor(this.time * 2) !== Math.floor((this.time - dt) * 2)) {
-        // (Bikes squeeze through on their own; a car needs the traffic to make room.)
-        this.rivals.forEach((r, i) => { if (r.state === 'riding' && this.ais[i].stuck) { if (r.isBike) this.flashAheadOf(r); else this.makeRoomAhead(r); } });
-        if (this.autoFlash && p.state === 'riding' && this.carInPath(p)) { if (p.isBike) this.flashAheadOf(p); else this.makeRoomAhead(p); }
+        this.rivals.forEach((r, i) => { if (r.state === 'riding' && this.ais[i].stuck) this.flashAheadOf(r); });
+        if (this.autoFlash && p.state === 'riding' && this.carInPath(p)) this.flashAheadOf(p);
       }
       if (p.state === 'riding') {
         this.signalWindows();
@@ -357,14 +356,13 @@ export class Game {
     }
   }
 
-  /** A racer catching a car in its path flashes it (and it moves over if it can). */
+  /** A racer catching a car in its path flashes it (in the right lane it moves over to the left, when it can). */
   private flashAheadOf(r: Racer) {
     for (const c of this.traffic.cars) {
       const d = c.s - r.s;
       if (d < 0 || d > 28 || c.isBike || c.v > r.v + 0.5) continue;
       if (Math.abs(c.x - r.x) > (c.w + r.spec.width) / 2 + 0.4) continue;
-      c.flashedFromBehindAt = this.traffic.time;
-      c.decideT = Math.min(c.decideT, 0.4);
+      this.traffic.moveOver(c);
       return;
     }
   }
@@ -372,15 +370,6 @@ export class Game {
   /** A car right ahead in a racer's path that it's catching. */
   private carInPath(r: Racer) {
     return this.traffic.cars.some((c) => c.s - r.s > 0 && c.s - r.s < 28 && !c.isBike && c.v < r.v + 0.5 && Math.abs(c.x - r.x) < (c.w + r.spec.width) / 2 + 0.4);
-  }
-
-  /** A racer stuck behind traffic flashes it: everything just ahead squeezes over to let it through. */
-  private makeRoomAhead(r: Racer) {
-    for (const c of this.traffic.cars) {
-      const d = c.s - r.s;
-      if (d < -2 || d > 40 || c.v > r.v + 1) continue;
-      this.traffic.makeRoom(c, this.riderObstacles());
-    }
   }
 
   /** Past the line: ease off and roll to a stop. */
@@ -577,26 +566,34 @@ export class Game {
 
   get flashing() { return this.flashT > 0; }
 
-  /** Hurry a slow car in your lane out of the way (a hogger won't budge). */
+  /**
+   * Honk or flash at the car right in front of you. In the right lane it signals and moves over to the left when
+   * there's room (a lane hogger takes its time); in the left lane it stays where it is and the driver tells you to go
+   * round on the right. Nothing squeezes over to its edge of the road: everyone keeps to their lane.
+   */
   private nudgeAhead(what: 'honk' | 'flash') {
     const p = this.player;
+    let ahead: Veh | null = null, nearest = 45;
     for (const c of this.traffic.cars) {
       const d = c.s - p.s;
       if (d < -6 || d > 60) continue;
+      // (Everyone near hears and sees it: a car signalling into your lane gets flashed and honked out of it, see signalWindows.)
       if (what === 'honk') c.honkedAt = this.time;
       else c.flashedAt = this.time;
-      if (d > -2 && d < 40 && c.v < p.v + 1 && !p.isBike) this.traffic.makeRoom(c, this.riderObstacles());
       if (!c.isBike && !c.raging) c.anger += 0.03;
       const inPath = Math.abs(c.x - p.x) < (c.w + p.spec.width) / 2 + 0.2;
-      if (inPath && d > 0 && d < 30 && c.style === 'hogger' && !c.raging) {
+      if (inPath && !c.isBike && d > 0 && d < nearest) { nearest = d; ahead = c; }
+    }
+    if (!ahead) return;
+    const c = ahead;
+    switch (this.traffic.moveOver(c)) {
+      case 'stay':
+        if (c.talkCd <= 0) this.carSay(c, pick(GO_RIGHT_LINES), c.temper < 0.3 ? 'sorry' : 'angry', 0.3);
+        break;
+      case 'later':
         if (chance(0.3)) c.brakeTapT = 0.7;
         if (c.talkCd <= 0 && chance(TALK.hogger)) this.carSay(c, pick(HOGGER_LINES), 'sorry', 0.4);
-        continue;
-      }
-      if (inPath && d > 0 && d < 30 && !c.isBike && !c.raging && c.pendingLane < 0 && c.v < p.v + 2 && chance(0.45 - c.temper * 0.3)) {
-        const to = c.lane > 0 ? c.lane - 1 : c.lane + 1;
-        this.traffic.startLaneChange(c, to, true, this.riderObstacles());
-      }
+        break;
     }
   }
 

@@ -5,6 +5,7 @@
     "title": "Parking Rush",
     "tagline": "Find a parking bay in real KL and Klang Valley streets",
     "description": "Sri Petaling, SS15 and Desa Sri Hartamas, street for street from OpenStreetMap, with their real shops and kopitiams. Only one or two free bays, and everyone wants them: snatchers, double-parkers, people \"saving\" bays, slow drivers, motorbikes and jams.",
+    "seoDescription": "Free 3D parking game in your browser, on the real streets of Sri Petaling, SS15 and Desa Sri Hartamas. Beat the snatchers and double-parkers to the last free bay.",
     "thumb": "thumbs/parking-rush.jpg",
     "thumbAlt": "Driving down a row of shophouses with clinic and nasi kandar signboards, cars parked on both sides",
     "tags": [
@@ -20,6 +21,7 @@
     "title": "Rempit Run",
     "tagline": "Seremban to KL on a kapcai, scoring points for every bad habit",
     "description": "47 km of the Seremban–KL highway, compressed. Flash and honk cars out of their lane changes, lane split between lorries, knock off side mirrors, kick doors and shout at everyone. Three lives, road rage, rain under the flyovers, and a toll plaza at the end. Satire: don't do any of this.",
+    "seoDescription": "Free 3D motorbike game in your browser: a kapcai from Seremban to KL, 47 km of highway, lane splitting between lorries and honking at everyone. Satire.",
     "thumb": "thumbs/rempit-run.jpg",
     "thumbAlt": "A motorcyclist squeezing between a lorry and a car on a highway lined with oil palms, shouting \"Woi, laju sikit!\"",
     "tags": [
@@ -35,6 +37,7 @@
     "title": "Genting Fun Run",
     "tagline": "Eight of you race up the real road to Genting Highlands",
     "description": "18.7 km from the Karak Highway at Genting Sempah to Resorts World, traced from OpenStreetMap with the real hills and hairpins. Big bike or sports car against seven rivals who block, bump and trash-talk, through tour buses, lane hoggers and sports-car clubs. Showers on the way up, and the Evil race is in the clouds. Satire: don't.",
+    "seoDescription": "Free 3D racing game in your browser: eight racers up the real 18.7 km road to Genting Highlands, with hairpins, tour buses and rivals who block and bump. Satire.",
     "thumb": "thumbs/genting-fun-run.jpg",
     "thumbAlt": "A pack of superbikes leaning up a forested mountain road with a guardrail and a cutting",
     "tags": [

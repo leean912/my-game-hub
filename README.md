@@ -13,7 +13,9 @@ games, each game lives under its own path.
 ```
 games.json              the list of games (shown as cards on the hub page, built into dist/<slug>/)
 hub/index.html          the hub page (cards go where <!-- GAMES --> is); hub/thumbs/ has the card pictures
-scripts/build-hub.mjs   builds every game and the hub page into dist/
+hub/favicon.*, hub/apple-touch-icon.png, hub/share.jpg   the site's icons and the hub's share picture (npm run images)
+scripts/build-hub.mjs   builds every game and the hub page into dist/, with the SEO tags, robots.txt and sitemap.xml
+scripts/make-images.mjs makes the .ico/.png icons and hub/share.jpg from hub/favicon.svg and the thumbnails
 sri-petaling-parking/   Parking Rush (its own package.json, README, tests)
 rempit-run/             Rempit Run (its own package.json, README, tests)
 wrangler.jsonc          Cloudflare: serve dist/ as a static site
@@ -47,8 +49,30 @@ Every push to `main` goes live; other branches get a preview link. From your own
 
 1. Put it in its own folder, with an `npm run build` that builds a static site into `dist/` and accepts Vite's
    `--base` option (it's served from `/<slug>/`, so asset paths must respect the base, e.g. `import.meta.env.BASE_URL`).
-2. Add it to `games.json` (slug, folder, title, tagline, description, tags) and put a 16:9 picture in `hub/thumbs/`.
-3. `npm run build` and `npm run preview` to check, then push.
+2. Add it to `games.json` (slug, folder, title, tagline, description, seoDescription, tags) and put a 16:9 picture
+   in `hub/thumbs/`. Its `index.html` needs a `<title>` (the build replaces it) and a `</head>`.
+3. `npm run images` to put it on the hub's share picture (the first three games are on it), if it's one of those.
+4. `npm run build` and `npm run preview` to check, then push.
+
+## SEO and link previews
+
+`npm run build` does it all; nothing runs on the server. On every page it adds a canonical link, Open Graph tags (the
+title, text and picture WhatsApp, Facebook and X show for a shared link), the icons and schema.org structured data
+(`WebSite` and a list of the games on the hub, `VideoGame` on each game). It also writes `robots.txt` and
+`sitemap.xml`.
+
+| Where | What it sets |
+|---|---|
+| `SITE_URL` in `scripts/build-hub.mjs` | The site's address (`https://malaysia-game-hub.siderman912.workers.dev`). Change it if the site gets its own domain, or set `SITE_URL` when building. |
+| `hub/index.html` | The hub's `<title>` and `<meta name="description">`. |
+| `games.json` | Each game's search title (`seoTitle`, default "Title: tagline"), search description (`seoDescription`, default `description`; keep it to about 155 characters, the rest gets cut off) and share picture (`thumb`, `thumbAlt`). |
+
+Builds of branches other than `main` on Cloudflare get `noindex`, so preview links stay out of search results.
+
+To get the site into Google: in [Google Search Console](https://search.google.com/search-console), add a
+**URL prefix** property for the site's address, verify it with the **HTML file** method (put the
+`google<code>.html` file you're given in `hub/`, then build and push), and submit `sitemap.xml` under Sitemaps.
+[Bing Webmaster Tools](https://www.bing.com/webmasters) can import the site from Search Console.
 
 ## Licence
 

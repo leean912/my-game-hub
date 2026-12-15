@@ -39,7 +39,7 @@ In the Cloudflare dashboard: Workers & Pages -> Create -> Import a repository ->
 | Root directory | *(leave empty: the repo root)* |
 | Build command | `npm run build` |
 | Deploy command | `npx wrangler deploy` |
-| Non-production branch deploy command | `npx wrangler versions upload` |
+| Non-production branch deploy command | `npx wrangler preview` (Cloudflare's default; it needs the `previews` block in `wrangler.jsonc`), or `npx wrangler versions upload` |
 
 The Worker's name must match `name` in `wrangler.jsonc` (`malaysia-game-hub`). Node 22 comes from `.node-version`.
 Every push to `main` goes live; other branches get a preview link. From your own machine instead:

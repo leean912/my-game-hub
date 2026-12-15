@@ -8,9 +8,9 @@ Three.js games, each served under `/<slug>/`. Production: https://malaysia-game-
 
 | What | State |
 |---|---|
-| Branch | `claude/wizardly-bohr-6yb7p7`, pushed, 2 commits ahead of `main` |
+| Branch | `claude/wizardly-bohr-6yb7p7`, pushed, 4 commits ahead of `main` (the last two only add and update this file) |
 | Pull request | [#2 "Hub: SEO and link previews for every page"](https://github.com/leean912/my-game-hub/pull/2): open, **not merged**, no review comments |
-| Cloudflare build of the latest commit (`b277178`) | **Passed.** Preview: https://54473091-malaysia-game-hub.siderman912.workers.dev |
+| Cloudflare build of `b277178` (the previews fix) | **Passed.** Preview: https://54473091-malaysia-game-hub.siderman912.workers.dev. Later commits only touch this file; check their builds with the `check-runs` command below. |
 | Cloudflare build of the first commit (`db32845`) | Failed in the deploy step (`wrangler preview` wanted a `previews` block). Fixed by `b277178`. |
 
 Commits on the branch:
@@ -18,6 +18,7 @@ Commits on the branch:
 1. `db32845` **Hub: SEO and link previews for every page**: the SEO work below.
 2. `b277178` **Cloudflare: add an empty previews block so branch builds deploy**: adds `"previews": {}` to
    `wrangler.jsonc` and updates the README's deploy table.
+3. Two commits that add and update this `HANDOVER.md`. Delete it before merging if it shouldn't land in `main`.
 
 ## What was built (all at build time, in `npm run build`)
 

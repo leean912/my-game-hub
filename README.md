@@ -7,6 +7,7 @@ games, each game lives under its own path.
 |---|---|---|
 | [Parking Rush](sri-petaling-parking/) | `/parking-rush/` | 3D parking game on real Sri Petaling and SS15 streets: find one of the last free bays before the snatchers, past double-parkers, bay savers, motorbikes and jams. Three.js + Rapier + Vite. |
 | [Rempit Run](rempit-run/) | `/rempit-run/` | Satirical motorbike run from Seremban to KL on the highway: points for flashing and honking at lane-changers, lane splitting, knocking off mirrors, kicking doors, shouting and speed. Three lives, road rage, rain, toll plazas. Three.js + Vite. |
+| [Racing Fun Run](racing-fun-run/) | `/racing-fun-run/` | Satirical 3D race on real Malaysian roads, eight racers on big bikes or sports cars through the traffic. First map: the 18.7 km road up to Genting Highlands from OpenStreetMap and SRTM heights; more maps coming soon. Three.js + Vite. |
 
 ## Layout
 
@@ -14,10 +15,12 @@ games, each game lives under its own path.
 games.json              the list of games (shown as cards on the hub page, built into dist/<slug>/)
 hub/index.html          the hub page (cards go where <!-- GAMES --> is); hub/thumbs/ has the card pictures
 hub/favicon.*, hub/apple-touch-icon.png, hub/share.jpg   the site's icons and the hub's share picture (npm run images)
+hub/_redirects          old addresses that moved (Cloudflare reads it from dist/), e.g. /genting-fun-run/ -> /racing-fun-run/
 scripts/build-hub.mjs   builds every game and the hub page into dist/, with the SEO tags, robots.txt and sitemap.xml
 scripts/make-images.mjs makes the .ico/.png icons and hub/share.jpg from hub/favicon.svg and the thumbnails
 sri-petaling-parking/   Parking Rush (its own package.json, README, tests)
 rempit-run/             Rempit Run (its own package.json, README, tests)
+racing-fun-run/         Racing Fun Run (its own package.json, README, tests)
 wrangler.jsonc          Cloudflare: serve dist/ as a static site
 ```
 

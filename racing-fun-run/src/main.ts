@@ -11,6 +11,7 @@ import { NightLights } from './world/nightLights.ts';
 import { Culler } from './world/cull.ts';
 import { Game } from './game/game.ts';
 import { LEVELS } from './game/levels.ts';
+import { MAPS } from './game/maps.ts';
 import { VEHICLES } from './vehicle/vehicles.ts';
 import { loadGt3 } from './vehicle/gt3.ts';
 import { loadNpcModels } from './vehicle/npcModels.ts';
@@ -25,6 +26,7 @@ import { SpeechBubbles } from './ui/bubbles.ts';
 // once at the start (the real road is 19 km of it).
 
 const FIXED_DT = 1 / 60;
+// Saved settings keep the gfr- prefix from when the game was Genting Fun Run, so they carry over the rename.
 const VEHICLE_KEY = 'gfr-vehicle';
 const MUTE_KEY = 'gfr-muted';
 
@@ -149,6 +151,12 @@ function boot() {
     game.syncVisuals(1, 0);
     rig.setMode('chase', camTarget());
   };
+  /** Only Genting is built so far (it's the scene already loaded); the other maps are "coming soon". */
+  const chooseMap = (i: number) => {
+    if (!MAPS[i]?.ready) return;
+    sfx.unlock();
+    hud!.showVehicles();
+  };
   const chooseVehicle = (i: number) => {
     sfx.unlock();
     vIndex = i;
@@ -162,6 +170,7 @@ function boot() {
   };
 
   hud = new Hud(app, {
+    chooseMap,
     chooseVehicle,
     play,
     retry: () => play(game.levelIndex),
@@ -181,7 +190,7 @@ function boot() {
 
   const stats = { fps: 0, vehicles: 0, drawCalls: 0, keys: '-' };
   const debug = createDebug({ game, stats });
-  if (import.meta.env.DEV) Object.assign(window, { game, rig, renderer, scene, env, play, chooseVehicle, snapCam: () => rig.snap(camTarget()) });
+  if (import.meta.env.DEV) Object.assign(window, { game, rig, renderer, scene, env, play, chooseMap, chooseVehicle, snapCam: () => rig.snap(camTarget()) });
 
   const onResize = () => {
     renderer.setSize(window.innerWidth, window.innerHeight);
@@ -208,9 +217,13 @@ function boot() {
       if (input.wasPressed('KeyR') || input.wasPressed('Enter')) play(game.levelIndex);
     }
     if (input.wasPressed('KeyM') && (s === 'paused' || s === 'result')) toMenu();
-    if (s === 'menu' && hud!.screen === 'vehicles') {
+    if (s === 'menu' && hud!.screen === 'maps') {
+      MAPS.forEach((_, i) => { if (input.wasPressed(`Digit${i + 1}`)) chooseMap(i); });
+      if (input.wasPressed('Enter')) chooseMap(MAPS.findIndex((m) => m.ready));
+    } else if (s === 'menu' && hud!.screen === 'vehicles') {
       VEHICLES.forEach((_, i) => { if (input.wasPressed(`Digit${i + 1}`)) chooseVehicle(i); });
       if (input.wasPressed('Enter')) chooseVehicle(vIndex);
+      if (input.wasPressed('Escape') || input.wasPressed('Backspace')) hud!.showMaps();
     } else if (s === 'menu') {
       LEVELS.forEach((_, i) => { if (input.wasPressed(`Digit${i + 1}`)) play(i); });
       if (input.wasPressed('Enter')) play(0);
@@ -337,7 +350,7 @@ function boot() {
 
 // Building the mountain takes a moment: show something first.
 const app = document.getElementById('app')!;
-app.innerHTML = '<div class="overlay loading"><div class="small-box"><h2>Genting Fun Run</h2><p class="tag">Building the road up Genting…</p></div></div>';
+app.innerHTML = '<div class="overlay loading"><div class="small-box"><h2>Racing Fun Run</h2><p class="tag">Building the road up Genting…</p></div></div>';
 // The vehicle models first (a moment at most). Without the racers' car they get the box one; traffic models that
 // are slow to come in carry on loading, and the traffic picks each one up as soon as it's there.
 const models = `${import.meta.env.BASE_URL}models/`;

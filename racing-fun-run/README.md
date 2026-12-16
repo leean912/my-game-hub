@@ -1,8 +1,12 @@
-# Genting Fun Run (prototype)
+# Racing Fun Run (prototype)
 
-A satirical browser 3D race: eight of you up the **real road to Genting Highlands**, from the Karak Highway
-ramp at Genting Sempah to Jalan Tan Sri Lim Goh Tong at Resorts World. 18.7 km at full size, every bend and
-hairpin where it really is. Illegal street racing kills people. Don't do any of this.
+A satirical browser 3D race: eight of you on real Malaysian roads. The first map is the **real road to Genting
+Highlands**, from the Karak Highway ramp at Genting Sempah to Jalan Tan Sri Lim Goh Tong at Resorts World. 18.7 km
+at full size, every bend and hairpin where it really is. More maps are coming. Illegal street racing kills people.
+Don't do any of this.
+
+(It was called Genting Fun Run, at `/genting-fun-run/`; the hub redirects the old address here, and saved best
+times and settings keep their `gfr-` keys so they carry over.)
 
 The road is traced from OpenStreetMap along the same route Google Maps gives (18.8 km, via Jalan Utama Genting
 Highlands and the Gohtong Jaya roundabout), with heights from NASA's SRTM elevation data: 528 m at the start, up
@@ -13,7 +17,7 @@ towers at the top) all come from the same data.
 ## Run it
 
 ```bash
-cd genting-fun-run
+cd racing-fun-run
 npm install        # first time only
 npm run dev        # then open the URL it prints
 ```
@@ -26,11 +30,17 @@ npm run dev        # then open the URL it prints
 | `npm run build` | Production build into `dist/` |
 | `npm run build-map` | Rebuild the map from the raw data (see below) |
 
-Deployed as part of the Malaysia Game Hub at `/genting-fun-run/` (see the README at the root of the repo).
+Deployed as part of the Malaysia Game Hub at `/racing-fun-run/` (see the README at the root of the repo).
+
+## Maps
+
+The first screen is the map picker. **Genting Highlands** is the only one built so far; the next map is on it as
+"coming soon", greyed out. The maps are listed in `src/game/maps.ts`, with what it takes to make one playable
+(Genting's road, land and buildings are the data in `src/route/`).
 
 ## The race
 
-Pick a **Big Bike** or a **Sports Car**; the seven rivals get the same. First to the top wins. Crashing costs you
+Pick a map, then a **Big Bike** or a **Sports Car**; the seven rivals get the same. First to the top wins. Crashing costs you
 time (a bike throws you off, a car spins), never the race.
 
 - **Nothing steers for you** (as in Rempit Run): turn into every bend yourself, brake before it, or meet the

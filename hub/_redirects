@@ -1,0 +1,4 @@
+# Old addresses that moved. Cloudflare reads this file from dist/ (it's copied there with the rest of hub/).
+# Racing Fun Run was Genting Fun Run: keep its old links (and search results) working.
+/genting-fun-run /racing-fun-run/ 301
+/genting-fun-run/* /racing-fun-run/:splat 301

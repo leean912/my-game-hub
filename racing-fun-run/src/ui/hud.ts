@@ -3,13 +3,15 @@ import { fmtTime, ordinal } from '../game/game.ts';
 import { LEVELS } from '../game/levels.ts';
 import { VEHICLES, type VehicleSpec } from '../vehicle/vehicles.ts';
 import { FINISH_S, MAP_SOURCE, PLACES, RACE_LEN, START_S, UP } from '../route/route.ts';
+import { MAPS } from '../game/maps.ts';
 
-// Everything on screen that isn't the 3D world: the vehicle picker and the
-// three races, the race HUD (your place, the clock, the order, a strip of the
+// Everything on screen that isn't the 3D world: the map picker, the vehicle
+// picker and the three races, the race HUD (your place, the clock, the order, a strip of the
 // climb with everyone on it, a map of the road, the speedo and altitude),
 // pause, and the results.
 
 export interface HudActions {
+  chooseMap(index: number): void;
   chooseVehicle(index: number): void;
   play(levelIndex: number): void;
   retry(): void;
@@ -24,6 +26,8 @@ const stars = (n: number) => '★'.repeat(n) + '☆'.repeat(3 - n);
 const pips = (n: number) => '●'.repeat(n) + '○'.repeat(5 - n);
 const hex = (c: number) => `#${c.toString(16).padStart(6, '0')}`;
 
+// Best times are Genting's, the only playable map so far. The keys keep the gfr- prefix from when the game was
+// Genting Fun Run, so times saved before the rename carry over.
 export function bestTime(v: string, level: string) {
   try { return Number(localStorage.getItem(`gfr-best-${v}-${level}`)) || 0; } catch { return 0; }
 }
@@ -31,7 +35,7 @@ export function bestStars(v: string, level: string) {
   try { return Number(localStorage.getItem(`gfr-best-${v}-${level}-stars`)) || 0; } catch { return 0; }
 }
 
-export type MenuScreen = 'vehicles' | 'levels';
+export type MenuScreen = 'maps' | 'vehicles' | 'levels';
 
 /** The climb, as a profile: [fraction along the race, height] every 50 m. */
 const PROFILE = (() => {
@@ -45,6 +49,7 @@ const profileY = (y: number) => 40 - ((y - Y_LO) / (Y_HI - Y_LO)) * 36;
 export class Hud {
   private root: HTMLElement;
   private hud: HTMLElement;
+  private mapsEl: HTMLElement;
   private vehiclesEl: HTMLElement;
   private levelsEl: HTMLElement;
   private pause: HTMLElement;
@@ -59,7 +64,7 @@ export class Hud {
   private map: HTMLCanvasElement;
   private mapBase: HTMLCanvasElement | null = null;
   private mapFrame = 0;
-  screen: MenuScreen = 'vehicles';
+  screen: MenuScreen = 'maps';
   vehicle: VehicleSpec = VEHICLES[0];
 
   constructor(root: HTMLElement, actions: HudActions) {
@@ -67,6 +72,7 @@ export class Hud {
     this.actions = actions;
     root.insertAdjacentHTML('beforeend', TEMPLATE);
     this.hud = $(root, '#hud');
+    this.mapsEl = $(root, '#maps');
     this.vehiclesEl = $(root, '#vehicles');
     this.levelsEl = $(root, '#levels');
     this.pause = $(root, '#pause');
@@ -81,15 +87,22 @@ export class Hud {
     $(root, '#btn-next').onclick = () => actions.next();
     $(root, '#btn-rmenu').onclick = () => actions.menu();
     $(root, '#btn-back').onclick = () => this.showVehicles();
+    $(root, '#btn-maps').onclick = () => this.showMaps();
     for (const b of root.querySelectorAll<HTMLButtonElement>('.btn-mute')) {
       b.onclick = () => {
         const label = actions.toggleMute() ? '🔇 Sound off' : '🔊 Sound on';
         for (const o of root.querySelectorAll<HTMLButtonElement>('.btn-mute')) o.textContent = label;
       };
     }
-    $(root, '.map-source').textContent = MAP_SOURCE;
+    for (const el of root.querySelectorAll('.map-source')) el.textContent = MAP_SOURCE;
     this.buildStrip();
-    this.renderVehicles();
+    this.renderMaps();
+  }
+
+  showMaps() {
+    this.screen = 'maps';
+    this.renderMaps();
+    this.refreshMenus();
   }
 
   showVehicles() {
@@ -111,8 +124,44 @@ export class Hud {
 
   private refreshMenus() {
     const inMenu = this.state === 'menu';
+    this.mapsEl.classList.toggle('hidden', !inMenu || this.screen !== 'maps');
     this.vehiclesEl.classList.toggle('hidden', !inMenu || this.screen !== 'vehicles');
     this.levelsEl.classList.toggle('hidden', !inMenu || this.screen !== 'levels');
+  }
+
+  private renderMaps() {
+    const list = $(this.mapsEl, '.maps');
+    list.innerHTML = '';
+    MAPS.forEach((m, i) => {
+      const card = document.createElement('button');
+      card.className = m.ready ? 'map-card' : 'map-card soon';
+      if (m.ready) {
+        const got = VEHICLES.reduce((n, v) => n + LEVELS.reduce((k, l) => k + bestStars(v.id, l.id), 0), 0);
+        const all = VEHICLES.length * LEVELS.length * 3;
+        const best = VEHICLES.map((v) => bestTime(v.id, LEVELS[0].id)).filter((t) => t > 0);
+        card.innerHTML = `
+          <div class="mc-thumb"></div>
+          <div class="mc-body">
+            <div class="mc-name"><kbd>${i + 1}</kbd> ${m.name}</div>
+            <div class="mc-place">📍 ${m.route}</div>
+            <div class="mc-blurb">${m.blurb}</div>
+            <div class="mc-meta">${m.facts.join(' · ')}</div>
+            <div class="mc-progress"><span>${got}/${all} ★</span><small>${best.length ? `best ${LEVELS[0].name} ⏱ ${fmtTime(Math.min(...best), true)}` : 'not raced yet'}</small></div>
+          </div>`;
+        $(card, '.mc-thumb').appendChild(routeThumb(132));
+        card.onclick = () => this.actions.chooseMap(i);
+      } else {
+        card.disabled = true;
+        card.innerHTML = `
+          <div class="mc-thumb"><div class="mc-mystery">?</div></div>
+          <div class="mc-body">
+            <div class="mc-name">${m.name} <span class="soon-badge">Coming soon</span></div>
+            <div class="mc-place">📍 ${m.route}</div>
+            <div class="mc-blurb">${m.blurb}</div>
+          </div>`;
+      }
+      list.appendChild(card);
+    });
   }
 
   private renderVehicles() {
@@ -188,7 +237,8 @@ export class Hud {
     $(this.hud, '.lvl-name').textContent = `${game.spec.name} · ${game.level.name}`;
     $(this.hud, '.keys').innerHTML = '<b>W/S</b> gas · brake &nbsp; <b>A/D</b> steer &nbsp; <b>Space</b>/<b>Shift</b> (hold) drift &nbsp; <b>F</b> flash &nbsp; <b>H</b> horn &nbsp; <b>T</b> shout &nbsp; <b>C</b> camera &nbsp; <b>R</b> look back &nbsp; <b>Esc</b> pause';
     if (state === 'menu') {
-      if (this.screen === 'vehicles') this.renderVehicles();
+      if (this.screen === 'maps') this.renderMaps();
+      else if (this.screen === 'vehicles') this.renderVehicles();
       else this.renderLevels();
       this.popups.innerHTML = '';
     }
@@ -374,6 +424,52 @@ export class Hud {
   }
 }
 
+/** A map's card picture: its road from above (north up), start in white, finish in yellow. */
+function routeThumb(cssSize: number) {
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  const W = Math.round(cssSize * dpr);
+  const cv = document.createElement('canvas');
+  cv.width = cv.height = W;
+  cv.style.width = cv.style.height = `${cssSize}px`;
+  const i0 = Math.round(START_S / UP.ds), i1 = Math.round(FINISH_S / UP.ds);
+  let minX = 1e9, maxX = -1e9, minZ = 1e9, maxZ = -1e9;
+  for (let i = i0; i <= i1; i++) {
+    minX = Math.min(minX, UP.x[i]); maxX = Math.max(maxX, UP.x[i]); minZ = Math.min(minZ, UP.z[i]); maxZ = Math.max(maxZ, UP.z[i]);
+  }
+  const pad = 14 * dpr;
+  const sc = Math.min((W - pad * 2) / (maxX - minX), (W - pad * 2) / (maxZ - minZ));
+  const ox = (W - (maxX - minX) * sc) / 2, oz = (W - (maxZ - minZ) * sc) / 2;
+  const px = (i: number) => ox + (UP.x[i] - minX) * sc, pz = (i: number) => oz + (UP.z[i] - minZ) * sc;
+  const g = cv.getContext('2d')!;
+  const bg = g.createLinearGradient(0, 0, 0, W);
+  bg.addColorStop(0, '#24402c');
+  bg.addColorStop(1, '#152219');
+  g.fillStyle = bg;
+  g.fillRect(0, 0, W, W);
+  g.lineJoin = g.lineCap = 'round';
+  const road = (width: number, colour: string) => {
+    g.strokeStyle = colour;
+    g.lineWidth = width * dpr;
+    g.beginPath();
+    for (let i = i0; i <= i1; i += 2) if (i === i0) g.moveTo(px(i), pz(i)); else g.lineTo(px(i), pz(i));
+    g.stroke();
+  };
+  road(5, 'rgba(0,0,0,0.45)');
+  road(2.5, '#f4f4f0');
+  const flag = (i: number, colour: string) => {
+    g.fillStyle = colour;
+    g.strokeStyle = '#000';
+    g.lineWidth = dpr;
+    g.beginPath();
+    g.arc(px(i), pz(i), 4.5 * dpr, 0, Math.PI * 2);
+    g.fill();
+    g.stroke();
+  };
+  flag(i0, '#ffffff');
+  flag(i1, '#ffd23f');
+  return cv;
+}
+
 /** Little side-on pictures (inline SVG, no image files). */
 const ICON: Record<string, string> = {
   bigbike: `<svg viewBox="0 0 120 64" class="bike-svg"><circle cx="22" cy="46" r="15" class="tyre"/><circle cx="98" cy="46" r="15" class="tyre"/><path d="M30 30 L52 18 L86 18 L104 28 L92 40 L44 42z" fill="#c9182b"/><path d="M86 18 L98 46" class="frame"/><path d="M22 46 L44 40" class="frame"/><circle cx="62" cy="6" r="7" fill="#222"/><path d="M60 12 L50 22 L66 26 L84 16" class="rider"/></svg>`,
@@ -411,10 +507,23 @@ const TEMPLATE = `
   <div class="keys"></div>
 </div>
 
-<div id="vehicles" class="overlay">
+<div id="maps" class="overlay">
   <div class="menu-box">
     <div class="menu-top hub-only"><a class="ghost hub-link" href="../">← Malaysia Game Hub</a></div>
-    <div class="logo"><span class="r-sign">GFR</span><div><h1>Genting Fun Run</h1><p class="tag">Eight of you, the real road up Genting Highlands, 18.7 km from the Karak Highway at Genting Sempah to the top at Resorts World, through the traffic. Satire: illegal racing kills. Don't.</p></div></div>
+    <div class="logo"><span class="r-sign">RFR</span><div><h1>Racing Fun Run</h1><p class="tag">Eight of you, a real Malaysian road, and all the traffic on it. Big bike or sports car, first to the finish wins. Satire: illegal racing kills. Don't.</p></div></div>
+    <h3>Pick your map</h3>
+    <div class="maps"></div>
+    <div class="menu-foot">
+      <button class="btn-mute ghost">🔊 Sound on</button>
+      <span>Satire. Don't do any of this. · <span class="map-source"></span> · vehicle models by Polyfork (CC BY 4.0) · sounds synthesised</span>
+    </div>
+  </div>
+</div>
+
+<div id="vehicles" class="overlay hidden">
+  <div class="menu-box">
+    <div class="menu-top"><button id="btn-maps" class="ghost">← Maps <kbd>Esc</kbd></button> <span class="chosen">📍 <b>Genting Highlands</b></span></div>
+    <div class="logo"><span class="r-sign">RFR</span><div><h1>Racing Fun Run</h1><p class="tag">Eight of you, the real road up Genting Highlands, 18.7 km from the Karak Highway at Genting Sempah to the top at Resorts World, through the traffic. Satire: illegal racing kills. Don't.</p></div></div>
     <h3>Pick your ride (the seven rivals get the same)</h3>
     <div class="bike-list"></div>
     <div class="howto">
@@ -433,7 +542,7 @@ const TEMPLATE = `
 <div id="levels" class="overlay hidden">
   <div class="menu-box">
     <div class="menu-top"><button id="btn-back" class="ghost">← Rides <kbd>Esc</kbd></button> <span class="chosen"></span></div>
-    <div class="logo"><span class="r-sign">GFR</span><div><h1>Genting Fun Run</h1><p class="tag">Genting Sempah → Resorts World Genting. Pick your race.</p></div></div>
+    <div class="logo"><span class="r-sign">RFR</span><div><h1>Racing Fun Run</h1><p class="tag">Genting Sempah → Resorts World Genting. Pick your race.</p></div></div>
     <div class="levels"></div>
     <div class="keys-inline"><b>W/S</b> throttle, brake · <b>A/D</b> steer (nothing steers for you) · <b>Space</b> or <b>Shift</b> (hold) drift: the back steps out and you turn much tighter, but lose speed · <b>F</b> flash · <b>H</b> horn (hold) · <b>T</b> shout · <b>C</b> camera · <b>R</b> look back (tap or hold) · <b>Esc</b> pause · <b>G</b> debug</div>
     <div class="menu-foot">

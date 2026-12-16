@@ -534,7 +534,7 @@ const TEMPLATE = `
     </div>
     <div class="menu-foot">
       <button class="btn-mute ghost">🔊 Sound on</button>
-      <span>Satire. Don't do any of this. · <span class="map-source"></span> · vehicle models by Polyfork (CC BY 4.0) · sounds synthesised</span>
+      <span>Satire. Don't do any of this. · <span class="map-source"></span> · vehicle and scenery models by Polyfork (CC BY 4.0) · sounds synthesised</span>
     </div>
   </div>
 </div>

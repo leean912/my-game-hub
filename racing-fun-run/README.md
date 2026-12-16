@@ -105,11 +105,22 @@ What the builder does: smooths the OSM centre line (and opens up any bend tighte
 turn just before the finish), follows the road a little before the start and past the finish, samples SRTM for
 the heights (smoothed, at most 15%), levels the downhill carriageway with the race road where they run side by
 side, keeps the side roads that branch off within ~900 m, and the buildings within 800 m (heights from OSM where
-tagged, otherwise guessed from the footprint).
+tagged, otherwise guessed from the footprint; with their OSM type, colours and roof shape; leaving out the theme
+park's underground outline, the rides tagged as buildings and footprints mapped twice).
+
+The game draws each building in the style of what it is (`src/world/buildings.ts`), after how they look on Google
+Maps: flats with balconies and water tanks on the roof, hotels, glass malls, Gohtong Jaya's shophouses with their
+signboards (no lettering), houses and temples under hip roofs, canopies on posts that follow the slope, the mosques'
+domes; First World Hotel's patchwork of colours, Genting Grand's crown and Arena of Stars' striped dome. Guessed
+heights are trimmed to the kind of building, and the big hotels at the top (no height in OSM) get heights from their
+shadows on the satellite view. Windows light up in the mist. Buildings that can't be seen from anywhere on the race
+road (`src/world/sightlines.ts`: the middle of the resort at the top, behind the hotels the road goes round) are left
+out; the forest draws its trees in a cheaper version beyond ~550 m, and only the trees by the road cast shadows.
 
 Simplified on purpose: the road is two lanes all the way up (OSM has a third, climbing lane in a few places); the
 cross-section is the same everywhere (a guardrail where the land drops away, a kerb and drain along the
-cuttings); the forest, signs, chevrons and crowds are made up.
+cuttings); the forest (by height: hill forest with emergents, bamboo and bananas lower down, cloud forest with tree
+ferns higher up), signs, chevrons and crowds are made up.
 
 ## Voices
 
@@ -145,3 +156,20 @@ The vehicle models (`public/models/`) are by [Polyfork](https://polyfork.dev), e
 
 The traffic's models are set up in `src/vehicle/npcModels.ts` (which colour zone is the paint, which are the lamps).
 To look at them all side by side, run `npm run dev` and open `/tools/model-viewer.html`.
+
+The scenery models (`public/models/scenery/`) are by Polyfork too, each CC BY 4.0, set up in
+`src/world/sceneryModels.ts` (the temple pieces' roofs repainted in orange glazed tiles, the banana a fresher green):
+
+| File | Model | In the game |
+|---|---|---|
+| `tree-fern.glb` | [Tree Fern](https://polyfork.dev/asset/tree-fern-78320e) | tree ferns by the road, close up |
+| `bamboo-clump.glb` | [Bamboo Grove Clump](https://polyfork.dev/asset/bamboo-grove-clump-7c747d) | bamboo by the road (below ~1,250 m), close up |
+| `banana-plant.glb` | [Banana Plant](https://polyfork.dev/asset/banana-plant-978d7f) | wild bananas (below ~1,050 m), close up |
+| `tropical-fern-bush.glb` | [Tropical Fern Bush](https://polyfork.dev/asset/tropical-fern-bush-c70147) | ferns along the verges |
+| `chinese-pagoda.glb` | [Chinese Octagonal Pagoda](https://polyfork.dev/asset/chinese-octagonal-pagoda-e8d7aa) | the pagoda at Chin Swee |
+| `chinese-archway.glb` | [Chinese Paifang Archway](https://polyfork.dev/asset/chinese-paifang-archway-8a9e41) | the archway over Chin Swee's road |
+| `chinese-pavilion.glb` | [Chinese Hexagonal Pavilion](https://polyfork.dev/asset/chinese-hexagonal-pavilion-09d04e) | pavilions at Chin Swee's lookout and holy water |
+| `rooftop-water-tank.glb` | [Rooftop Water Tank](https://polyfork.dev/asset/rooftop-water-tank-2b2842) | the water tanks on the flats' and shophouses' roofs |
+
+The plants are drawn as the model within ~140 m of the camera and as a cheap stand-in of the same size further away
+(`src/world/plants.ts`). Without a model (it didn't load), the stand-in is used everywhere.

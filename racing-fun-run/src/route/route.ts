@@ -183,7 +183,8 @@ export const PLACES: { s: number; name: string; short: string }[] = [
 
 export interface SideRoad { kind: string; w: number; x: number[]; z: number[]; y: number[]; name?: string }
 export const SIDE_ROADS: SideRoad[] = data.sideRoads;
-export interface BuildingData { pts: number[]; h: number; name?: string }
+/** An OSM footprint: `kind` is its building tag when not just "yes" (apartments, hotel, roof = a canopy, ...). */
+export interface BuildingData { pts: number[]; h: number; name?: string; kind?: string; levels?: number; colour?: string; roof?: string; roofColour?: string }
 export const BUILDINGS: BuildingData[] = data.buildings;
 
 /** Credit for the map (shown in the menu). */

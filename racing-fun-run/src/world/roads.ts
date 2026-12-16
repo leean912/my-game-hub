@@ -433,9 +433,10 @@ export class Roads {
           b.uv!.push((side * r.w) / 2 / 7, along / 7);
         }
       }
+      // Wound to face up (each pair is right edge, then left), like the roundabout's ring.
       for (let i = 0; i + 1 < px.length; i++) {
         const a = base + i * 2;
-        b.idx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2);
+        b.idx.push(a, a + 2, a + 1, a + 1, a + 2, a + 3);
       }
     }
     for (const b of parts.values()) this.add(toGeo(b), SIDE_ASPHALT);

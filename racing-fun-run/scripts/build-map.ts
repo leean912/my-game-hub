@@ -432,12 +432,19 @@ for (const w of ROADS) {
 
 // ------------------------------------------------------------------ buildings
 
-interface Building { pts: number[]; h: number; name?: string }
+/**
+ * A footprint (x, z pairs), its height, and what OSM says it is (`kind`: the building tag, e.g. apartments, hotel,
+ * roof for a canopy) plus any colours and roof shape it's tagged with. The game styles it from these.
+ */
+interface Building { pts: number[]; h: number; name?: string; kind?: string; levels?: number; colour?: string; roof?: string; roofColour?: string }
 const buildings: Building[] = [];
 const ringArea = (r: V2[]) => { let a = 0; for (let i = 0; i < r.length; i++) { const p = r[i], q = r[(i + 1) % r.length]; a += p[0] * q[1] - q[0] * p[1]; } return a / 2; };
 for (const e of osm) {
   const t = e.tags;
   if (!t?.building) continue;
+  // Not the outlines underground (the theme park's), nor the rides tagged as buildings. (height=0 is common at the
+  // top and just means unknown.)
+  if (Number(t.layer) < 0 || t.attraction) continue;
   const rings: V2[][] = [];
   if (e.type === 'way' && e.geometry) rings.push(e.geometry.map((p) => toXZ(p.lat, p.lon)));
   if (e.type === 'relation') for (const m of e.members ?? []) if (m.role === 'outer' && m.geometry) rings.push(m.geometry.map((p) => toXZ(p.lat, p.lon)));
@@ -454,7 +461,26 @@ for (const e of osm) {
     const levels = Number(t['building:levels']) || 0;
     const ht = parseFloat(t.height ?? '') || 0;
     const h = ht > 2 ? ht : levels > 0 ? levels * 3.3 + 1 : area < 150 ? 7 : area < 600 ? 11 : area < 3000 ? 18 : 30;
-    buildings.push({ pts: ring.flatMap((p) => [r1(p[0]), r1(p[1])]), h: r1(h), name: t.name });
+    const b: Building = { pts: ring.flatMap((p) => [r1(p[0]), r1(p[1])]), h: r1(h), name: t.name };
+    if (t.building !== 'yes') b.kind = t.building;
+    if (levels > 0) b.levels = levels;
+    if (t['building:colour']) b.colour = t['building:colour'];
+    if (t['roof:shape']) b.roof = t['roof:shape'];
+    if (t['roof:colour']) b.roofColour = t['roof:colour'];
+    // The same footprint twice (a building and a relation over it): keep the taller.
+    const cx = ring.reduce((s, p) => s + p[0], 0) / ring.length, cz = ring.reduce((s, p) => s + p[1], 0) / ring.length;
+    const twin = buildings.findIndex((o) => {
+      const n = o.pts.length / 2;
+      let ox = 0, oz = 0, oa = 0;
+      for (let i = 0; i < n; i++) {
+        const j = (i + 1) % n;
+        ox += o.pts[i * 2] / n; oz += o.pts[i * 2 + 1] / n;
+        oa += o.pts[i * 2] * o.pts[j * 2 + 1] - o.pts[j * 2] * o.pts[i * 2 + 1];
+      }
+      return Math.hypot(ox - cx, oz - cz) < 3 && Math.abs(Math.abs(oa / 2) - area) < 0.03 * area;
+    });
+    if (twin >= 0) { if (buildings[twin].h < b.h) buildings[twin] = b; continue; }
+    buildings.push(b);
   }
 }
 

@@ -7,6 +7,8 @@ import { Environment } from './world/env.ts';
 import { Terrain } from './world/terrain.ts';
 import { Roads, setLampsOn, setWet } from './world/roads.ts';
 import { Scenery } from './world/scenery.ts';
+import { setBuildingLights } from './world/buildings.ts';
+import { loadSceneryModels } from './world/sceneryModels.ts';
 import { NightLights } from './world/nightLights.ts';
 import { Culler } from './world/cull.ts';
 import { Game } from './game/game.ts';
@@ -308,6 +310,7 @@ function boot() {
     rig.update(dt, t);
     lamps.setOn(game.lightsOn);
     setLampsOn(game.lightsOn);
+    setBuildingLights(game.lightsOn);
     lamps.update(rig.camera.position, game.traffic, game.racers);
     env.update(dt, rig.camera, t.x, t.y, t.z, game.rain, game.fog);
     // In the mist there's no point drawing what can't be seen.
@@ -351,13 +354,15 @@ function boot() {
 // Building the mountain takes a moment: show something first.
 const app = document.getElementById('app')!;
 app.innerHTML = '<div class="overlay loading"><div class="small-box"><h2>Racing Fun Run</h2><p class="tag">Building the road up Genting…</p></div></div>';
-// The vehicle models first (a moment at most). Without the racers' car they get the box one; traffic models that
-// are slow to come in carry on loading, and the traffic picks each one up as soon as it's there.
+// The vehicle and scenery models first (a moment at most). Without the racers' car they get the box one; traffic
+// models that are slow to come in carry on loading, and the traffic picks each one up as soon as it's there. Scenery
+// models that aren't in by then are left to their stand-ins (the world is built once).
 const models = `${import.meta.env.BASE_URL}models/`;
 const carModel = Promise.race([
   Promise.all([
     loadGt3(`${models}gt3.glb`).catch((err) => console.warn('Car model not loaded, using the box car:', err)),
     loadNpcModels(models),
+    loadSceneryModels(models),
   ]),
   new Promise((done) => setTimeout(done, 8000)),
 ]);

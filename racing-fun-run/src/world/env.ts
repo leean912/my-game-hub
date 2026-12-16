@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { SHADOW_LAYER } from './plants.ts';
 
 // Sky, sun, haze, the mist and the rain (from Rempit Run, for a day in the
 // hills). The sun (with its shadow box) follows you up the road. In the Evil
@@ -37,6 +38,8 @@ export class Environment {
     this.sun.castShadow = true;
     this.sun.shadow.mapSize.set(2048, 2048);
     const c = this.sun.shadow.camera;
+    // The trees' shadow-only copies are on their own layer (plants.ts).
+    c.layers.enable(SHADOW_LAYER);
     c.left = -50; c.right = 50; c.top = 50; c.bottom = -50; c.near = 1; c.far = 300;
     this.sun.shadow.bias = -0.0004;
     this.sun.shadow.normalBias = 0.05;

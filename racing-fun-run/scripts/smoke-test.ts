@@ -10,7 +10,9 @@ import { LEVELS } from '../src/game/levels.ts';
 import { VEHICLES, vehicleById } from '../src/vehicle/vehicles.ts';
 import { NO_CONTROLS, Racer, tuning, type RaceControls } from '../src/vehicle/racer.ts';
 import { RivalAI } from '../src/ai/rivals.ts';
-import { DOWN, FAST_LANE, FINISH_S, RACE_LEN, ROUTE_LEN, START_S, UP, X_LEFT, frameAt, laneX } from '../src/route/route.ts';
+import { DOWN, FAST_LANE, FINISH_S, RACE_LEN, ROUTE_LEN, START_S, UP, X_LEFT, X_RIGHT, frameAt, laneX, worldAt } from '../src/route/route.ts';
+import { Terrain } from '../src/world/terrain.ts';
+import type * as THREE from 'three';
 import { CAR_TYPES } from '../src/vehicle/carTypes.ts';
 import * as LINES from '../src/game/lines.ts';
 
@@ -65,6 +67,47 @@ check(START_S > 150 && ROUTE_LEN - FINISH_S > 100, `road runs on before the star
   let nan = false;
   for (let i = 0; i < UP.n; i++) if (!Number.isFinite(UP.x[i] + UP.z[i] + UP.y[i] + UP.h[i] + UP.k[i])) nan = true;
   check(!nan, 'road line has no NaNs');
+}
+{
+  // The land as it's drawn (the real triangles, not groundAt): none of it over the race road. A ~5 m mesh
+  // can poke up through the road where the ground beside it is lifted, even when groundAt on the road is fine
+  // (the Gohtong Jaya roundabout, cut level at one height on a slope, left a 2.5 m bank over the road).
+  const land = new Terrain();
+  const G = 10, cells = new Map<number, number[]>(), tri: number[] = [];
+  for (const m of land.group.children as THREE.Mesh[]) {
+    const p = m.geometry.attributes.position.array, ix = m.geometry.index!.array;
+    for (let t = 0; t < ix.length; t += 3) {
+      const v = [ix[t] * 3, ix[t + 1] * 3, ix[t + 2] * 3], n = tri.length / 9;
+      for (const a of v) tri.push(p[a], p[a + 1], p[a + 2]);
+      const xs = v.map((a) => Math.floor(p[a] / G)), zs = v.map((a) => Math.floor(p[a + 2] / G));
+      for (let i = Math.min(...xs); i <= Math.max(...xs); i++) for (let j = Math.min(...zs); j <= Math.max(...zs); j++) {
+        const k = i * 100003 + j;
+        let l = cells.get(k);
+        if (!l) cells.set(k, (l = []));
+        l.push(n);
+      }
+    }
+  }
+  const landAt = (x: number, z: number) => {
+    let top = -1e9;
+    for (const n of cells.get(Math.floor(x / G) * 100003 + Math.floor(z / G)) ?? []) {
+      const o = n * 9, ax = tri[o], az = tri[o + 2], bx = tri[o + 3], bz = tri[o + 5], cx = tri[o + 6], cz = tri[o + 8];
+      const det = (bz - cz) * (ax - cx) + (cx - bx) * (az - cz);
+      if (Math.abs(det) < 1e-9) continue; // skirts
+      const l1 = ((bz - cz) * (x - cx) + (cx - bx) * (z - cz)) / det, l2 = ((cz - az) * (x - cx) + (ax - cx) * (z - cz)) / det;
+      if (l1 < -1e-6 || l2 < -1e-6 || l1 + l2 > 1 + 1e-6) continue;
+      top = Math.max(top, l1 * tri[o + 1] + l2 * tri[o + 4] + (1 - l1 - l2) * tri[o + 7]);
+    }
+    return top;
+  };
+  let worst = 0, worstS = 0;
+  const w = { x: 0, y: 0, z: 0 };
+  for (let s = START_S; s < FINISH_S; s += 2) for (let x = X_RIGHT; x <= X_LEFT + 0.01; x += 0.5) {
+    worldAt(s, x, w);
+    const d = landAt(w.x, w.z) - w.y;
+    if (d > worst) { worst = d; worstS = s; }
+  }
+  check(worst < 0.25, `no land over the race road (highest ${worst.toFixed(2)} m above it, at km ${((worstS - START_S) / 1000).toFixed(2)})`);
 }
 
 // ---------------------------------------------------------------- handling

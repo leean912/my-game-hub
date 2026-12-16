@@ -57,15 +57,34 @@ const RS: Samples = (() => {
   };
   for (let i = 0; i < DOWN.n; i++) if (!nearUp(DOWN.x[i], DOWN.z[i], 5)) add(DOWN.x[i], DOWN.z[i], DOWN.y[i], 4.8, 100000 + Math.floor(i / 30));
   if (ROUNDABOUT) {
-    // The ring, level with the race road where it passes.
-    let bi = 0, bd = 1e9;
-    for (let i = 0; i < UP.n; i += 2) { const d = Math.hypot(UP.x[i] - ROUNDABOUT.x, UP.z[i] - ROUNDABOUT.z); if (d < bd) { bd = d; bi = i; } }
-    const y = UP.y[bi];
-    const n = Math.ceil((2 * Math.PI * ROUNDABOUT.r) / 3);
+    // The ring sits on a slope (Gohtong Jaya's climbs ~9 m round the race road's side), so it isn't level:
+    // where the race road or the way down runs on it, it's at their height, and between them it ramps round.
+    // (Cut flat at one height, it left a 5 m bank over the race road where it comes onto the ring.)
+    const { x: rx, z: rz, r: rr } = ROUNDABOUT;
+    const n = Math.ceil((2 * Math.PI * rr) / 3);
+    const ry = new Float32Array(n).fill(NaN);
+    const nearest = (L: typeof UP, px: number, pz: number) => {
+      let bd = 1e9, bi = 0;
+      for (let i = 0; i < L.n; i++) { const d = (L.x[i] - px) ** 2 + (L.z[i] - pz) ** 2; if (d < bd) { bd = d; bi = i; } }
+      return { d: Math.sqrt(bd), y: L.y[bi] };
+    };
+    const ringX = (k: number) => rx + Math.cos((k / n) * Math.PI * 2) * rr;
+    const ringZ = (k: number) => rz + Math.sin((k / n) * Math.PI * 2) * rr;
     for (let k = 0; k < n; k++) {
-      const a = (k / n) * Math.PI * 2;
-      add(ROUNDABOUT.x + Math.cos(a) * ROUNDABOUT.r, ROUNDABOUT.z + Math.sin(a) * ROUNDABOUT.r, y, 5.8, 300000 + Math.floor(k / 8));
+      const u = nearest(UP, ringX(k), ringZ(k));
+      if (u.d < 8) { ry[k] = u.y; continue; }
+      const d = nearest(DOWN, ringX(k), ringZ(k));
+      if (d.d < 8) ry[k] = d.y;
     }
+    const known: number[] = [];
+    for (let k = 0; k < n; k++) if (!Number.isNaN(ry[k])) known.push(k);
+    if (!known.length) ry.fill(nearest(UP, rx, rz).y);
+    else for (let q = 0; q < known.length; q++) {
+      // Ramp from each stretch that touches a road to the next one round the ring.
+      const k0 = known[q], k1 = known[(q + 1) % known.length], gap = (k1 - k0 + n) % n || n;
+      for (let j = 1; j < gap; j++) ry[(k0 + j) % n] = ry[k0] + (ry[k1] - ry[k0]) * (j / gap);
+    }
+    for (let k = 0; k < n; k++) add(ringX(k), ringZ(k), ry[k], 5.8, 300000 + Math.floor(k / 8));
   }
   SIDE_ROADS.forEach((r, ri) => {
     let leg = 200000 + ri * 1000;

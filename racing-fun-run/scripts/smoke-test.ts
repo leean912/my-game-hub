@@ -10,7 +10,9 @@ import { LEVELS } from '../src/game/levels.ts';
 import { VEHICLES, vehicleById } from '../src/vehicle/vehicles.ts';
 import { NO_CONTROLS, Racer, tuning, type RaceControls } from '../src/vehicle/racer.ts';
 import { RivalAI } from '../src/ai/rivals.ts';
-import { DOWN, FAST_LANE, FINISH_S, RACE_LEN, ROUTE_LEN, START_S, UP, X_LEFT, X_RIGHT, frameAt, laneX, worldAt } from '../src/route/route.ts';
+import {
+  DOWN, DOWN_HW, FAST_LANE, FINISH_S, RACE_LEN, ROUTE_LEN, START_S, UP, X_LEFT, X_RIGHT, downMedianAt, downWorldAt, frameAt, laneX, medianAt, worldAt,
+} from '../src/route/route.ts';
 import { Terrain } from '../src/world/terrain.ts';
 import type * as THREE from 'three';
 import { CAR_TYPES } from '../src/vehicle/carTypes.ts';
@@ -102,12 +104,55 @@ check(START_S > 150 && ROUTE_LEN - FINISH_S > 100, `road runs on before the star
   };
   let worst = 0, worstS = 0;
   const w = { x: 0, y: 0, z: 0 };
+  const F0 = { x: 0, y: 0, z: 0, h: 0, k: 0, grade: 0 };
   for (let s = START_S; s < FINISH_S; s += 2) for (let x = X_RIGHT; x <= X_LEFT + 0.01; x += 0.5) {
     worldAt(s, x, w);
     const d = landAt(w.x, w.z) - w.y;
     if (d > worst) { worst = d; worstS = s; }
   }
   check(worst < 0.25, `no land over the race road (highest ${worst.toFixed(2)} m above it, at km ${((worstS - START_S) / 1000).toFixed(2)})`);
+
+  // The way down beside the race road (OSM's two lines wander; route.ts lays the way down out again at the real
+  // spacing). It once overlapped the race road for 0.9 km (its guardrail stood in the fast lane), and where its
+  // line came within 7 m it wasn't drawn at all, so grass showed where the other carriageway should be.
+  const onRace = (x: number, z: number) => { for (let i = 0; i < UP.n; i += 2) if ((UP.x[i] - x) ** 2 + (UP.z[i] - z) ** 2 < 4.5 * 4.5) return i; return -1; };
+  const nearUp = (x: number, z: number) => { let bd = 1e9, bi = 0; for (let i = 0; i < UP.n; i += 2) { const d = (UP.x[i] - x) ** 2 + (UP.z[i] - z) ** 2; if (d < bd) { bd = d; bi = i; } } return bi; };
+  let landOver = 0, landOverS = 0, inRace = 0, inRaceS = 0, maxK = 0;
+  for (let sd = 0; sd < DOWN.len; sd += 2) {
+    DOWN.frame(sd, F0);
+    maxK = Math.max(maxK, Math.abs(F0.k));
+    if (onRace(F0.x, F0.z) >= 0) continue;
+    const i = nearUp(F0.x, F0.z), s = i * UP.ds;
+    if (s < START_S || s > FINISH_S) continue;
+    const dm = downMedianAt(sd);
+    for (let x = dm.edge; x <= DOWN_HW + 0.01; x += 0.5) {
+      downWorldAt(sd, x, w);
+      const d = landAt(w.x, w.z) - w.y;
+      if (d > landOver) { landOver = d; landOverS = s; }
+    }
+    for (const x of [dm.edge, DOWN_HW]) {
+      downWorldAt(sd, x, w);
+      // Straight across from the nearest point of the race road's line (its nearest sample, then a nudge along).
+      const j0 = nearUp(w.x, w.z);
+      let j = j0, bd = 1e9;
+      for (let i = Math.max(0, j0 - 2); i <= Math.min(UP.n - 1, j0 + 2); i++) {
+        const d = (UP.x[i] - w.x) ** 2 + (UP.z[i] - w.z) ** 2;
+        if (d < bd) { bd = d; j = i; }
+      }
+      frameAt(j * UP.ds, F0);
+      const su = j * UP.ds + Math.max(-1, Math.min(1, Math.sin(F0.h) * (w.x - F0.x) + Math.cos(F0.h) * (w.z - F0.z)));
+      frameAt(su, F0);
+      const lat = Math.cos(F0.h) * (w.x - F0.x) - Math.sin(F0.h) * (w.z - F0.z);
+      const into = Math.min(lat - medianAt(su).up, X_LEFT - lat);
+      if (into > inRace) { inRace = into; inRaceS = su; }
+    }
+  }
+  check(inRace < 0.05, `the way down never runs onto the race road (furthest in ${inRace.toFixed(2)} m, at km ${((inRaceS - START_S) / 1000).toFixed(2)})`);
+  check(landOver < 0.25, `no land over the way down (highest ${landOver.toFixed(2)} m above it, at km ${((landOverS - START_S) / 1000).toFixed(2)})`);
+  check(1 / maxK > 10, `the way down's tightest bend ${(1 / maxK).toFixed(1)} m radius`);
+  let paired = 0, double = 0;
+  for (let s = START_S; s < FINISH_S; s += 2) { const m = medianAt(s); if (m.gap < 3) paired += 2; if (m.kind === 'line' && m.gap < 0.25) double += 2; }
+  check(paired > 9000 && double > 2000, `the way down beside the race road for ${(paired / 1000).toFixed(1)} km, ${(double / 1000).toFixed(1)} km of it one road with a double line`);
 }
 
 // ---------------------------------------------------------------- handling

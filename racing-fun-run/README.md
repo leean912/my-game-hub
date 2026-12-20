@@ -108,6 +108,14 @@ side, keeps the side roads that branch off within ~900 m, and the buildings with
 tagged, otherwise guessed from the footprint; with their OSM type, colours and roof shape; leaving out the theme
 park's underground outline, the rides tagged as buildings and footprints mapped twice).
 
+Where the way down runs beside the race road (most of the way from Genting Sempah to past Awana), OSM's two
+lines wander 6 to 16 m apart, so at load `src/route/route.ts` lays the way down out again at the real spacing,
+level with the race road, and the side roads that join it move with it. What divides the two directions is
+taken from Google Street View (May 2024) by race km: a double guardrail at Genting Sempah, a concrete wall up to
+km 7.5, a hedge on a stone kerb through Gohtong Jaya and the Awana junctions, and on Jln Utama Genting Highlands
+(km 10.15-10.9 and 12.55-14.7) no divider at all, one four-lane road with a double white line down the middle.
+The race road's right edge stays a wall for the physics there too, so you can't cross into the oncoming lanes.
+
 The game draws each building in the style of what it is (`src/world/buildings.ts`), after how they look on Google
 Maps: flats with balconies and water tanks on the roof, hotels, glass malls, Gohtong Jaya's shophouses with their
 signboards (no lettering), houses and temples under hip roofs, canopies on posts that follow the slope, the mosques'

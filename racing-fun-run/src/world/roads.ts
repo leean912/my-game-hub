@@ -1,16 +1,18 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import {
-  DOWN, FINISH_S, HALF_W, LANDMARKS, ROUNDABOUT, RoadLine, SIDE_ROADS, START_S, UP, X_LEFT, X_LEFT_LINE, X_RIGHT, X_RIGHT_LINE,
-  hash01, type Frame,
+  DIVIDER_MAX, DOWN, DOWN_HW, FINISH_S, HALF_W, LANDMARKS, LINE_GAP, ROUNDABOUT, RoadLine, SIDE_ROADS, START_S, UP, X_LEFT, X_LEFT_LINE,
+  X_RIGHT, X_RIGHT_LINE, downMedianAt, hash01, medianAt, type Frame, type MedianAt,
 } from '../route/route.ts';
 import { demAt, groundAt } from './terrain.ts';
 import type { Culler } from './cull.ts';
 
 // The roads: the race road (asphalt, lines, a guardrail on the valley side and
 // a drain along the hillside, chevrons round the hairpins, signs), the way
-// down, the side roads, the Gohtong Jaya roundabout, and the start and finish
-// lines. All built once, in 400 m pieces so what's out of view isn't drawn.
+// down and what divides it from the race road where they run side by side
+// (a double guardrail, a concrete wall, a hedge, or just a double line), the
+// side roads, the Gohtong Jaya roundabout, and the start and finish lines.
+// All built once, in 400 m pieces so what's out of view isn't drawn.
 
 const CH = 400;
 
@@ -24,6 +26,11 @@ const POST = mat(0x8a8f96, { roughness: 0.6, metalness: 0.4 });
 const CONCRETE = mat(0x9d9a92, { side: THREE.DoubleSide });
 const SIGN_POST = mat(0x9aa0a6, { metalness: 0.5, roughness: 0.5 });
 const KERB_A = mat(0xf2f2f2), KERB_B = mat(0x222222);
+const MEDIAN_FLOOR = mat(0x6e685d, { roughness: 1 });
+const STONE = mat(0x85806f, { roughness: 1, side: THREE.DoubleSide });
+const HEDGE = mat(0xc8d6bc, { roughness: 1, side: THREE.DoubleSide });
+/** The dividing wall: pale cast concrete, so it stands out from the asphalt as the real one does. */
+const WALL = mat(0xd0ccc2, { roughness: 0.85, side: THREE.DoubleSide });
 const LAMP_HEAD = mat(0x666666, { emissive: 0xffd9a0, emissiveIntensity: 0.1 });
 
 /** The asphalt: a noisy grey texture, darker and shinier when wet. */
@@ -51,6 +58,27 @@ function asphaltTexture() {
   return t;
 }
 
+/** Leaves, for the hedges. */
+function leafTexture() {
+  if (typeof document === 'undefined') return null;
+  const cv = document.createElement('canvas');
+  cv.width = cv.height = 128;
+  const g = cv.getContext('2d')!;
+  g.fillStyle = '#5d8a45';
+  g.fillRect(0, 0, 128, 128);
+  for (let i = 0; i < 500; i++) {
+    const l = 30 + Math.random() * 22;
+    g.fillStyle = `hsl(${95 + Math.random() * 20},${30 + Math.random() * 20}%,${l}%)`;
+    g.beginPath();
+    g.ellipse(Math.random() * 128, Math.random() * 128, 2 + Math.random() * 4, 1.5 + Math.random() * 2.5, Math.random() * Math.PI, 0, Math.PI * 2);
+    g.fill();
+  }
+  const t = new THREE.CanvasTexture(cv);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
 /** Wet road: darker and glossier. */
 export function setWet(w: number) {
   for (const m of [ASPHALT, SIDE_ASPHALT]) {
@@ -72,8 +100,11 @@ type Buf = { pos: number[]; idx: number[]; uv?: number[] };
 const newBuf = (uv = false): Buf => ({ pos: [], idx: [], uv: uv ? [] : undefined });
 const F: Frame = { x: 0, y: 0, z: 0, h: 0, k: 0, grade: 0 };
 
-/** A ribbon along a road line between x = xa(s) and xb(s), at heights ya/yb above the road. */
-function ribbon(line: RoadLine, b: Buf, s0: number, s1: number, ds: number, xa: (s: number) => number, xb: (s: number) => number, ya: (s: number) => number, yb: (s: number) => number, uvScale = 0) {
+/**
+ * A ribbon along a road line between x = xa(s) and xb(s), at heights ya/yb above the road. Its texture runs
+ * across x and along s, or (`uvUp`, for walls and hedges) along s and up the face.
+ */
+function ribbon(line: RoadLine, b: Buf, s0: number, s1: number, ds: number, xa: (s: number) => number, xb: (s: number) => number, ya: (s: number) => number, yb: (s: number) => number, uvScale = 0, uvUp = false) {
   const n = Math.max(1, Math.ceil((s1 - s0) / ds));
   const base = b.pos.length / 3;
   for (let i = 0; i <= n; i++) {
@@ -82,7 +113,7 @@ function ribbon(line: RoadLine, b: Buf, s0: number, s1: number, ds: number, xa: 
     const cx = Math.cos(F.h), cz = -Math.sin(F.h);
     for (const [x, y] of [[xa(s), ya(s)], [xb(s), yb(s)]]) {
       b.pos.push(F.x + cx * x, F.y + y, F.z + cz * x);
-      if (b.uv) b.uv.push(x * uvScale, s * uvScale);
+      if (b.uv) b.uv.push(uvUp ? s * uvScale : x * uvScale, uvUp ? (y + x) * uvScale : s * uvScale);
     }
   }
   for (let i = 0; i < n; i++) {
@@ -102,7 +133,8 @@ function toGeo(b: Buf) {
 
 // ---- which side of the road drops away (guardrail) and which is cut into the hill (drain)
 
-export type SideKind = 'drop' | 'cut' | 'open';
+/** 'median': the way down is right beside it, with a divider (or just a double line) between. */
+export type SideKind = 'drop' | 'cut' | 'open' | 'median';
 const SIDE_STEP = 4;
 function sideKinds(line: RoadLine, hw: number): { left: SideKind[]; right: SideKind[] } {
   const n = Math.ceil(line.len / SIDE_STEP) + 1;
@@ -157,9 +189,13 @@ function openings(line: RoadLine, kinds: { left: SideKind[]; right: SideKind[] }
   }
 }
 
+const M: MedianAt = { w: 0, kind: null, up: X_RIGHT, downEdge: NaN, downCentre: NaN, gap: Infinity };
 const UP_SIDES = sideKinds(UP, HALF_W);
 openings(UP, UP_SIDES, HALF_W);
-const DOWN_SIDES = sideKinds(DOWN, 4.3);
+const DOWN_SIDES = sideKinds(DOWN, DOWN_HW);
+// Where the two run side by side, what's between them is the divider, not each road's own rail or drain.
+UP_SIDES.right.forEach((_, i) => { if (medianAt(i * SIDE_STEP, M).gap < DIVIDER_MAX) UP_SIDES.right[i] = 'median'; });
+DOWN_SIDES.right.forEach((_, i) => { if (downMedianAt(i * SIDE_STEP).gap < DIVIDER_MAX) DOWN_SIDES.right[i] = 'median'; });
 
 /** What's beside the race road at s on a side (+1 left, -1 right). */
 export function sideAt(s: number, side: number): SideKind {
@@ -296,6 +332,7 @@ export class Roads {
     this.cull = cull;
     ASPHALT.map = asphaltTexture();
     SIDE_ASPHALT.map = ASPHALT.map;
+    HEDGE.map = leafTexture();
     for (let s0 = 0; s0 < UP.len; s0 += CH) this.upChunk(s0, Math.min(UP.len, s0 + CH));
     for (let s0 = 0; s0 < DOWN.len; s0 += CH) this.downChunk(s0, Math.min(DOWN.len, s0 + CH));
     this.sideRoads();
@@ -320,15 +357,18 @@ export class Roads {
   private upChunk(s0: number, s1: number) {
     const z = () => 0;
     const a = newBuf(true);
-    ribbon(UP, a, s0, s1, 2, () => X_RIGHT, () => X_LEFT, z, z, 1 / 7);
+    // (On a double line its right edge stops between the two lines, where the way down's asphalt takes over.)
+    ribbon(UP, a, s0, s1, 2, (s) => medianAt(s, M).up, () => X_LEFT, z, z, 1 / 7);
     this.add(toGeo(a), ASPHALT);
-    // Lines: white on the left edge, yellow on the right, the lane line dashed on the straights
-    // and solid (no overtaking) round the tight bends.
+    // Lines: white on the left edge, yellow on the right (white where it's half of a double line down the
+    // middle of one road), the lane line dashed on the straights and solid (no overtaking) round the tight bends.
     const m = newBuf(), my = newBuf();
     const y = () => 0.012;
     const line = (b: Buf, x: number, w: number, from: number, to: number) => { if (to - from > 0.3) ribbon(UP, b, from, to, 2, () => x - w / 2, () => x + w / 2, y, y); };
     line(m, X_LEFT_LINE, 0.15, s0, s1);
-    line(my, X_RIGHT_LINE, 0.15, s0, s1);
+    const double = (s: number) => { medianAt(s, M); return M.kind === 'line' && M.gap < LINE_GAP; };
+    for (const [a0, b0] of runs(s0, s1, double)) line(m, X_RIGHT_LINE, 0.15, a0, b0);
+    for (const [a0, b0] of runs(s0, s1, (s) => !double(s))) line(my, X_RIGHT_LINE, 0.15, a0, b0);
     for (let s = Math.floor(s0 / 9) * 9; s < s1; s += 9) {
       const a0 = Math.max(s0, s), b0 = Math.min(s1, s + 9);
       if (b0 <= a0) continue;
@@ -338,6 +378,76 @@ export class Roads {
     this.add(toGeo(m), MARK);
     this.add(toGeo(my), MARK_Y);
     this.edges(UP, UP_SIDES, X_LEFT, X_RIGHT, s0, s1, true);
+    this.divider(s0, s1);
+  }
+
+  /**
+   * Between the race road and the way down where they run side by side (on the race road's right): a double
+   * guardrail, a concrete wall, or a hedge on a stone kerb, as on the real road; a kerbed island where a
+   * double line opens out. Built across whatever gap there is between the two paved edges.
+   */
+  private divider(s0: number, s1: number) {
+    type Part = 'rail' | 'wall' | 'hedge' | 'island';
+    const partAt = (s: number): Part | null => {
+      medianAt(s, M);
+      if (!(M.gap >= 0.05 && M.gap < DIVIDER_MAX)) return null;
+      if (M.kind === 'line') return M.gap < LINE_GAP ? null : 'island';
+      return M.kind ?? 'wall';
+    };
+    const inner = (s: number) => medianAt(s, M).up, outer = (s: number) => medianAt(s, M).downEdge;
+    const mid = (s: number) => { medianAt(s, M); return (M.up + M.downEdge) / 2; };
+    const half = (s: number) => medianAt(s, M).gap / 2;
+    const floor = newBuf(), rails = newBuf(), conc = newBuf(), wall = newBuf(), stone = newBuf(), hedge = newBuf(true);
+    const posts: THREE.BufferGeometry[] = [];
+    const c = (v: number) => () => v;
+    for (const part of ['rail', 'wall', 'hedge', 'island'] as Part[]) {
+      for (const [a, b] of runs(s0, s1, (s) => partAt(s) === part)) {
+        if (part === 'rail') {
+          // Two rails back to back (one where there's no room for two), posts between.
+          ribbon(UP, floor, a, b, 2, outer, inner, c(-0.03), c(-0.03));
+          const off = (s: number) => Math.min(0.25, half(s) * 0.5);
+          ribbon(UP, rails, a, b, 2, (s) => inner(s) - off(s), (s) => inner(s) - off(s), c(0.45), c(0.8));
+          ribbon(UP, rails, a, b, 2, (s) => outer(s) + off(s), (s) => outer(s) + off(s), c(0.45), c(0.8));
+          for (let s = Math.ceil(a / 4) * 4; s < b; s += 4) {
+            UP.frame(s, F);
+            const x = mid(s);
+            posts.push(new THREE.BoxGeometry(0.12, 1.4, 0.12).translate(F.x + Math.cos(F.h) * x, F.y + 0.1, F.z - Math.sin(F.h) * x));
+          }
+        } else if (part === 'wall') {
+          // A safety-shape concrete wall: 0.6 m at the foot, 0.2 m on top, 0.82 m high.
+          ribbon(UP, floor, a, b, 2, outer, inner, c(-0.03), c(-0.03));
+          const bw = (s: number) => Math.min(0.3, half(s)), k = (s: number) => bw(s) / 0.3;
+          for (const side of [1, -1]) {
+            ribbon(UP, wall, a, b, 2, (s) => mid(s) + side * bw(s), (s) => mid(s) + side * 0.2 * k(s), c(0), c(0.25));
+            ribbon(UP, wall, a, b, 2, (s) => mid(s) + side * 0.2 * k(s), (s) => mid(s) + side * 0.1 * k(s), c(0.25), c(0.82));
+          }
+          ribbon(UP, wall, a, b, 2, (s) => mid(s) - 0.1 * k(s), (s) => mid(s) + 0.1 * k(s), c(0.82), c(0.82));
+        } else {
+          // A stone kerb each side, soil between, and (on the wider ones) a clipped hedge.
+          const kh = part === 'hedge' ? 0.35 : 0.2;
+          const dst = part === 'hedge' ? stone : conc;
+          ribbon(UP, dst, a, b, 2, inner, inner, c(0), c(kh));
+          ribbon(UP, dst, a, b, 2, outer, outer, c(0), c(kh));
+          ribbon(UP, part === 'hedge' ? floor : conc, a, b, 2, outer, inner, c(kh), c(kh));
+          if (part === 'hedge') {
+            const hw = (s: number) => Math.max(0, half(s) - 0.3);
+            const top = (s: number) => kh + 0.75 + (hash01(Math.round(s / 6)) - 0.5) * 0.16;
+            for (const side of [1, -1]) ribbon(UP, hedge, a, b, 2, (s) => mid(s) + side * hw(s), (s) => mid(s) + side * hw(s) * 0.85, c(kh), top, 1 / 1.6, true);
+            ribbon(UP, hedge, a, b, 2, (s) => mid(s) - hw(s) * 0.85, (s) => mid(s) + hw(s) * 0.85, top, top, 1 / 1.6, true);
+          }
+        }
+      }
+    }
+    if (floor.pos.length) this.add(toGeo(floor), MEDIAN_FLOOR);
+    if (rails.pos.length) this.add(toGeo(rails), RAIL);
+    if (conc.pos.length) this.add(toGeo(conc), CONCRETE);
+    if (wall.pos.length) this.add(toGeo(wall), WALL);
+    if (stone.pos.length) this.add(toGeo(stone), STONE);
+    if (hedge.pos.length) this.add(toGeo(hedge), HEDGE);
+    if (posts.length) {
+      this.add(mergeGeometries(posts, false)!, POST);
+      for (const p of posts) p.dispose();
+    }
   }
 
   /** Guardrails on the valley side, a kerb and drain along the hillside. */
@@ -377,24 +487,29 @@ export class Roads {
   // -------------------------------------------------------------- the way down
 
   private downChunk(s0: number, s1: number) {
-    // Skip the bits that lie on the race road (the roundabout, where they share it).
+    // Skip the bits that lie on the race road (the roundabout and the top, where they share it). Only those:
+    // beside it, on a double line, its centre is 7.3 m away.
     const off = (s: number) => {
       DOWN.frame(s, F);
-      for (let i = 0; i < UP.n; i += 3) if (Math.abs(UP.x[i] - F.x) < 7 && Math.abs(UP.z[i] - F.z) < 7) return false;
+      for (let i = 0; i < UP.n; i += 2) if ((UP.x[i] - F.x) ** 2 + (UP.z[i] - F.z) ** 2 < 4.5 * 4.5) return false;
       return true;
     };
     const z = () => 0, y = () => 0.012;
     for (const [a, b] of runs(s0, s1, off)) {
       const ab = newBuf(true);
-      ribbon(DOWN, ab, a, b, 2, () => -4.3, () => 4.3, z, z, 1 / 7);
+      // Its edge on the race road's side: where the race road's asphalt ends (on a double line, a hair under it so
+      // no crack shows), or its own shoulder.
+      ribbon(DOWN, ab, a, b, 2, (s) => downMedianAt(s).edge - (downMedianAt(s).line ? 0.06 : 0), () => DOWN_HW, (s) => (downMedianAt(s).line ? -0.01 : 0), z, 1 / 7);
       this.add(toGeo(ab), ASPHALT);
       const m = newBuf(), my = newBuf();
       ribbon(DOWN, m, a, b, 2, () => 3.4, () => 3.55, y, y);
-      ribbon(DOWN, my, a, b, 2, () => -3.55, () => -3.4, y, y);
+      // The line on the race road's side: yellow, or white where it's the other half of a double line.
+      for (const [c0, c1] of runs(a, b, (s) => downMedianAt(s).line)) ribbon(DOWN, m, c0, c1, 2, () => -3.55, () => -3.4, y, y);
+      for (const [c0, c1] of runs(a, b, (s) => !downMedianAt(s).line)) ribbon(DOWN, my, c0, c1, 2, () => -3.55, () => -3.4, y, y);
       for (let s = Math.ceil(a / 9) * 9; s + 3 < b; s += 9) ribbon(DOWN, m, s, s + 3, 3, () => -0.065, () => 0.065, y, y);
       this.add(toGeo(m), MARK);
-      this.add(toGeo(my), MARK_Y);
-      this.edges(DOWN, DOWN_SIDES, 4.3, -4.3, a, b, false);
+      if (my.pos.length) this.add(toGeo(my), MARK_Y);
+      this.edges(DOWN, DOWN_SIDES, DOWN_HW, -DOWN_HW, a, b, false);
     }
   }
 
@@ -485,8 +600,15 @@ export class Roads {
       const r = 1 / Math.max(1e-6, Math.abs(k));
       if (r < 75 && Math.round(s) % 12 === 0) {
         const dir = Math.sign(k);
-        const x = dir > 0 ? X_RIGHT - 0.9 : X_LEFT + 0.9;
+        let x = dir > 0 ? X_RIGHT - 0.9 : X_LEFT + 0.9, lift = 0;
+        if (dir > 0) {
+          // On the right with the way down beside: on the divider (above the hedge), or past the way down.
+          medianAt(s, M);
+          if (M.gap >= LINE_GAP && M.gap < DIVIDER_MAX) { x = (M.up + M.downEdge) / 2; lift = M.kind === 'hedge' ? 0.5 : 0; }
+          else if (M.gap < LINE_GAP) x = M.downCentre - DOWN_HW - 0.9;
+        }
         placeUp(this.tmpObj, s, x);
+        this.tmpObj.position.y += lift;
         this.tmpObj.updateMatrix();
         (dir > 0 ? chevL : chevR).push(this.tmpObj.matrix.clone());
       }

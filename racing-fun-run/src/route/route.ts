@@ -16,9 +16,11 @@ import data from './genting.json' with { type: 'json' };
 // the right.
 
 export interface LineData { n: number; first: number[]; deltas: string }
+/** A road line's samples, decoded. */
+interface Pts { x: Float64Array; z: Float64Array; y: Float64Array }
 
 /** Decode a road line (Int16 cm deltas, base64; see build-map.ts). */
-function decode(l: LineData) {
+function decode(l: LineData): Pts {
   const bin = Uint8Array.from(atob(l.deltas), (c) => c.charCodeAt(0));
   const d = new Int16Array(bin.buffer, bin.byteOffset, bin.byteLength / 2);
   const x = new Float64Array(l.n), z = new Float64Array(l.n), y = new Float64Array(l.n);
@@ -55,13 +57,13 @@ export class RoadLine {
   readonly n: number;
   readonly ds: number;
   readonly len: number;
-  constructor(l: LineData, ds: number) {
-    const { x, z, y } = decode(l);
+  constructor(l: LineData | Pts, ds: number) {
+    const { x, z, y } = 'deltas' in l ? decode(l) : l;
     this.x = x; this.z = z; this.y = y;
-    this.n = l.n;
+    const n = x.length;
+    this.n = n;
     this.ds = ds;
-    this.len = (l.n - 1) * ds;
-    const n = l.n;
+    this.len = (n - 1) * ds;
     const h = new Float64Array(n);
     for (let i = 0; i < n; i++) {
       const a = Math.max(0, i - 1), b = Math.min(n - 1, i + 1);
@@ -98,8 +100,6 @@ export interface Frame { x: number; y: number; z: number; h: number; k: number; 
 export const DS: number = data.ds;
 /** The race road (uphill). */
 export const UP = new RoadLine(data.up, DS);
-/** The downhill carriageway (from the top down), for scenery and oncoming traffic. */
-export const DOWN = new RoadLine(data.down, DS);
 
 export const ROUTE_LEN = UP.len;
 /** The start line (the start point you gave) and the finish line (the end point). */
@@ -128,6 +128,294 @@ export const laneX = (i: number) => LANE_W * (0.5 - i);
 /** Which lane an x is in. */
 export const laneOf = (x: number) => (x >= 0 ? 0 : 1);
 export const FAST_LANE = 1;
+
+/** The way down's half width (two lanes, a shoulder each side). */
+export const DOWN_HW = 4.3;
+
+// ---- the way down, and what divides it from the race road
+//
+// From Genting Sempah to past Awana the two directions run side by side, and
+// OpenStreetMap draws them as two one-way roads whose lines wander: anywhere
+// from 6 to 16 m apart, though the real roads are a fixed width apart. Taken
+// as they are, the two overlapped (the way down's guardrail stood in the fast
+// lane, and where its line came too close it wasn't drawn at all, leaving
+// grass). So wherever it runs beside the race road the way down is laid out
+// again, level with it, at the real spacing for what divides them there.
+
+export type MedianKind = 'rail' | 'wall' | 'hedge' | 'line';
+
+/** What divides the two directions, by race km, from Google Street View (May 2024). */
+const MEDIAN_KM: [number, number, MedianKind][] = [
+  [0, 2.3, 'rail'], // Genting Sempah: a double guardrail on a strip of grass
+  [2.3, 7.55, 'wall'], // a low concrete wall (where the two aren't apart)
+  [7.55, 9.75, 'hedge'], // Gohtong Jaya: a hedge on a stone kerb
+  [10.15, 10.9, 'line'], // Jln Utama Genting Highlands: one wide road, a double white line down the middle
+  [10.9, 11.1, 'hedge'],
+  [11.1, 11.35, 'wall'], // painted with chevrons round the bend
+  [11.35, 12.55, 'hedge'], // the Premium Outlets and Awana junctions
+  [12.55, 14.7, 'line'],
+];
+
+/**
+ * For each kind, across the race road: its paved right edge (its x), the way down's paved edge on that
+ * side (the way down's own x), and the width of the divider between. On a double line the two halves of
+ * the road meet between the two lines.
+ */
+const MEDIAN_SPEC: Record<MedianKind, { up: number; down: number; gap: number }> = {
+  line: { up: -3.65, down: -3.65, gap: 0 },
+  wall: { up: X_RIGHT, down: -DOWN_HW, gap: 0.6 },
+  rail: { up: X_RIGHT, down: -DOWN_HW, gap: 1 },
+  hedge: { up: X_RIGHT, down: -DOWN_HW, gap: 1.6 },
+};
+/** Fully alongside when OSM has the way down within PAIR_FULL m; left as it is beyond PAIR_NONE m. */
+const PAIR_FULL = 14, PAIR_NONE = 20;
+/** How much of the way laid out again counts as alongside. */
+export const PAIRED = 0.995;
+/** Up to this gap between the two paved edges a double line divides them (the road is one). */
+export const LINE_GAP = 0.25;
+/** Up to this gap a divider is built between them; beyond it each road has its own edge and the land is between. */
+export const DIVIDER_MAX = 3;
+
+const smooth01 = (a: number, b: number, t: number) => { const u = Math.min(1, Math.max(0, (t - a) / (b - a))); return u * u * (3 - 2 * u); };
+const kindAtS = (s: number): MedianKind | null => {
+  const km = (s - START_S) / 1000;
+  for (const [a, b, k] of MEDIAN_KM) if (km >= a && km < b) return k;
+  return null;
+};
+
+/** A grid of a line's samples, for nearest-sample lookups. */
+function sampleGrid(x: Float64Array, z: Float64Array, cell: number) {
+  const g = new Map<number, number[]>();
+  const key = (cx: number, cz: number) => cx * 100003 + cz;
+  for (let i = 0; i < x.length; i++) {
+    const k = key(Math.floor(x[i] / cell), Math.floor(z[i] / cell));
+    let l = g.get(k);
+    if (!l) g.set(k, (l = []));
+    l.push(i);
+  }
+  /** The nearest sample within r m of (px, pz), or -1. */
+  return (px: number, pz: number, r: number) => {
+    const n = Math.ceil(r / cell), cx = Math.floor(px / cell), cz = Math.floor(pz / cell);
+    let bd = r * r, bi = -1;
+    for (let a = -n; a <= n; a++) for (let b = -n; b <= n; b++) {
+      for (const i of g.get(key(cx + a, cz + b)) ?? []) {
+        const d = (x[i] - px) ** 2 + (z[i] - pz) ** 2;
+        if (d < bd) { bd = d; bi = i; }
+      }
+    }
+    return bi;
+  };
+}
+
+const headingOf = (p: Pts, i: number) => {
+  const a = Math.max(0, i - 1), b = Math.min(p.x.length - 1, i + 1);
+  return Math.atan2(p.x[b] - p.x[a], p.z[b] - p.z[a]);
+};
+
+/** Along the race road (per sample): how far the way down is laid out beside it, and where things sit across it. */
+interface Alongside {
+  /** 0..1: 1 = the way down beside the race road at the real spacing. */
+  w: Float32Array;
+  /** The divider here (null where the way down goes its own way). */
+  kind: (MedianKind | null)[];
+  /** The race road's paved right edge (x). */
+  up: Float32Array;
+  /** The way down's centre line (race road x; NaN where it isn't near). */
+  centre: Float32Array;
+  /** The way down's paved edge on the race road's side (its own x). */
+  downEdge: Float32Array;
+  /** Between the two paved edges, as laid out (m; Infinity where the way down isn't beside it). */
+  gap: Float32Array;
+}
+
+function pairWayDown() {
+  const raw = decode(data.down);
+  const n = UP.n, ds = UP.ds;
+  const nearRaw = sampleGrid(raw.x, raw.z, 16);
+
+  // 1. Along the race road: is the way down beside it (the other way, on its right), and how far?
+  const want = new Float64Array(n), lat = new Float64Array(n).fill(NaN), dist = new Float64Array(n).fill(1e9);
+  const cT = new Float64Array(n), upT = new Float64Array(n), dnT = new Float64Array(n);
+  const kinds: (MedianKind | null)[] = [];
+  for (let i = 0; i < n; i++) {
+    const kind = kindAtS(i * ds);
+    kinds.push(kind);
+    const spec = MEDIAN_SPEC[kind ?? 'wall'];
+    cT[i] = spec.up - spec.gap + spec.down;
+    upT[i] = kind ? spec.up : X_RIGHT;
+    dnT[i] = kind ? spec.down : -DOWN_HW;
+    const j = nearRaw(UP.x[i], UP.z[i], PAIR_NONE + 6);
+    if (j < 0) continue;
+    const h = UP.h[i], hd = headingOf(raw, j);
+    const dx = raw.x[j] - UP.x[i], dz = raw.z[j] - UP.z[i];
+    const a = Math.cos(h) * dx - Math.sin(h) * dz;
+    const dot = Math.sin(h) * Math.sin(hd) + Math.cos(h) * Math.cos(hd);
+    if (dot > -0.5 || a >= 0) continue;
+    dist[i] = Math.hypot(dx, dz);
+    lat[i] = a;
+    if (kind && dot < -0.85) want[i] = 1 - smooth01(PAIR_FULL, PAIR_NONE, Math.hypot(dx, dz));
+  }
+  // Short breaks (OSM's line bulging out a little for a bit) are closed, within a stretch of one kind. Where
+  // it goes further off, it really goes its own way (it cuts across inside a bend at km 6.5).
+  const R = 30;
+  const dil = want.map((_, i) => { let m = 0; for (let j = Math.max(0, i - R); j <= Math.min(n - 1, i + R); j++) if (kinds[j] === kinds[i]) m = Math.max(m, want[j]); return m; });
+  const closed = dil.map((_, i) => { let m = kinds[i] ? 1 : 0; for (let j = Math.max(0, i - R); j <= Math.min(n - 1, i + R); j++) if (kinds[j] === kinds[i]) m = Math.min(m, dil[j]); return Math.min(m, 1 - smooth01(PAIR_NONE + 2, PAIR_NONE + 6, dist[i])); });
+  // On the inside of a tight right-hand bend a line that far across would fold over itself: let it go there.
+  for (let i = 0; i < n; i++) {
+    let K = 0;
+    for (let j = Math.max(0, i - 8); j <= Math.min(n - 1, i + 8); j++) K = Math.max(K, -UP.k[j]);
+    closed[i] = Math.min(closed[i], 1 - smooth01(0.35, 0.55, K * -cT[i]));
+  }
+  // Then everything eases in and out (the gaps first widened by the easing's reach, so it can't half fill a short one).
+  const E = 20;
+  const eroded = closed.map((_, i) => { let m = 1; for (let j = Math.max(0, i - E); j <= Math.min(n - 1, i + E); j++) m = Math.min(m, closed[j]); return m; });
+  const w = gauss(eroded, 10), cS = gauss(cT, 8), upS = gauss(upT, 8), dnS = gauss(dnT, 8);
+  const along: Alongside = { w: new Float32Array(n), kind: [], up: new Float32Array(n), centre: new Float32Array(n), downEdge: new Float32Array(n), gap: new Float32Array(n).fill(Infinity) };
+  for (let i = 0; i < n; i++) {
+    const wi = w[i] < 0.001 ? 0 : w[i] > 0.999 ? 1 : w[i];
+    along.w[i] = wi;
+    along.kind.push(wi > 0 ? kinds[i] : null);
+    along.up[i] = X_RIGHT + wi * (upS[i] - X_RIGHT);
+    along.downEdge[i] = -DOWN_HW + wi * (dnS[i] + DOWN_HW);
+    // Never so near that its paved edge crosses the race road's.
+    along.centre[i] = Number.isNaN(lat[i]) ? NaN : Math.min(lat[i] + wi * (cS[i] - lat[i]), along.up[i] + along.downEdge[i]);
+  }
+  const at = (arr: Float32Array, f: number) => { const i = Math.min(n - 2, Math.floor(f)), t = f - i; return arr[i] + (arr[i + 1] - arr[i]) * t; };
+  const cAt = (f: number) => { const i = Math.min(n - 2, Math.floor(f)), t = f - i; return cS[i] + (cS[i + 1] - cS[i]) * t; };
+
+  // 2. Move each point of the way down across to where it belongs, and level it with the race road.
+  const nearUp = sampleGrid(UP.x, UP.z, 16);
+  const m = raw.x.length;
+  const px = new Float64Array(m), pz = new Float64Array(m), py = new Float64Array(m), pw = new Float64Array(m), pe = new Float64Array(m);
+  const F2: Frame = { x: 0, y: 0, z: 0, h: 0, k: 0, grade: 0 };
+  for (let j = 0; j < m; j++) {
+    px[j] = raw.x[j]; pz[j] = raw.z[j]; py[j] = raw.y[j]; pe[j] = -DOWN_HW;
+    const i = nearUp(raw.x[j], raw.z[j], PAIR_NONE + 10);
+    if (i < 0) continue;
+    // The foot of the perpendicular on the race road (between samples, so it moves smoothly).
+    let f = i;
+    for (const [a, b] of [[i - 1, i], [i, i + 1]]) {
+      if (a < 0 || b >= n) continue;
+      const ex = UP.x[b] - UP.x[a], ez = UP.z[b] - UP.z[a];
+      const t = ((raw.x[j] - UP.x[a]) * ex + (raw.z[j] - UP.z[a]) * ez) / (ex * ex + ez * ez);
+      if (t >= 0 && t <= 1) { f = a + t; break; }
+    }
+    const wj = at(along.w, f);
+    if (wj <= 0) continue;
+    UP.frame(f * ds, F2);
+    const hd = headingOf(raw, j);
+    // (Not another road crossing, or the far leg of a hairpin. Where it only swings out, it follows the weight.)
+    if (Math.sin(F2.h) * Math.sin(hd) + Math.cos(F2.h) * Math.cos(hd) > -0.5) continue;
+    const lx = Math.cos(F2.h), lz = -Math.sin(F2.h);
+    const a = (raw.x[j] - F2.x) * lx + (raw.z[j] - F2.z) * lz;
+    if (a >= 0) continue;
+    const upE = at(along.up, f), dnE = at(along.downEdge, f);
+    const t = Math.min(a + wj * (cAt(f) - a), upE + dnE);
+    px[j] += lx * (t - a); pz[j] += lz * (t - a);
+    py[j] += wj * (F2.y - py[j]);
+    pw[j] = wj;
+    pe[j] = dnE;
+  }
+
+  // 3. Every DS m again along the new line.
+  const cum = new Float64Array(m);
+  for (let j = 1; j < m; j++) cum[j] = cum[j - 1] + Math.hypot(px[j] - px[j - 1], pz[j] - pz[j - 1]);
+  const count = Math.floor(cum[m - 1] / DS) + 1;
+  const out: Pts = { x: new Float64Array(count), z: new Float64Array(count), y: new Float64Array(count) };
+  const downW = new Float32Array(count), downEdge = new Float32Array(count);
+  for (let q = 0, j = 0; q < count; q++) {
+    const L = q * DS;
+    while (j < m - 2 && cum[j + 1] < L) j++;
+    const t = Math.min(1, Math.max(0, (L - cum[j]) / Math.max(1e-9, cum[j + 1] - cum[j])));
+    out.x[q] = px[j] + (px[j + 1] - px[j]) * t;
+    out.z[q] = pz[j] + (pz[j + 1] - pz[j]) * t;
+    out.y[q] = py[j] + (py[j + 1] - py[j]) * t;
+    downW[q] = pw[j] + (pw[j + 1] - pw[j]) * t;
+    downEdge[q] = pe[j] + (pe[j + 1] - pe[j]) * t;
+  }
+
+  // 4. As laid out: where the way down's centre and paved edge are across the race road, and the gap between
+  //    their paved edges (what the divider fills), seen from both roads.
+  const nearOut = sampleGrid(out.x, out.z, 16);
+  for (let i = 0; i < n; i++) {
+    along.centre[i] = NaN;
+    const q = nearOut(UP.x[i], UP.z[i], 40);
+    if (q < 0) continue;
+    const h = UP.h[i], hd = headingOf(out, q);
+    if (Math.sin(h) * Math.sin(hd) + Math.cos(h) * Math.cos(hd) > -0.5) continue;
+    // The point of the way down straight across (between its samples).
+    let qx = out.x[q], qz = out.z[q];
+    for (const [a, b] of [[q - 1, q], [q, q + 1]]) {
+      if (a < 0 || b >= count) continue;
+      const ex = out.x[b] - out.x[a], ez = out.z[b] - out.z[a];
+      const t = ((UP.x[i] - out.x[a]) * ex + (UP.z[i] - out.z[a]) * ez) / (ex * ex + ez * ez);
+      if (t >= 0 && t <= 1) { qx = out.x[a] + ex * t; qz = out.z[a] + ez * t; break; }
+    }
+    const c = Math.cos(h) * (qx - UP.x[i]) - Math.sin(h) * (qz - UP.z[i]);
+    if (c >= 0) continue;
+    along.centre[i] = c;
+    along.downEdge[i] = downEdge[q];
+    along.gap[i] = along.up[i] - (c - downEdge[q]);
+  }
+  const downGap = new Float32Array(count).fill(Infinity), downLine = new Uint8Array(count);
+  for (let q = 0; q < count; q++) {
+    const i = nearUp(out.x[q], out.z[q], 40);
+    if (i < 0 || Number.isNaN(along.centre[i])) continue;
+    downGap[q] = along.gap[i];
+    downLine[q] = along.kind[i] === 'line' && along.gap[i] < LINE_GAP ? 1 : 0;
+  }
+  /** How far the way down moved near (x, z) (OSM's line, before), so what joins it can move with it. */
+  const nearOld = sampleGrid(raw.x, raw.z, 16);
+  const moved = (x: number, z: number) => {
+    const j = nearOld(x, z, 30);
+    if (j < 0) return null;
+    return { d: Math.hypot(raw.x[j] - x, raw.z[j] - z), dx: px[j] - raw.x[j], dz: pz[j] - raw.z[j], dy: py[j] - raw.y[j] };
+  };
+  return { pts: out, along, downW, downEdge, downGap, downLine, moved, nearUp };
+}
+
+const PAIRING = pairWayDown();
+/** The downhill carriageway (from the top down), for scenery and oncoming traffic. */
+export const DOWN = new RoadLine(PAIRING.pts, DS);
+
+export interface MedianAt {
+  /** 0..1: how far the way down is laid out beside the race road here (PAIRED and over = alongside). */
+  w: number;
+  /** What divides them here (null where the way down goes its own way). */
+  kind: MedianKind | null;
+  /** The race road's paved right edge (x). */
+  up: number;
+  /** The way down's paved edge on this side, and its centre line (race road x; NaN where it isn't near). */
+  downEdge: number;
+  downCentre: number;
+  /** Between the two paved edges (m; Infinity where the way down isn't beside it). */
+  gap: number;
+}
+
+/** What's on the race road's right at s: the way down beside it, and what divides them. */
+export function medianAt(s: number, out: MedianAt = { w: 0, kind: null, up: X_RIGHT, downEdge: NaN, downCentre: NaN, gap: Infinity }): MedianAt {
+  const A = PAIRING.along;
+  const f = Math.max(0, Math.min(UP.n - 1.001, s / UP.ds));
+  const i = Math.floor(f), t = f - i;
+  const lerp = (a: Float32Array) => a[i] + (a[i + 1] - a[i]) * t;
+  out.w = lerp(A.w);
+  out.kind = A.kind[Math.round(f)];
+  out.up = lerp(A.up);
+  out.downCentre = lerp(A.centre);
+  out.downEdge = out.downCentre - lerp(A.downEdge);
+  out.gap = lerp(A.gap);
+  if (Number.isNaN(out.downCentre) || !Number.isFinite(out.gap)) { out.downCentre = out.downEdge = NaN; out.gap = Infinity; }
+  return out;
+}
+
+/**
+ * Along the way down (its own s): how far it's beside the race road, its paved edge on that side (its own x),
+ * the gap to the race road's edge, and whether a double line divides them.
+ */
+export function downMedianAt(s: number) {
+  const i = Math.max(0, Math.min(DOWN.n - 1, Math.round(s / DOWN.ds)));
+  return { w: PAIRING.downW[i], edge: PAIRING.downEdge[i], gap: PAIRING.downGap[i], line: PAIRING.downLine[i] === 1 };
+}
 
 // ---- frames
 
@@ -182,7 +470,22 @@ export const PLACES: { s: number; name: string; short: string }[] = [
 ];
 
 export interface SideRoad { kind: string; w: number; x: number[]; z: number[]; y: number[]; name?: string }
-export const SIDE_ROADS: SideRoad[] = data.sideRoads;
+/**
+ * The side roads. Those joining the way down move with it where it was laid out again (fading out over
+ * 30 m), so they still meet its edge; not near the race road's edge, so its junctions stay put.
+ */
+export const SIDE_ROADS: SideRoad[] = (data.sideRoads as SideRoad[]).map((r) => {
+  const out: SideRoad = { ...r, x: r.x.slice(), z: r.z.slice(), y: r.y.slice() };
+  for (let k = 0; k < r.x.length; k++) {
+    const m = PAIRING.moved(r.x[k], r.z[k]);
+    if (!m) continue;
+    const i = PAIRING.nearUp(r.x[k], r.z[k], 12);
+    const dUp = i < 0 ? 12 : Math.hypot(UP.x[i] - r.x[k], UP.z[i] - r.z[k]);
+    const w = (1 - smooth01(8, 30, m.d)) * smooth01(HALF_W, 10, dUp);
+    out.x[k] += m.dx * w; out.z[k] += m.dz * w; out.y[k] += m.dy * w;
+  }
+  return out;
+});
 /** An OSM footprint: `kind` is its building tag when not just "yes" (apartments, hotel, roof = a canopy, ...). */
 export interface BuildingData { pts: number[]; h: number; name?: string; kind?: string; levels?: number; colour?: string; roof?: string; roofColour?: string }
 export const BUILDINGS: BuildingData[] = data.buildings;

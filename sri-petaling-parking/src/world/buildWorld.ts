@@ -3,6 +3,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { Physics } from '../core/physics.ts';
 import { BOUNDS, bayDims, KERB_H, MAP, MAP_DEF, ROADS, frameAt, polylineLength, type V2 } from './mapData.ts';
 import type { Poi, PoiCat } from './maps.ts';
+import { addKerbWalls, buildLandscape } from './landscape.ts';
 
 // Builds the 3D world from the OpenStreetMap-derived level: road surfaces,
 // parking bays and markings, the five-foot ways, every building footprint
@@ -469,6 +470,8 @@ export interface World {
   sun: THREE.DirectionalLight;
   /** Keep the shadow camera centred on the player. */
   follow(x: number, z: number): void;
+  /** Per-frame animation (motorway traffic). */
+  tick(dt: number): void;
   setTimeOfDay(t: TimeOfDay): void;
 }
 
@@ -499,7 +502,9 @@ export function buildWorld(scene: THREE.Scene, physics: Physics): World {
   ground.poly([[-G, cb.z1], [G, cb.z1], [G, G], [-G, G]], -0.02, C.grass);
   ground.poly([[-G, cb.z0], [cb.x0, cb.z0], [cb.x0, cb.z1], [-G, cb.z1]], -0.02, C.grass);
   ground.poly([[cb.x1, cb.z0], [G, cb.z0], [G, cb.z1], [cb.x1, cb.z1]], -0.02, C.grass);
-  ground.poly([[cb.x0, cb.z0], [cb.x1, cb.z0], [cb.x1, cb.z1], [cb.x0, cb.z1]], 0, C.base);
+  // With land cover (grass, car parks, paving...) the town sits on grass; otherwise on bare ground.
+  const land = MAP_DEF.land;
+  ground.poly([[cb.x0, cb.z0], [cb.x1, cb.z0], [cb.x1, cb.z1], [cb.x0, cb.z1]], 0, land ? C.grass : C.base);
   physics.addStaticBox(0, -0.5, 0, 1500, 0.5, 1500, 'ground');
 
   // ---- roads (play area + context around it) --------------------------------
@@ -655,6 +660,8 @@ export function buildWorld(scene: THREE.Scene, physics: Physics): World {
       }
     }
   }
+  // The kerb along every road edge is a wall: no cutting across verges, car parks or pavements.
+  if (land) addKerbWalls(physics, land, BOUNDS);
   const T = 1;
   const cx = (BOUNDS.x0 + BOUNDS.x1) / 2, cz = (BOUNDS.z0 + BOUNDS.z1) / 2;
   const hx = (BOUNDS.x1 - BOUNDS.x0) / 2, hz = (BOUNDS.z1 - BOUNDS.z0) / 2;
@@ -681,6 +688,7 @@ export function buildWorld(scene: THREE.Scene, physics: Physics): World {
   group.add(props.build(flatMat, { receive: true, cast: true }));
   shopSigns.build(group, glowMats);
   roadSigns.build(group, [], true);
+  const landscape = land ? buildLandscape(group, land, BOUNDS, flatMat, markMat) : null;
 
   // ---- lighting -------------------------------------------------------------------
   const hemi = new THREE.HemisphereLight(0xcfe8ff, 0x8a7a62, 1.0);
@@ -718,7 +726,9 @@ export function buildWorld(scene: THREE.Scene, physics: Physics): World {
     follow(x, z) {
       sun.position.set(x + sunDir.x * 100, sunDir.y * 100, z + sunDir.z * 100);
       sun.target.position.set(x, 0, z);
+      landscape?.follow(x, z);
     },
+    tick: (dt) => landscape?.tick(dt),
     setTimeOfDay(t) {
       let glow = 0.12;
       if (t === 'morning') {

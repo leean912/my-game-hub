@@ -4,7 +4,11 @@ import ss15Data from './maps/ss15.json' with { type: 'json' };
 import ss15Pois from './maps/ss15-pois.json' with { type: 'json' };
 import hartamasData from './maps/hartamas.json' with { type: 'json' };
 import hartamasPois from './maps/hartamas-pois.json' with { type: 'json' };
+import hartamasLand from './maps/hartamas-land.json' with { type: 'json' };
+import spLand from './maps/sri-petaling-land.json' with { type: 'json' };
+import ss15Land from './maps/ss15-land.json' with { type: 'json' };
 import type { MapFile } from './mapData.ts';
+import type { MapLand } from './landscape.ts';
 
 // The maps you can play. Each one is a real commercial centre converted from
 // OpenStreetMap (scripts/osm-to-level.ts <id>) with its real shops and cafés
@@ -12,7 +16,8 @@ import type { MapFile } from './mapData.ts';
 //
 // To add a map: download the area to data/<id>.osm, add its play area to
 // AREAS in scripts/osm-to-level.ts, run both scripts with the id, and add an
-// entry here.
+// entry here. For grass, trees, car parks and kerbs you can't drive over, also
+// run scripts/landscape.ts <id> and set `land`.
 
 export type PoiCat = 'food' | 'cafe' | 'fastfood' | 'bar' | 'bank' | 'health' | 'shop' | 'hotel' | 'office';
 /** A real business from OpenStreetMap, in map metres. */
@@ -54,6 +59,11 @@ export interface MapDef {
    * the first jam `jamFirst` × as soon.
    */
   tweak?: { doubleParkers?: number; jamEvery?: number; jamMax?: number; jamFirst?: number };
+  /**
+   * Land cover (scripts/landscape.ts): grass, trees, car parks, the motorway... and the
+   * drivable outline, with a kerb wall along it so nothing off the road is a shortcut.
+   */
+  land?: MapLand;
 }
 
 export const MAPS: MapDef[] = [
@@ -70,6 +80,7 @@ export const MAPS: MapDef[] = [
       { name: 'Jalan Merah Caga', lat: 3.070398, lng: 101.695427, facing: 'N' },
     ],
     saveKey: '',
+    land: spLand as MapLand,
   },
   {
     id: 'ss15',
@@ -84,6 +95,7 @@ export const MAPS: MapDef[] = [
       { name: 'Jalan SS 15/3B', lat: 3.078627, lng: 101.587338, facing: 'E' },
     ],
     saveKey: 'ss15-',
+    land: ss15Land as MapLand,
   },
   {
     id: 'hartamas',
@@ -99,6 +111,7 @@ export const MAPS: MapDef[] = [
     ],
     saveKey: 'hartamas-',
     tweak: { doubleParkers: 1.6, jamEvery: 0.55, jamMax: 1, jamFirst: 0.5 },
+    land: hartamasLand as MapLand,
   },
 ];
 

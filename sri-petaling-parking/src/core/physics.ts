@@ -63,6 +63,13 @@ export class Physics {
     return c;
   }
 
+  /** Static triangle mesh (e.g. thin walls), from flat xyz vertices and triangle indices. */
+  addStaticTrimesh(vertices: Float32Array, indices: Uint32Array, tag: ColliderTag, friction = 0.7) {
+    const c = this.world.createCollider(this.R.ColliderDesc.trimesh(vertices, indices).setFriction(friction));
+    this.tag(c, tag);
+    return c;
+  }
+
   removeCollider(handle: number) {
     const c = this.world.getCollider(handle);
     if (c) this.world.removeCollider(c, true);

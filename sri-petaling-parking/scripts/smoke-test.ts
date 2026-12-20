@@ -6,7 +6,7 @@ import * as THREE from 'three';
 import { initRapier, Physics, FIXED_DT } from '../src/core/physics.ts';
 import { Game, type GameEvents } from '../src/game/game.ts';
 import { quatFromHeading } from '../src/core/math.ts';
-import { MAP, MAP_DEF, ROADS, frameAt, polylineLength, projectOnPolyline, setMap } from '../src/world/mapData.ts';
+import { BOUNDS, MAP, MAP_DEF, ROADS, bayDims, frameAt, polylineLength, projectOnPolyline, setMap } from '../src/world/mapData.ts';
 import { EDGES, LEGAL_EDGES, NODES, alongLane, isDeadEnd, lanePoint, nextEdge, outgoing } from '../src/ai/roadGraph.ts';
 import { noseInHeading, type Bay } from '../src/world/bays.ts';
 import { NO_CONTROLS, type CarControls } from '../src/vehicle/playerCar.ts';
@@ -21,6 +21,8 @@ import { LEVELS } from '../src/game/levels.ts';
 import { MAPS } from '../src/world/maps.ts';
 import { BIKE, CAR_TYPES } from '../src/vehicle/carTypes.ts';
 import { overlapDepth } from '../src/ai/traffic.ts';
+import { DriveArea, addKerbWalls } from '../src/world/landscape.ts';
+import { startSpawn } from '../src/world/startPoints.ts';
 
 const mapId = process.argv[2] ?? MAPS[0].id;
 if (!setMap(mapId)) throw new Error(`unknown map "${mapId}" (maps: ${MAPS.map((m) => m.id).join(', ')})`);
@@ -1441,6 +1443,109 @@ for (let li = 0; li < 3; li++) {
     const lines = game.result?.lines.map((l) => l.label) ?? [];
     check(game.state === 'result' && lines.includes('Parallel-parking pro'), `the player parks in a side-parking bay and gets the parallel-parking bonus (${game.state}; ${lines.join(', ')})`);
   }
+}
+
+// Land cover (maps with a <map>-land.json): the kerb is a wall round everything drivable.
+if (MAP_DEF.land) {
+  const land = MAP_DEF.land;
+  const area = new DriveArea(land);
+  const inPlay = (x: number, z: number) => x > BOUNDS.x0 && x < BOUNDS.x1 && z > BOUNDS.z0 && z < BOUNDS.z1;
+  // Every bay is wholly drivable (else the kerb wall would stand in it).
+  const badBays = MAP.bays.filter((b) => {
+    const { w, d } = bayDims(b);
+    const tx = -b.uz, tz = b.ux;
+    return [[-w / 2 + 0.1, -d / 2 + 0.1], [w / 2 - 0.1, -d / 2 + 0.1], [w / 2 - 0.1, d / 2 - 0.1], [-w / 2 + 0.1, d / 2 - 0.1], [0, 0]]
+      .some(([a, dd]) => !area.contains(b.x + tx * a + b.ux * dd, b.z + tz * a + b.uz * dd));
+  });
+  check(badBays.length === 0, `every bay is inside the drivable area (${badBays.length} of ${MAP.bays.length} poke out${badBays[0] ? `, e.g. at ${badBays[0].x}, ${badBays[0].z}` : ''})`);
+  // Every legal lane, a car's width either side, and the turns between lanes at the junctions.
+  let samples = 0, off = 0, offEdge = 0;
+  let worst = { x: 0, z: 0 };
+  for (const e of LEGAL_EDGES) {
+    for (let s = 0; s <= e.len; s += 1) {
+      const q = lanePoint(e, s);
+      if (!inPlay(q.x, q.z)) continue;
+      samples++;
+      if (!area.contains(q.x, q.z)) { off++; worst = q; }
+      else if (!area.contains(q.x + q.tz * 0.85, q.z - q.tx * 0.85) || !area.contains(q.x - q.tz * 0.85, q.z + q.tx * 0.85)) offEdge++;
+    }
+  }
+  console.log(`      lanes: ${samples} points, ${off} off the drivable area${off ? ` (e.g. ${worst.x.toFixed(1)}, ${worst.z.toFixed(1)})` : ''}, ${offEdge} with a car's side over the kerb`);
+  check(off === 0 && offEdge <= samples * 0.002, 'every AI lane (and a car on it) is inside the drivable area');
+  let turns = 0, cut = 0;
+  for (const e of LEGAL_EDGES) {
+    const a = lanePoint(e, e.len);
+    for (const f of LEGAL_EDGES) {
+      if (f.from !== e.to || f.seg === e.seg) continue;
+      const b = lanePoint(f, 0);
+      if (!inPlay(a.x, a.z) || !inPlay(b.x, b.z)) continue;
+      turns++;
+      // Through the junction on a curve: from the end of one lane to the start of the next.
+      const ctrlX = a.x + a.tx * 4, ctrlZ = a.z + a.tz * 4;
+      for (let t = 0.1; t < 1; t += 0.1) {
+        const x = (1 - t) ** 2 * a.x + 2 * (1 - t) * t * ctrlX + t * t * b.x, z = (1 - t) ** 2 * a.z + 2 * (1 - t) * t * ctrlZ + t * t * b.z;
+        if (!area.contains(x, z)) { cut++; break; }
+      }
+    }
+  }
+  console.log(`      junction turns: ${turns}, ${cut} clip a kerb`);
+  check(cut <= turns * 0.03, 'turns at the junctions stay off the kerbs');
+  const starts = MAP_DEF.starts.map(startSpawn).filter((p) => p !== null);
+  check(starts.length === MAP_DEF.starts.length && starts.every((p) => area.contains(p.x, p.z)), 'every start point is on the drivable area');
+
+  // Drive straight at the kerb (head on and at an angle) at full throttle: the car stays on the road.
+  const physics = new Physics(R);
+  physics.addStaticBox(0, -0.5, 0, 2000, 0.5, 2000, 'ground');
+  addKerbWalls(physics, land, BOUNDS);
+  const game = new Game(physics, new THREE.Scene(), { popup: (t) => log.push(t), sound: () => {}, horn: () => {}, voice: () => {}, alarm: () => {}, stateChanged: () => {} });
+  game.loadLevel(0, true);
+  game.traffic.clear();
+  for (const d of game.doubleParkers.slice()) (game as unknown as { removeDoubleParker(id: number): void }).removeDoubleParker(d.obstacle.id);
+  (game as unknown as { jamT: number }).jamT = Infinity;
+  run(game, 3.2);
+  // Long straight kerbs in play with grass, paving or a car park behind them, and open road in front.
+  const kerbs: { x: number; z: number; nx: number; nz: number; what: string }[] = [];
+  land.drive.flat().forEach((ring, ri) => {
+    const n = ring.length / 2;
+    for (let k = 0; k < n; k++) {
+      const ax = ring[2 * k], az = ring[2 * k + 1], bx = ring[(2 * k + 2) % ring.length], bz = ring[(2 * k + 3) % ring.length];
+      const l = Math.hypot(bx - ax, bz - az), what = land.beyond[ri][k];
+      if (l < 6 || !'gpc'.includes(what)) continue;
+      const x = (ax + bx) / 2, z = (az + bz) / 2, nx = -(bz - az) / l, nz = (bx - ax) / l; // outward
+      if (!inPlay(x, z) || game.bays.some((b) => Math.hypot(b.x - x, b.z - z) < 12)) continue;
+      kerbs.push({ x, z, nx, nz, what });
+    }
+  });
+  /** Way to drive at the kerb from 8 m back (`ang` off head-on), if there's open road all along it. */
+  const runUp = (k: (typeof kerbs)[number], ang: number) => {
+    const hx = Math.cos(ang) * k.nx - Math.sin(ang) * k.nz, hz = Math.sin(ang) * k.nx + Math.cos(ang) * k.nz;
+    for (let d = 0.5; d <= 8; d += 0.5) {
+      const px = k.x - hx * d, pz = k.z - hz * d;
+      if (!area.contains(px, pz) || (d > 2.5 && area.kerbDistance(px, pz, 1.5) < 1.4)) return null;
+    }
+    return { hx, hz };
+  };
+  const usable = kerbs.filter((k) => runUp(k, 0) && runUp(k, 0.6));
+  const picks = usable.filter((_, i) => i % Math.max(1, Math.floor(usable.length / 12)) === 0).slice(0, 12);
+  let escaped = 0, tried = 0;
+  const bangs = log.filter((t) => t.startsWith('Bang!')).length;
+  for (const k of picks) {
+    for (const ang of [0, 0.6]) {
+      tried++;
+      // Start 8 m back from the kerb, aimed at it (head on, or 35° off).
+      const { hx, hz } = runUp(k, ang)!;
+      teleport(game, k.x - hx * 8, k.z - hz * 8, Math.atan2(hx, hz));
+      run(game, 0.1);
+      let out = false;
+      run(game, 3, () => {
+        if (!area.contains(game.player.x, game.player.z)) out = true;
+        return { throttle: 1, brake: 0, steer: 0, handbrake: false };
+      });
+      if (out) { escaped++; console.log(`      got past the kerb (${k.what}) at ${k.x.toFixed(1)}, ${k.z.toFixed(1)}`); }
+    }
+  }
+  check(picks.length >= 6 && escaped === 0, `full throttle into the kerb never gets the car off the road (${tried} runs at ${picks.length} kerbs)`);
+  check(log.filter((t) => t.startsWith('Bang!')).length === bangs, "hitting the kerb isn't a bang (no fine)");
 }
 
 console.log('\nRecent popups:', log.slice(-6).join(' | '));

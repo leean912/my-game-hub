@@ -1,7 +1,7 @@
 # Parking Rush (prototype)
 
 A browser 3D parking game set in the real street layouts of Klang Valley commercial centres. Pick a map on the home
-screen: **Sri Petaling** (Bandar Baru Sri Petaling, KL) or **SS15** (Subang Jaya).
+screen: **Sri Petaling** (Bandar Baru Sri Petaling, KL), **SS15** (Subang Jaya) or **Hartamas** (Desa Sri Hartamas, KL).
 
 Map data © OpenStreetMap contributors (ODbL 1.0), including the names of the real restaurants and shops on their lots. Parking bays, building heights and the names on lots with no business on OpenStreetMap are generated/invented.
 The generated maps are in `src/world/maps/`. To rebuild one, download its OSM extract to `data/<map>.osm` (the raw
@@ -14,9 +14,10 @@ curl -o data/ss15.osm "https://api.openstreetmap.org/api/0.6/map?bbox=101.5843,3
 curl -o data/hartamas.osm "https://api.openstreetmap.org/api/0.6/map?bbox=101.6460,3.1588,101.6545,3.1655"
 ```
 
-then run `node scripts/osm-to-level.ts <map>` and `node scripts/osm-pois.ts <map>` (`<map>` = `sri-petaling`, `ss15` or `hartamas`;
-writes `src/world/maps/<map>.json` and `<map>-pois.json`). OpenStreetMap keeps changing, so a fresh download can give a
-slightly different map than the committed one.
+then run `node scripts/osm-to-level.ts <map>`, `node scripts/osm-pois.ts <map>` and `node scripts/landscape.ts <map>`
+(`<map>` = `sri-petaling`, `ss15` or `hartamas`; writes `src/world/maps/<map>.json`, `<map>-pois.json` and
+`<map>-land.json`). OpenStreetMap keeps changing, so a fresh download can give a slightly different map than the
+committed one. After changing a map (or the bays), re-run `landscape.ts` for it so the kerbs follow.
 Park as fast as you can (the clock counts up from 0:00) while you deal with double-parkers, honkers, parking thieves and pedestrians crossing between the parked cars.
 
 ## Run it
@@ -182,6 +183,29 @@ Best scores and times are saved per map. The game remembers the last map you pla
   (`parallelLeft` in `scripts/osm-to-level.ts`; the segments get `noDP`). Its last ~38 m has shop buildings within
   2 m of the road in the OSM data, so no bays fit there.
 
+**Land cover and kerbs** (`scripts/landscape.ts` → `src/world/maps/<map>-land.json`, drawn by `src/world/landscape.ts`):
+the ground between the streets is no longer bare. From the map and OpenStreetMap, on a 0.25 m grid: grass verges,
+parks, overgrown plots, woods, open-air car parks (full of parked cars), courts with chain-link fences, a building site
+behind blue hoarding, water, playgrounds, paving round the buildings and along footpaths. ~1,400-2,100 trees per map
+(rain trees, round broadleaf trees, palms, bushes; never reaching over the road or the bays, so the overhead camera
+still sees your car), street lights along the verges, and as scenery the motorways (SPRINT at Hartamas, the New
+Pantai Expressway at SS15) with their flyovers and traffic, and the Kelana Jaya LRT viaduct at SS15 with trains running along it.
+Checked against Google Maps' satellite view for each map.
+**You can only drive on the roads:** the drivable area is the roads, junctions (inside corners rounded off so turns
+don't scrape) and bays, and a kerb runs all the way round it, painted black and white along the verges. The kerb is an
+invisible wall (tagged `kerb`: no fine, no crash), so verges, car parks, pavements and five-foot ways are no shortcut.
+`npm test` checks every bay, every AI lane (with a car's width) and every junction turn is inside it, every start
+point is on it, and that driving flat out into the kerb head-on or at 35° never gets the car off the road.
+
+**Scenery models** (`public/models/scenery/`) are by [Polyfork](https://polyfork.dev), CC BY 4.0 (attribution
+optional; credited here): [Sycamore Fig Tree](https://polyfork.dev/asset/sycamore-fig-tree-f57765) (the rain trees,
+repainted tropical green, no figs), [Plane Tree](https://polyfork.dev/asset/plane-tree-01be2e) (round broadleaf
+trees, brown bark), [Palm Tree](https://polyfork.dev/asset/palm-tree-a307da),
+[Round Bush](https://polyfork.dev/asset/round-bush-cd2ac0) and
+[Cobra-Head Street Light](https://polyfork.dev/asset/cobra-head-street-light-3e25b8). They're drawn within 120 m of
+you; further off (and if a model fails to load) each is a few simple faceted shapes (`Scenery` in
+`src/world/landscape.ts`, loading in `src/world/sceneryModels.ts`).
+
 **Side parking (parallel bays):** 6 m x 2.4 m bays along the kerb (`p: 1` in the map file). Park lined up with the
 kerb either way round for a +150 "Parallel-parking pro" bonus. AI drivers do it like real ones, turning about the
 rear axle (`startManeuver` / `runManeuver` in `src/ai/traffic.ts`): pull up alongside the car in front with the
@@ -218,12 +242,14 @@ src/
   core/                physics wrapper, input, camera, debug panel, math
   vehicle/             player car (physics + tuning values), car meshes, car types
   world/               maps.ts (the list of maps: data, real shops, start points), mapData.ts (the current map,
-                       setMap), buildWorld.ts (meshes + colliders), bays, bay markers, five-foot ways
+                       setMap), buildWorld.ts (meshes + colliders), landscape.ts (grass, trees, kerb walls, car parks,
+                       motorway, LRT), sceneryModels.ts (Polyfork models), bays, bay markers, five-foot ways
   ai/                  road graph, path follower, traffic (cruisers, tailgaters and slow drivers, thieves, leavers, wrong-way drivers)
   game/                levels.ts (level presets), game.ts (rules, scoring, states)
   ui/                  HUD, menus, minimap
   audio/               synthesised sound effects
 scripts/smoke-test.ts  headless test of the game rules
+scripts/landscape.ts   land cover, the drivable outline, trees... for one map (from the map + OSM)
 ```
 
 **Easy things to tweak**

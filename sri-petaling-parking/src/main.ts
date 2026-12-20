@@ -9,6 +9,7 @@ import { buildWorld, type World } from './world/buildWorld.ts';
 import { BayMarkers } from './world/bayMarkers.ts';
 import { MAP_DEF, setMap } from './world/mapData.ts';
 import { MAPS, mapById } from './world/maps.ts';
+import { loadSceneryModels } from './world/sceneryModels.ts';
 import { Game } from './game/game.ts';
 import { PlayerCar } from './vehicle/playerCar.ts';
 import { LEVELS } from './game/levels.ts';
@@ -55,7 +56,8 @@ async function boot() {
   } catch { /* ignore */ }
   app.innerHTML = `<div class="overlay"><h2>Loading ${mapById(startMap)!.name}…</h2></div>`;
 
-  const R = await initRapier();
+  // Physics, and the scenery models (trees, street lights: anything that fails to load gets a simple stand-in).
+  const [R] = await Promise.all([initRapier(), loadSceneryModels(`${import.meta.env.BASE_URL}models/scenery/`)]);
   app.innerHTML = '';
   loadSavedCarParams();
 
@@ -322,6 +324,7 @@ async function boot() {
     game.syncVisuals(alpha, time);
     const t = camTarget();
     world.follow(t.x, t.z);
+    world.tick(dt);
     const active = game.state === 'playing' || game.state === 'countdown';
     markers.update(game.bays, game.nearestFree, t.x, t.z, time, active && rig.mode === 'top');
     rig.update(dt, t);

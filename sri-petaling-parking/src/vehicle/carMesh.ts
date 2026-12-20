@@ -298,8 +298,9 @@ export class ParkedInstances {
   /**
    * Move one parked car (after it's been knocked), optionally rocking on its
    * springs: pitch (nose down +) and roll, about a pivot at axle height.
+   * `y` lifts it off the ground (cars up on a flyover).
    */
-  pose(i: number, t: CarType, x: number, z: number, heading: number, pitch = 0, roll = 0) {
+  pose(i: number, t: CarType, x: number, z: number, heading: number, pitch = 0, roll = 0, y = 0) {
     if (i < 0) return;
     this.e.set(pitch, heading, roll, 'YXZ');
     this.q.setFromEuler(this.e);
@@ -307,7 +308,7 @@ export class ParkedInstances {
     const set = (im: THREE.InstancedMesh, idx: number, lx: number, ly: number, lz: number, sx: number, sy: number, sz: number) => {
       this.p.set(lx, ly - pivotY, lz).applyQuaternion(this.q);
       this.p.x += x;
-      this.p.y += pivotY;
+      this.p.y += pivotY + y;
       this.p.z += z;
       this.s.set(sx, sy, sz);
       this.m.compose(this.p, this.q, this.s);

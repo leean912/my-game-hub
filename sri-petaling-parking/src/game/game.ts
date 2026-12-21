@@ -8,14 +8,14 @@ import { BIKE, CAR_COLORS, carHeight, randomCarType, type CarType } from '../veh
 import { bayLocal, createBays, inBay, noseInHeading, type Bay } from '../world/bays.ts';
 import { BAY_DEPTH, MAP, MAP_DEF, ROADS } from '../world/mapData.ts';
 import { levelOn, type MapDef } from '../world/maps.ts';
-import { EDGES, LEGAL_EDGES, lanePoint } from '../ai/roadGraph.ts';
+import { EDGES, LEGAL_EDGES, alongLane, lanePoint, type GEdge } from '../ai/roadGraph.ts';
 import { LEVELS, type LevelDef } from './levels.ts';
 import { startSpawn } from '../world/startPoints.ts';
 import { Pedestrians, type Ped, type VoiceKind } from '../ai/pedestrians.ts';
 import { PedInstances } from '../world/pedMesh.ts';
 import { JAM_LABEL, Jams, type Jam } from './jams.ts';
 import { MAX_SAVERS, Savers, type Saver, type SaverExit } from './savers.ts';
-import { TALK, BIKE_STOLEN_LINES, HONKER_LINES, BLOCKED_LINES, PED_HONK_LINES, DP_LINES, WRONGWAY_HONK_LINES, STOLEN_LINES, FOILED_LINES, RETREAT_LINES, RAMMED_LINES, WITNESS_LINES, PLAYER_SAVER_LINES, FRIEND_PARKED_LINES, PLAYER_SLOW_LINES, PLAYER_WRONGWAY_LINES } from './lines.ts';
+import { TALK, BIKE_STOLEN_LINES, HONKER_LINES, BLOCKED_LINES, PED_HONK_LINES, DP_LINES, WRONGWAY_HONK_LINES, STOLEN_LINES, FOILED_LINES, RETREAT_LINES, RAMMED_LINES, WITNESS_LINES, PLAYER_SAVER_LINES, FRIEND_PARKED_LINES, PLAYER_SLOW_LINES, PLAYER_WRONGWAY_LINES, PLAYER_DP_LINES, DP_STOP_LINES } from './lines.ts';
 
 export type GameState = 'menu' | 'countdown' | 'playing' | 'paused' | 'result';
 export type SoundName = 'crash' | 'success' | 'fail' | 'count' | 'go' | 'stolen' | 'freed';
@@ -59,7 +59,28 @@ export interface DoubleParker {
   mesh: CarMesh;
   colliderHandle: number;
   type: CarType;
+  color: number;
+  /**
+   * Its driver, in one of the shops: how many of your honks bring them running (1-2; 4-6 for a
+   * stubborn one), how many they've heard so far (other drivers' honks count for less), and when you
+   * last honked at it (simulation time).
+   */
+  need: number;
+  pressure: number;
+  youHonked: number;
+  /** When the driver comes back by themselves (simulation time). */
+  leaveAt: number;
+  /** What the driver shouted back from the shop (a stubborn one, honked at), and their voice. */
+  bubble: string | null;
+  bubbleT: number;
+  sayAt: number;
+  voice: 'f1' | 'f2' | 'm1' | 'm2';
 }
+
+/** A double-parker's driver hears another driver's honk as this much of the honks it takes from you (1/6). */
+const DP_AI_HONK = 1 / 6;
+/** A double-parker leaving within this distance of you pulls out for real; farther off it just goes. */
+const DP_SHOW_D = 110;
 
 /** A parked car or double-parker you've rammed: still sliding and/or rocking on its springs. */
 interface Shove {
@@ -137,7 +158,7 @@ function pedTalker(p: Ped): Talker | undefined {
 /** A driver's line, from inside their car (a motorbike rider's isn't muffled). */
 function carTalker(c: AICar): Talker | undefined {
   if (!c.bubble) return undefined;
-  const voice = c.id % 3 === 0 ? (c.id % 2 ? 'f1' : 'f2') : c.id % 2 ? 'm1' : 'm2';
+  const voice = c.voice || (c.id % 3 === 0 ? (c.id % 2 ? 'f1' : 'f2') : c.id % 2 ? 'm1' : 'm2');
   return { text: c.bubble, voice, rate: 0.96 + (c.id % 5) * 0.02, muffled: !c.type.bike };
 }
 
@@ -159,7 +180,7 @@ export class Game {
   /** People standing in free bays "saving" them for a car that's on the way. */
   readonly savers: Savers;
   doubleParkers: DoubleParker[] = [];
-  stats = { scratches: 0, damage: 0, stress: 0, sentBack: 0, bumped: 0, shooed: 0 };
+  stats = { scratches: 0, damage: 0, stress: 0, sentBack: 0, bumped: 0, shooed: 0, dpMoved: 0 };
   park = { bay: null as Bay | null, hold: 0, status: '', angleErr: 0 };
   nearestFree: Bay | null = null;
   freeCount = 0;
@@ -195,6 +216,11 @@ export class Game {
   private simTime = 0;
   /** Countdown to the next random traffic jam. */
   private jamT = 0;
+  /** Double-parkers: the next id; the ones that drove off, to be replaced (when, and by a motorbike or a car); a driver pulling over to double-park right now. */
+  private dpSeq = 0;
+  private dpDue: { at: number; bike: boolean }[] = [];
+  private dpPending: AICar | null = null;
+  private lastPullOver = -Infinity;
   /** Player's velocity going into this physics step (the contact response has already changed it after). */
   private preVx = 0;
   private preVz = 0;
@@ -216,7 +242,8 @@ export class Game {
       wrongWayEntered: (car, street) => this.onWrongWayEntered(car, street),
       wrongWayRetreat: (car, byPlayer) => this.onWrongWayRetreat(car, byPlayer),
       hunting: (bay, car) => this.onHunting(bay, car),
-      doubleParkerGivesUp: (id) => this.removeDoubleParker(id),
+      honkedAt: (id) => this.onHonkedAt(id),
+      doubleParked: (car) => this.onDoubleParked(car),
       honkerStress: (amount) => {
         if (this.state === 'playing') this.stats.stress = Math.min(100, this.stats.stress + amount);
       },
@@ -281,6 +308,7 @@ export class Game {
     this.traffic.setTailgaters(this.level.tailgaters);
     this.traffic.setSlowDrivers(this.level.slowDrivers);
     this.traffic.setBikes(this.level.bikes, this.level.bikeHunters, this.level.bikeWrongWay);
+    this.traffic.setExtras(this.dpObstacles); // (nobody starts on top of a double-parker)
     this.traffic.spawnInitial(this.level.cruisers, this.level.hunters, spawn, this.level.bikes);
     this.peds.setBays(this.bays);
     this.peds.populate(this.level.pedestrians, this.level.pedCross, spawn.x, spawn.z);
@@ -289,7 +317,7 @@ export class Game {
     this.savers.aggression = this.level.aggression;
     for (const b of opened) if (chance(this.level.savers)) this.savers.add(b, true);
 
-    this.stats = { scratches: 0, damage: 0, stress: 0, sentBack: 0, bumped: 0, shooed: 0 };
+    this.stats = { scratches: 0, damage: 0, stress: 0, sentBack: 0, bumped: 0, shooed: 0, dpMoved: 0 };
     this.park = { bay: null, hold: 0, status: '', angleErr: 0 };
     this.elapsed = 0;
     this.countdown = 3;
@@ -326,6 +354,10 @@ export class Game {
     }
     this.doubleParkers = [];
     this.dpObstacles = [];
+    this.dpSeq = 0;
+    this.dpDue = [];
+    this.dpPending = null;
+    this.lastPullOver = -Infinity;
   }
 
   private addParked(bay: Bay) {
@@ -405,12 +437,10 @@ export class Game {
    * Cars stopped in the lane with hazards on, in front of legal bays. They sit
    * half across the bay mouths on one-way streets, leaving just enough room for
    * traffic to squeeze past (two-way roads would push traffic into the
-   * oncoming lane, which the AI doesn't do, so they're skipped).
+   * oncoming lane, so they're skipped).
    */
   private placeDoubleParkers(n: number, bikes = false) {
-    // (Not on streets too narrow to double-park on.)
-    const lanes = LEGAL_EDGES.filter((e) => e.oneway && e.len > 30 && !MAP.segments[e.seg].noDP && this.bays.some((b) => b.lane === e.id));
-    const unblockedFree = () => this.bays.filter((b) => !b.occupied && !b.blocked).length;
+    const lanes = this.dpLanes();
     let attempts = 0;
     while (this.doubleParkers.length < n && attempts++ < Math.max(500, n * 10) && lanes.length) {
       const prev = this.doubleParkers[this.doubleParkers.length - 1];
@@ -420,41 +450,90 @@ export class Game {
       const lane = squeeze ? EDGES[prev.lane] : e;
       const side: 1 | -1 = squeeze ? (-prev.side as 1 | -1) : chance(0.5) ? 1 : -1;
       const s = squeeze ? prev.s + rand(-1, 1) : rand(14, lane.len - 14);
-      if (s < 12 || s > lane.len - 12) continue;
-      // Only on straight stretches: on a curve, passing cars' corners wouldn't fit.
-      const t0 = lanePoint(lane, s - 7), t1 = lanePoint(lane, s), t2 = lanePoint(lane, s + 7);
-      if (t0.tx * t1.tx + t0.tz * t1.tz < 0.995 || t2.tx * t1.tx + t2.tz * t1.tz < 0.995) continue;
-      // Hug the kerb side, 0.45 m into the bay mouths, leaving at least 1.15 m of
-      // lane either side of the lane line so traffic can squeeze past.
+      // (A car that leaves enough of the lane, if there is one.)
       let type = bikes ? BIKE : randomCarType();
       for (let k = 0; k < 3 && !bikes && lane.width / 2 + 0.45 - type.width < 1.15; k++) type = randomCarType();
-      const lat = lane.width / 2 + 0.45 - type.width / 2;
-      if (lat - type.width / 2 < 1.15) continue;
-      if (this.doubleParkers.some((d) => d.lane === lane.id && d.side === side && Math.abs(d.s - s) < 7)) continue;
+      const lat = this.dpSpot(lane, s, side, type);
+      if (lat === null) continue;
       // Not on top of (or right in front of) the player's start.
       const at = lanePoint(lane, s);
       if (Math.hypot(at.x - this.player.x, at.z - this.player.z) < 25) continue;
-      // Keep clear of the free bays, so snatchers (and you) can still get into them (on a narrow
-      // street a double-parker opposite is in the way of swinging in too).
-      if (this.bays.some((b) => !b.occupied && b.lane === lane.id && (b.side === side || lane.width < 6.5) && Math.abs(b.s - s) < 10)) continue;
-      const blocks = this.bays.filter((b) => b.lane === lane.id && b.side === side && Math.abs(b.s - s) < type.length / 2 + 0.9);
-      const freeBlocked = blocks.filter((b) => !b.occupied && !b.blocked).length;
-      if (freeBlocked > 0 && unblockedFree() - freeBlocked < this.level.freeBays) continue;
-
       const p = lanePoint(lane, s, side * lat);
-      const heading = Math.atan2(p.tx, p.tz) + rand(-0.04, 0.04);
-      const mesh = buildCarMesh(type, pick(CAR_COLORS)); // (a motorbike: parked, nobody on it)
-      mesh.root.position.set(p.x, 0, p.z);
-      mesh.root.rotation.order = 'YXZ';
-      mesh.root.rotation.y = heading;
-      this.scene.add(mesh.root);
-      const h = carHeight(type);
-      const col = this.physics.addStaticBox(p.x, 0.15 + (h - 0.15) / 2, p.z, type.width / 2, (h - 0.15) / 2, type.length / 2, 'car', heading);
-      const obstacle: Obstacle = { id: -100 - this.doubleParkers.length, x: p.x, z: p.z, heading, halfW: type.width / 2, halfL: type.length / 2, isPlayer: false };
-      const dp: DoubleParker = { lane: lane.id, s, side, obstacle, mesh, colliderHandle: col.handle, type };
-      this.doubleParkers.push(dp);
-      this.dpObstacles.push(obstacle);
-      this.markDoubleParker(dp);
+      // (They've been there a while already: some leave soon.)
+      this.addDoubleParker(lane, s, side, type, pick(CAR_COLORS), p.x, p.z, Math.atan2(p.tx, p.tz) + rand(-0.04, 0.04), rand(0.15, 1.6));
+    }
+  }
+
+  /** Streets with double-parking: one-way, long enough, with bays (and not too narrow). */
+  private dpLanes() {
+    return LEGAL_EDGES.filter((e) => e.oneway && e.len > 30 && !MAP.segments[e.seg].noDP && this.bays.some((b) => b.lane === e.id));
+  }
+
+  /**
+   * Can a `type` double-park by the `side` kerb of `lane`, `s` m along it? How far from the lane line
+   * it would stand, or null. Only on straight stretches (on a curve, passing cars' corners wouldn't
+   * fit), hugging the kerb 0.45 m into the bay mouths, leaving at least 1.15 m of lane either side of
+   * the lane line so traffic can squeeze past; never across the free bays (so snatchers, and you, can
+   * still get into them: on a narrow street one opposite is in the way of swinging in too).
+   */
+  private dpSpot(lane: GEdge, s: number, side: 1 | -1, type: CarType): number | null {
+    if (s < 12 || s > lane.len - 12) return null;
+    const t0 = lanePoint(lane, s - 7), t1 = lanePoint(lane, s), t2 = lanePoint(lane, s + 7);
+    if (t0.tx * t1.tx + t0.tz * t1.tz < 0.995 || t2.tx * t1.tx + t2.tz * t1.tz < 0.995) return null;
+    const lat = lane.width / 2 + 0.45 - type.width / 2;
+    if (lat - type.width / 2 < 1.15) return null;
+    if (this.doubleParkers.some((d) => d.lane === lane.id && d.side === side && Math.abs(d.s - s) < 7)) return null;
+    if (this.bays.some((b) => !b.occupied && b.lane === lane.id && (b.side === side || lane.width < 6.5) && Math.abs(b.s - s) < 10)) return null;
+    const blocks = this.bays.filter((b) => b.lane === lane.id && b.side === side && Math.abs(b.s - s) < type.length / 2 + 0.9);
+    const freeBlocked = blocks.filter((b) => !b.occupied && !b.blocked).length;
+    if (freeBlocked > 0 && this.bays.filter((b) => !b.occupied && !b.blocked).length - freeBlocked < this.level.freeBays) return null;
+    return lat;
+  }
+
+  /**
+   * Somewhere free for a new double-parker to turn up during a round: also clear of bays a car is
+   * pulling out of or about to swing into, jams, people crossing, and traffic (other than `except`).
+   */
+  private dpSpotNow(lane: GEdge, s: number, side: 1 | -1, type: CarType, except: AICar | null = null): number | null {
+    const lat = this.dpSpot(lane, s, side, type);
+    if (lat === null) return null;
+    if (this.bays.some((b) => b.lane === lane.id && (b.side === side || lane.width < 6.5) && Math.abs(b.s - s) < 10 && (b.leaving || b.reservedBy >= 0))) return null;
+    const p = lanePoint(lane, s, side * lat);
+    if (this.jams.obstacles().some((o) => Math.hypot(o.x - p.x, o.z - p.z) < 25)) return null;
+    if (this.peds.obstacles().some((o) => Math.hypot(o.x - p.x, o.z - p.z) < 6)) return null;
+    // (Nor right in front of a car on the move, which couldn't stop for it.)
+    if (this.traffic.cars.some((c) => c !== except && Math.hypot(c.x - p.x, c.z - p.z) < type.length / 2 + c.halfL + 2 + c.speed * 1.5)) return null;
+    if (Math.hypot(this.player.x - p.x, this.player.z - p.z) < type.length / 2 + 6) return null;
+    return lat;
+  }
+
+  /** A new double-parker (a `type` in `color`, at x, z facing `heading`): it stays about `stay` × the level's time, unless honked away. */
+  private addDoubleParker(lane: GEdge, s: number, side: 1 | -1, type: CarType, color: number, x: number, z: number, heading: number, stay = rand(0.4, 1.6)) {
+    const mesh = buildCarMesh(type, color); // (a motorbike: parked, nobody on it)
+    mesh.root.position.set(x, 0, z);
+    mesh.root.rotation.order = 'YXZ';
+    mesh.root.rotation.y = heading;
+    this.scene.add(mesh.root);
+    const h = carHeight(type);
+    const col = this.physics.addStaticBox(x, 0.15 + (h - 0.15) / 2, z, type.width / 2, (h - 0.15) / 2, type.length / 2, 'car', heading);
+    const obstacle: Obstacle = { id: this.nextDpId(), x, z, heading, halfW: type.width / 2, halfL: type.length / 2, isPlayer: false };
+    const stubborn = chance(this.level.dpStubborn);
+    const dp: DoubleParker = {
+      lane: lane.id, s, side, obstacle, mesh, colliderHandle: col.handle, type, color,
+      need: stubborn ? 4 + Math.floor(rand(0, 3)) : 1 + Math.floor(rand(0, 2)), pressure: 0, youHonked: -Infinity,
+      leaveAt: this.simTime + this.level.dpStay * stay, bubble: null, bubbleT: 0, sayAt: 0, voice: pick(['f1', 'f2', 'm1', 'm2'] as const),
+    };
+    this.doubleParkers.push(dp);
+    this.dpObstacles.push(obstacle);
+    this.markDoubleParker(dp);
+    return dp;
+  }
+
+  /** Double-parkers' ids: -100, -101... (jams' blockers start at -5000), skipping any still in use. */
+  private nextDpId() {
+    for (;;) {
+      const id = -100 - (this.dpSeq++ % 4800);
+      if (!this.dpObstacles.some((o) => o.id === id)) return id;
     }
   }
 
@@ -470,19 +549,168 @@ export class Game {
     }
   }
 
-  /** After enough honking, a double-parker finally drives off. */
+  /** Take a double-parker away (it's driven off, or a test wants the street clear). */
   private removeDoubleParker(id: number) {
     const i = this.doubleParkers.findIndex((d) => d.obstacle.id === id);
     if (i < 0) return;
     const dp = this.doubleParkers[i];
     this.shoves.delete(dp);
+    this.homes.delete(dp);
     this.physics.removeCollider(dp.colliderHandle);
     disposeCarMesh(dp.mesh);
     this.doubleParkers.splice(i, 1);
     this.dpObstacles = this.dpObstacles.filter((o) => o.id !== id);
     for (const b of this.bays) { b.blocked = false; b.aiAvoid = false; }
     for (const d of this.doubleParkers) this.markDoubleParker(d);
-    if (this.state === 'playing' && this.near(dp.obstacle.x, dp.obstacle.z, 60)) this.events.popup('All that honking worked: the double-parker drove off', 'info');
+  }
+
+  /**
+   * Double-parkers come and go. One whose driver has heard enough honking, or is done at the shop,
+   * leaves; new ones turn up to take the place of those that left.
+   */
+  private updateDoubleParkers(dt: number) {
+    for (const dp of this.doubleParkers.slice()) {
+      if (dp.bubbleT > 0) {
+        dp.bubbleT -= dt;
+        if (dp.bubbleT <= 0) dp.bubble = null;
+      }
+      if (dp.pressure >= dp.need - 1e-6) this.dpLeaves(dp, true);
+      else if (this.simTime >= dp.leaveAt) this.dpLeaves(dp, false);
+    }
+    this.dpArrivals();
+  }
+
+  /**
+   * Double-parker `dp` leaves: its driver came running (`honked`), or is done at the shop. Near you
+   * it pulls out for real: the parked car becomes an AI car that signals, waits for a gap and drives
+   * off. Out of the way it just goes. Another one turns up somewhere later.
+   */
+  private dpLeaves(dp: DoubleParker, honked: boolean) {
+    const o = dp.obstacle;
+    const byYou = honked && this.simTime - dp.youHonked < 6;
+    this.removeDoubleParker(o.id);
+    this.dpDue.push({ at: this.simTime + rand(3, 12), bike: !!dp.type.bike });
+    if (this.near(o.x, o.z, DP_SHOW_D)) {
+      const car = this.traffic.spawnDoubleParkLeaver(dp.lane, dp.side, dp.type, dp.color, o.x, o.z, o.heading, honked ? (dp.need >= 4 ? 'rude' : 'sorry') : null);
+      car.voice = dp.voice;
+    }
+    if (byYou && this.state === 'playing') {
+      this.stats.dpMoved++;
+      this.events.popup("📢 The double-parker's driver came running: it's moving off  +30", 'good');
+    }
+  }
+
+  /**
+   * Replace the double-parkers that left, a few seconds after each. Now and then, while you're
+   * driving, a car in front of you pulls over and double-parks; otherwise one just turns up somewhere
+   * well away from you.
+   */
+  private dpArrivals() {
+    const pend = this.dpPending;
+    if (pend && (pend.state !== 'dp-in' || !this.traffic.cars.includes(pend))) {
+      // (It thought better of it and drove on: someone else will turn up instead.)
+      this.dpPending = null;
+      this.dpDue.push({ at: this.simTime + rand(2, 6), bike: !!pend.type.bike });
+    }
+    let done = false;
+    for (const due of this.dpDue) {
+      if (due.at > this.simTime) continue;
+      const pull = !this.dpPending && this.player.speed() > 3 && this.simTime - this.lastPullOver > 20 && chance(0.6);
+      if ((pull && this.pullOverAhead(due.bike)) || this.placeFarDoubleParker(due.bike)) {
+        due.at = Infinity;
+        done = true;
+      } else due.at = this.simTime + rand(1, 3); // (nowhere just now: try again in a moment)
+    }
+    if (done) this.dpDue = this.dpDue.filter((d) => d.at < Infinity);
+  }
+
+  /** A driver 30-90 m in front of you (a motorbike rider if `bike`) pulls over to double-park. */
+  private pullOverAhead(bike: boolean) {
+    const p = this.player, fx = Math.sin(p.heading), fz = Math.cos(p.heading);
+    const lanes = new Set(this.dpLanes().map((e) => e.id));
+    for (const c of shuffle(this.traffic.cars.slice())) {
+      if (!!c.type.bike !== bike || c.role !== 'cruiser' || c.state !== 'cruise' || c.chopFor >= 0 || c.speed < 2) continue;
+      const lane = c.path.currentTag;
+      if (!lanes.has(lane)) continue;
+      const rx = c.x - p.x, rz = c.z - p.z, d = Math.hypot(rx, rz);
+      if (d < 30 || d > 90 || rx * fx + rz * fz < d * 0.7) continue;
+      const e = EDGES[lane], sc = alongLane(e, c.x, c.z);
+      for (let k = 0; k < 4; k++) {
+        const s = sc + rand(20, 40);
+        const side: 1 | -1 = chance(0.5) ? 1 : -1;
+        const lat = this.dpSpotNow(e, s, side, c.type, c);
+        if (lat === null || !this.traffic.pullOverToDoublePark(c, lane, s, side, side * lat)) continue;
+        this.dpPending = c;
+        this.lastPullOver = this.simTime;
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** A double-parker turns up well away from you (at least 100 m off, and not in front of you). */
+  private placeFarDoubleParker(bike: boolean) {
+    const lanes = this.dpLanes();
+    const p = this.player, fx = Math.sin(p.heading), fz = Math.cos(p.heading);
+    for (let k = 0; k < 30 && lanes.length; k++) {
+      const lane = pick(lanes);
+      const side: 1 | -1 = chance(0.5) ? 1 : -1;
+      const s = rand(14, lane.len - 14);
+      let type = bike ? BIKE : randomCarType();
+      for (let j = 0; j < 3 && !bike && lane.width / 2 + 0.45 - type.width < 1.15; j++) type = randomCarType();
+      const at = lanePoint(lane, s), rx = at.x - p.x, rz = at.z - p.z, d = Math.hypot(rx, rz);
+      if (d < 100 || (d < 180 && rx * fx + rz * fz > d * 0.3)) continue;
+      const lat = this.dpSpotNow(lane, s, side, type);
+      if (lat === null) continue;
+      const q = lanePoint(lane, s, side * lat);
+      this.addDoubleParker(lane, s, side, type, pick(CAR_COLORS), q.x, q.z, Math.atan2(q.tx, q.tz) + rand(-0.04, 0.04));
+      return true;
+    }
+    return false;
+  }
+
+  /** A driver who pulled over (pullOverAhead) has stopped by the kerb: now it's an ordinary double-parker. */
+  private onDoubleParked(car: AICar) {
+    const mine = this.dpPending === car;
+    if (mine) this.dpPending = null;
+    const e = EDGES[car.dpLane];
+    // (Somebody else double-parked right there in the meantime: drive on, and someone else turns up.)
+    if (!e || this.doubleParkers.some((d) => Math.hypot(d.obstacle.x - car.x, d.obstacle.z - car.z) < d.obstacle.halfL + car.halfL + 1)) {
+      if (mine) this.dpDue.push({ at: this.simTime + rand(2, 6), bike: !!car.type.bike });
+      return false;
+    }
+    this.traffic.remove(car);
+    this.addDoubleParker(e, alongLane(e, car.x, car.z), car.dpSide, car.type, car.color, car.x, car.z, car.heading);
+    return true;
+  }
+
+  /** A driver stuck behind double-parker (or jam) `id` honked at it. */
+  private onHonkedAt(id: number) {
+    const dp = this.doubleParkers.find((d) => d.obstacle.id === id);
+    if (dp) dp.pressure += dp.need * DP_AI_HONK; // (it leaves at the end of this step: see updateDoubleParkers)
+    else this.jams.hurry(id);
+  }
+
+  /** Your horn: the drivers of double-parkers up to 25 m in front of you hear it. How many did. */
+  private honkDoubleParkers() {
+    const p = this.player, fx = Math.sin(p.heading), fz = Math.cos(p.heading);
+    let n = 0;
+    for (const dp of this.doubleParkers) {
+      const o = dp.obstacle, rx = o.x - p.x, rz = o.z - p.z, d = Math.hypot(rx, rz);
+      if (d > 25 || rx * fx + rz * fz < d * 0.5) continue;
+      n++;
+      if (this.simTime - dp.youHonked < 0.8) continue; // (mashing the horn counts once a second or so)
+      dp.pressure += 1;
+      dp.youHonked = this.simTime;
+      // Not yet: a stubborn one shouts back from the shop ("Sekejap je!").
+      if (dp.pressure < dp.need - 1e-6 && dp.need >= 4 && this.simTime >= dp.sayAt && chance(TALK.honked)) {
+        dp.bubble = pick(DP_STOP_LINES);
+        dp.bubbleT = 2.2;
+        dp.sayAt = this.simTime + 6;
+        this.events.voice('angry', o.x, o.z, 1, { text: dp.bubble, voice: dp.voice, rate: 1 });
+      }
+    }
+    return n;
   }
 
   // ---------------------------------------------------------------- state
@@ -561,6 +789,7 @@ export class Game {
 
     if (!this.infiniteTime) this.elapsed += dt;
     this.updateJams(dt);
+    this.updateDoubleParkers(dt);
     this.checkWrongWay();
     this.checkParking(dt);
     this.updateLeavers(dt);
@@ -873,9 +1102,11 @@ export class Game {
     // Everyone in range hears it; you shout at whoever matters most.
     const wrong = this.traffic.playerHonk(p.x, p.z, p.heading);
     const slow = this.traffic.hurrySlow(p.x, p.z, p.heading);
+    const dps = this.honkDoubleParkers();
     if (wrong > 0) shout(PLAYER_WRONGWAY_LINES);
     else if (shoo > 0) shout(PLAYER_SAVER_LINES);
     else if (slow > 0) shout(PLAYER_SLOW_LINES);
+    else if (dps > 0) shout(PLAYER_DP_LINES);
     this.peds.honk(p.x, p.z, p.heading, true);
     this.jams.honk(p.x, p.z, p.heading);
   }
@@ -1006,6 +1237,7 @@ export class Game {
     if (this.stats.bumped) lines.push({ label: `Pedestrians bumped × ${this.stats.bumped}`, value: -100 * this.stats.bumped });
     if (this.stats.sentBack) lines.push({ label: `Wrong-way drivers sent back × ${this.stats.sentBack}`, value: 100 * this.stats.sentBack });
     if (this.stats.shooed) lines.push({ label: `Bay savers shooed × ${this.stats.shooed}`, value: 50 * this.stats.shooed });
+    if (this.stats.dpMoved) lines.push({ label: `Double-parkers honked away × ${this.stats.dpMoved}`, value: 30 * this.stats.dpMoved });
     if (this.stats.stress >= 1) lines.push({ label: 'Honker stress', value: -Math.round(this.stats.stress * 2) });
     const total = Math.max(0, lines.reduce((a, l) => a + l.value, 0));
     const stars = total >= 1150 ? 3 : total >= 850 ? 2 : 1;
@@ -1060,7 +1292,7 @@ export class Game {
     const lines = car.role === 'wrongway' ? WRONGWAY_HONK_LINES
       : b === 0 ? BLOCKED_LINES
       : b <= PED_ID_BASE ? PED_HONK_LINES
-      : b <= -100 ? DP_LINES
+      : b <= -100 ? (this.dpObstacles.some((o) => o.id === b) ? DP_LINES : BLOCKED_LINES) // (a double-parker, or a jam)
       : null;
     if (lines) this.traffic.say(car, pick(lines), 'angry');
   }
@@ -1190,6 +1422,10 @@ export class Game {
       });
     }
     this.jams.speakers(out);
+    // (A double-parker's driver shouting back from the shop.)
+    for (const dp of this.doubleParkers) {
+      if (dp.bubble) out.push({ key: `dp${dp.obstacle.id}`, x: dp.obstacle.x, y: carHeight(dp.type) + 0.3, z: dp.obstacle.z, text: dp.bubble, kind: 'angry', life: dp.bubbleT, pin: true });
+    }
     if (this.playerBubble) {
       const o = this.player.object.position;
       out.push({ key: 'me', x: o.x, y: o.y + 1.15, z: o.z, text: this.playerBubble, kind: 'player', life: this.playerBubbleT, pin: true });

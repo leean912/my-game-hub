@@ -29,6 +29,8 @@ export interface LevelDef {
   bikeHunters: number;     // how many of the snatchers are on motorbikes
   bikeDoubleParkers: number; // motorbikes parked in the lane, across the bay mouths
   bikeWrongWay: number;    // 0..1: share of the wrong-way drivers that are motorbikes
+  dpStubborn: number;      // 0..1: share of double-parkers' drivers who ignore your horn ("kebal": 4-6 honks; the rest come after 1-2)
+  dpStay: number;          // about how long (s) a double-parker stays before driving off by itself (0.4-1.6 times this); new ones take their place
   timeOfDay: 'morning' | 'noon' | 'dusk' | 'night';
 }
 
@@ -58,6 +60,8 @@ export const LEVELS: LevelDef[] = [
     bikeHunters: 0,
     bikeDoubleParkers: 8,
     bikeWrongWay: 0.4,
+    dpStubborn: 0.15,
+    dpStay: 150,
     timeOfDay: 'morning',
   },
   {
@@ -85,6 +89,8 @@ export const LEVELS: LevelDef[] = [
     bikeHunters: 2,
     bikeDoubleParkers: 16,
     bikeWrongWay: 0.5,
+    dpStubborn: 0.25,
+    dpStay: 150,
     timeOfDay: 'noon',
   },
   {
@@ -112,6 +118,8 @@ export const LEVELS: LevelDef[] = [
     bikeHunters: 4,
     bikeDoubleParkers: 24,
     bikeWrongWay: 0.5,
+    dpStubborn: 0.35,
+    dpStay: 150,
     timeOfDay: 'dusk',
   },
   {
@@ -139,6 +147,8 @@ export const LEVELS: LevelDef[] = [
     bikeHunters: 6,
     bikeDoubleParkers: 32,
     bikeWrongWay: 0.6,
+    dpStubborn: 0.5,
+    dpStay: 150,
     timeOfDay: 'night',
   },
 ];

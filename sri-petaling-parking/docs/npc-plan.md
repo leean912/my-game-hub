@@ -1,6 +1,6 @@
 # Smarter NPC driving: findings and plan
 
-Status 2026-12-21: **plan only, no game code changed yet.** Covers four reported problems:
+Status 2026-12-21: **Phases 1-3 are built** (see [What was built](#what-was-built) at the end); Phase 4 (extras) is not. Covers four reported problems:
 
 1. Motorbikes don't lane-split, even with space in front of them.
 2. Motorbikes get stuck behind double-parked or stopped cars. They should squeeze past when there's room, or use
@@ -223,3 +223,52 @@ environment.
 3. **Should double-parkers come and go during a round** (Phase 3, steps 3 and 4), or only leave when honked?
    Suggestion: come and go; it keeps the streets alive.
 4. **Bikes in the oncoming lane:** realistic, but chaotic. Suggestion: yes, only with a clear stretch ahead.
+
+## What was built
+
+Built on 2026-12-21: Phases 1-3, with the suggested answer to each decision. Jams stay solid for cars, and bikes get
+through. Honking a double-parker away is worth +30. Double-parkers come and go during a round. Bikes use the oncoming
+lane only when the whole stretch they need is clear. Phase 4 isn't built.
+
+### The same situations, re-run
+
+The same headless setups as in [How it was checked](#how-it-was-checked), on Sri Petaling with level 3 settings:
+
+| | Situation | Before | After |
+|---|---|---|---|
+| A | A bike behind a stopped queue on a two-way road | stood still 15 of 20 s, never passed | through, never stopped |
+| B | A bike behind one stopped car, nothing coming | stood still 14.5 of 20 s, never went round | round it through the empty oncoming lane, never stopped |
+| E | A bike reaching a jam on a two-way road | stood still 19 of 25 s | through, stood still 0.3 s |
+| C | Double-parkers over 2 minutes of level 3 | 27 of 114 deleted on the spot | 67 of 114 leave (2 honked away by traffic, 65 done at the shop); the 6 near you pull out as cars, the rest go out of sight; none deleted in view; 103-114 at any time, 110 at the end |
+| D | You stop at the kerb, indicator on, 3 cars behind (two-way road) | none went round in 40 s | all 3 round you, at about 12, 22 and 27 s |
+| F | The same on a 5 m one-way street | 0 of 3 went round in 40 s | all 3 round you, at about 6.5, 13.5 and 20 s |
+
+### Where it differs from the plan
+
+- **Bikes at junctions:** step 2b, where a bike nips in front of the first car at the junction, isn't built. A bike
+  still eases back into the lane over the last 9 m and queues there. The one exception is a jam or a double-parker
+  standing in that stretch: then the bike keeps its gap line up to the junction and turns from there.
+- **Stopped bikes walk sideways.** A bike stopped close behind something walks itself up to 1.8 m sideways into
+  the gap, feet down (`paddle`), instead of riding there.
+- **Waiting for the oncoming lane:** a bike won't ride out into the oncoming lane with anything coming in it within
+  70 m, not even something that would just miss it. While it waits, it pulls up by the centre line, so it can go as
+  soon as the lane is clear.
+- **Margins:** a bike keeps 6 cm from other vehicles at walking pace, up to 20 cm at speed (`bikeMargin`). The plan
+  said 10-20 cm, but two bikes meeting between two queues on a 6.5 m road only have 7 cm each side.
+- **Horn-mashing** counts once every 0.8 s for each double-parker, as it does for bay savers, so mashing the horn
+  doesn't move a stubborn one at once. Each AI honk adds a sixth of what a driver needs, so six AI honks move any
+  double-parker.
+- **Arrival line:** a car pulling over in front of you says "Sekejap je!", an existing recording, instead of "Eh,
+  double park pulak!", which would need a new one.
+- **How long they stay:** 0.4-1.6 times `dpStay` (150 s on every level), so 1-4 minutes. The ones already there when a
+  round starts have been there a while, so some of them leave within the first minute.
+- **Spawning:** no car or bike is spawned or moved onto a double-parker or a jam any more. The old code could do that
+  when traffic was brought back near you, and the new bikes made it show.
+- The gap-finder lives in `src/ai/traffic.ts` (`updateBikeLine`), not in a file of its own.
+
+### Tests
+
+`scripts/smoke-test.ts` has the new checks listed in [New tests](#new-tests-scriptssmoke-testts-all-three-maps), in
+sections 26 (motorbikes), 27 (stopped in the road) and 29 (double-parkers come and go), plus one in section 19
+(traffic honking at a jam hurries it along).
+

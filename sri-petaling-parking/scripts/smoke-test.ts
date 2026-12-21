@@ -10,11 +10,11 @@ import { BOUNDS, MAP, MAP_DEF, ROADS, bayDims, frameAt, polylineLength, projectO
 import { EDGES, LEGAL_EDGES, NODES, alongLane, isDeadEnd, lanePoint, nextEdge, outgoing } from '../src/ai/roadGraph.ts';
 import { noseInHeading, type Bay } from '../src/world/bays.ts';
 import { NO_CONTROLS, type CarControls } from '../src/vehicle/playerCar.ts';
-import type { AICar } from '../src/ai/traffic.ts';
+import type { AICar, AIRole, Obstacle } from '../src/ai/traffic.ts';
 import { KERB_H } from '../src/world/mapData.ts';
 import { RUNS, runPoint } from '../src/world/sidewalks.ts';
 import type { Ped } from '../src/ai/pedestrians.ts';
-import { SCOLD_LINES, SORRY_LINES, THANKS_LINES, TALK } from '../src/game/lines.ts';
+import { DP_RUDE_LINES, DP_SORRY_LINES, DP_STOP_LINES, SCOLD_LINES, SORRY_LINES, THANKS_LINES, TALK } from '../src/game/lines.ts';
 import { latLngToXZ } from '../src/world/startPoints.ts';
 import { shopSignPlan } from '../src/world/buildWorld.ts';
 import { LEVELS } from '../src/game/levels.ts';
@@ -804,6 +804,8 @@ for (let li = 0; li < 3; li++) {
     run(game, 15);
     const stuckBehind = game.traffic.cars.filter((c) => c.path.currentTag === lane && c.speed < 0.2);
     check(stuckBehind.length >= 3 && (counts.horn ?? 0) > horns0, `traffic queues behind it and honks (${stuckBehind.length} stopped, ${(counts.horn ?? 0) - horns0} horns)`);
+    const hurried = 1e9 - 15 - jam.t;
+    check(hurried >= 0.5, `their honking hurries it along a little (${hurried.toFixed(1)} s sooner)`);
     check(countOverlaps(game.traffic.cars) === 0, 'nobody drives into the jam or each other');
     // Honk at it from right behind.
     const b = jam.blockers[0];
@@ -1196,6 +1198,8 @@ for (let li = 0; li < 3; li++) {
     g.jamT = g.leaverT = g.lawanArusT = Infinity;
     for (const c of game.traffic.cars.slice()) game.traffic.remove(c);
     for (const d of game.doubleParkers.slice()) g.removeDoubleParker(d.obstacle.id);
+    // (Some of these watch from well off the road: traffic far from you is normally moved somewhere nearer.)
+    (game.traffic as unknown as { recycleT: number }).recycleT = Infinity;
     return { game, counts };
   };
   const lane = LEGAL_EDGES.filter((e) => e.oneway && !isDeadEnd(e.id) && e.width >= 5.5).sort((a, b) => b.len - a.len)[0];
@@ -1221,6 +1225,139 @@ for (let li = 0; li < 3; li++) {
     }
     console.log(`      bike on ${lane.name}: ${(offLine / Math.max(1, n)).toFixed(1)} m off the lane line, passed the queue and you: ${passed}`);
     check(passed && overlaps === 0, 'a motorbike filters past a queue of stopped cars (and you), touching nobody');
+  }
+
+  // Finding the gaps: a bike picks its line through whatever's there, and rides it at a speed that
+  // suits the room it has.
+  {
+    const straight = (e: typeof EDGES[number], a: number, b: number) => {
+      const p = lanePoint(e, a), q = lanePoint(e, b);
+      return p.tx * q.tx + p.tz * q.tz > 0.995;
+    };
+    const frame = (e: typeof EDGES[number], x: number, z: number) => {
+      const sA = alongLane(e, x, z), p = lanePoint(e, sA);
+      return { s: sA, lat: (x - p.x) * p.tz - (z - p.z) * p.tx };
+    };
+    const twoWay = LEGAL_EDGES.filter((e) => !e.oneway && !isDeadEnd(e.id) && e.len > 80 && straight(e, e.len * 0.2, e.len * 0.8)).sort((a, b) => b.len - a.len)[0];
+    const oneWay = LEGAL_EDGES.filter((e) => e.oneway && !isDeadEnd(e.id) && e.width >= 6 && e.len > 80 && straight(e, e.len * 0.2, e.len * 0.8)).sort((a, b) => b.len - a.len)[0];
+    const other = (e: typeof EDGES[number]) => LEGAL_EDGES.find((x) => x.seg === e.seg && x.id !== e.id);
+    type G = ReturnType<typeof setup>['game'];
+    const dps = (game: G) => (game as unknown as { dpObstacles: Obstacle[] }).dpObstacles;
+    /** A double-parked car (just the obstacle) on lane e at s, by the kerb on `side`. */
+    const doublePark = (game: G, e: typeof EDGES[number], s: number, lat: number) => {
+      const t = CAR_TYPES.sedan, p = lanePoint(e, s, lat);
+      dps(game).push({ id: -150 - dps(game).length, x: p.x, z: p.z, heading: Math.atan2(p.tx, p.tz), halfW: t.width / 2, halfL: t.length / 2, isPlayer: false });
+    };
+    const stopAt = (game: G, e: typeof EDGES[number], s: number, lat = 0) => {
+      const q = lanePoint(e, s, lat);
+      teleport(game, q.x, q.z, Math.atan2(q.tx, q.tz));
+      run(game, FIXED_DT);
+    };
+    /** Run `secs` (you held still), watching `bike` on lane e: how far along it got, how long it stood still. */
+    const ride = (game: G, e: typeof EDGES[number], bike: AICar, secs: number, each?: () => void) => {
+      let best = -Infinity, stopped = 0, overlaps = 0;
+      for (let t = 0; t < secs; t += 0.25) {
+        game.player.body.setLinvel({ x: 0, y: 0, z: 0 }, true);
+        each?.();
+        run(game, 0.25);
+        overlaps += countOverlaps(game.traffic.cars);
+        if (!game.traffic.cars.includes(bike)) continue;
+        best = Math.max(best, bike.path.currentTag === e.id ? frame(e, bike.x, bike.z).s : e.len + 1);
+        if (bike.speed < 0.3) stopped += 0.25;
+      }
+      return { best, stopped, overlaps };
+    };
+    const bikeOn = (game: G, e: typeof EDGES[number], s: number, role: AIRole = 'cruiser') => game.traffic.spawnOnLane(e.id, Math.max(3, s), role, { type: BIKE, color: 0x161616 });
+    if (oneWay) {
+      // Two double-parkers opposite each other: the bike threads the gap between them, and they stay put.
+      const { game } = setup();
+      const o = openGround();
+      teleport(game, o.x, o.z, 0);
+      // (The cars stuck behind them may well honk at them; the bike has no need to.)
+      const T = game.traffic as unknown as { hooks: { honkedAt(id: number, car: AICar): void } };
+      let bikeHonks = 0;
+      const orig = T.hooks.honkedAt;
+      T.hooks.honkedAt = (id, car) => { if (car.type.bike) bikeHonks++; orig(id, car); };
+      const sD = oneWay.len * 0.55, lat = oneWay.width / 2 + 0.45 - CAR_TYPES.sedan.width / 2;
+      doublePark(game, oneWay, sD, lat);
+      doublePark(game, oneWay, sD + 0.5, -lat);
+      for (const b of [10, 17]) game.traffic.spawnOnLane(oneWay.id, sD - b);
+      const bike = bikeOn(game, oneWay, sD - 45);
+      const r = ride(game, oneWay, bike, 20);
+      console.log(`      squeeze on ${oneWay.name} (${oneWay.width} m): the bike got ${(r.best - sD).toFixed(0)} m past it, stood ${r.stopped.toFixed(1)} s`);
+      check(r.best > sD + 10 && r.stopped < 4 && r.overlaps === 0 && bikeHonks === 0 && dps(game).length === 2, 'a motorbike threads the gap between two double-parkers (and past the cars stuck there), no honking needed');
+    }
+    if (twoWay) {
+      const e = twoWay, back = other(e), sMe = e.len * 0.6;
+      // A queue behind you on a two-way road, steady traffic the other way: up the centre line between them.
+      {
+        const { game } = setup();
+        stopAt(game, e, sMe);
+        for (const b of [7, 13.5, 20]) game.traffic.spawnOnLane(e.id, sMe - b).passWait = 100;
+        const bike = bikeOn(game, e, sMe - 55);
+        let k = 0;
+        const r = ride(game, e, bike, 25, () => { if (back && k++ % 14 === 0) game.traffic.spawnOnLane(back.id, 2); });
+        console.log(`      two-way ${e.name} (${e.width} m), queue behind you, traffic coming: the bike got ${(r.best - sMe).toFixed(0)} m past you, stood ${r.stopped.toFixed(1)} s`);
+        check(r.best > sMe + 5 && r.overlaps === 0, 'on a two-way road a motorbike filters up the centre line, between the queue and the oncoming cars');
+      }
+      // You and a double-parker side by side, blocking your lane: into the empty other lane and back; not with a car coming.
+      for (const coming of [false, true]) {
+        const { game } = setup();
+        stopAt(game, e, sMe, -0.6);
+        doublePark(game, e, sMe, e.offset + 0.45 - CAR_TYPES.sedan.width / 2);
+        const bike = bikeOn(game, e, sMe - 40);
+        const onc = coming && back ? game.traffic.spawnOnLane(back.id, Math.max(2, back.len - sMe - 75)) : null;
+        let out = false, risky = false;
+        const r = ride(game, e, bike, 20, () => {
+          if (!game.traffic.cars.includes(bike) || bike.path.currentTag !== e.id) return;
+          const f = frame(e, bike.x, bike.z);
+          if (f.lat < -e.offset - 0.3) out = true;
+          if (onc && game.traffic.cars.includes(onc)) {
+            const g = frame(e, onc.x, onc.z);
+            if (g.s > f.s && g.s - f.s < 20 && f.lat < -e.offset - 0.35) risky = true; // (out in its lane, with it just up ahead)
+          }
+        });
+        if (!coming) check(out && r.best > sMe + 5 && r.overlaps === 0, `a motorbike goes round a blockage through the empty oncoming lane (stood ${r.stopped.toFixed(1)} s)`);
+        else check(!risky && r.best > sMe + 5 && r.overlaps === 0, `it never rides out in the oncoming lane with a car coming at it: it waits, and goes once it's gone by (stood ${r.stopped.toFixed(1)} s)`);
+      }
+      // A jam (a breakdown at the far end, cars stuck behind): bikes get through.
+      {
+        const { game } = setup();
+        const o = openGround();
+        teleport(game, o.x, o.z, 0);
+        const jam = game.jams.start(o.x, o.z, { lane: e.id, kind: 'breakdown', queue: 4 });
+        if (jam) {
+          const bike = bikeOn(game, e, 3);
+          const r = ride(game, e, bike, 30);
+          check(r.best > e.len && r.overlaps === 0, `a motorbike filters through a jam on a two-way road (stood ${r.stopped.toFixed(1)} s)`);
+        }
+      }
+      // Two bikes meeting on the centre line, queues both ways: each keeps to its half; both get through.
+      if (back) {
+        const { game } = setup();
+        stopAt(game, e, sMe);
+        for (const b of [7, 13.5, 20]) game.traffic.spawnOnLane(e.id, sMe - b).passWait = 100;
+        const sB = back.len - sMe;
+        const held = [-6, 0.5, 7, 13.5].map((b) => [game.traffic.spawnOnLane(back.id, sB - b), sB - b] as const);
+        const b1 = bikeOn(game, e, sMe - 45), b2 = bikeOn(game, back, sB - 45);
+        let s2 = -Infinity;
+        const r = ride(game, e, b1, 35, () => {
+          for (const [c, s] of held) if (game.traffic.cars.includes(c)) { const p = lanePoint(back, s); c.x = p.x; c.z = p.z; c.speed = 0; }
+          if (game.traffic.cars.includes(b2)) s2 = Math.max(s2, b2.path.currentTag === back.id ? frame(back, b2.x, b2.z).s : back.len + 1);
+        });
+        check(r.best > sMe + 5 && s2 > sB + 14 && r.overlaps === 0, 'two motorbikes meeting on the centre line squeeze past each other, and both get through');
+      }
+    }
+    if (oneWay) {
+      // Snatchers on bikes filter too.
+      const { game } = setup();
+      const sMe = oneWay.len * 0.6;
+      stopAt(game, oneWay, sMe);
+      for (const b of [7, 13.5, 20]) game.traffic.spawnOnLane(oneWay.id, sMe - b).passWait = 100;
+      const bike = bikeOn(game, oneWay, sMe - 50, 'hunter');
+      const r = ride(game, oneWay, bike, 20);
+      check(r.best > sMe + 3 || bike.state !== 'cruise', `a bike snatcher filters past a queue as well (stood ${r.stopped.toFixed(1)} s)`);
+    }
   }
 
   // Your indicator: a bike behind you honks at it (and not when it's off).
@@ -1370,6 +1507,56 @@ for (let li = 0; li < 3; li++) {
       if (car.passing) pulledOut = true;
     });
     check(!pulledOut, 'with a car coming the other way, they wait behind you instead');
+  }
+  // Double-parked: you pull over (indicator on) with a queue behind you. They don't sit there
+  // forever: one after another they swing out round you (backing up for a run-up if they must)
+  // and cut back in, never touching you or each other.
+  const queueRound = (e: typeof EDGES[number], lat: number, indicator: boolean, n: number, secs: number, passWait?: number) => {
+    const { game } = setup();
+    const sMe = e.len * 0.5;
+    const q = lanePoint(e, sMe, lat);
+    teleport(game, q.x, q.z, Math.atan2(q.tx, q.tz));
+    run(game, FIXED_DT);
+    if (indicator) game.player.toggleSignal('L');
+    const queue = [9, 16, 23].slice(0, n).map((b) => game.traffic.spawnOnLane(e.id, sMe - b));
+    if (passWait) for (const c of queue) c.passWait = passWait;
+    const scr0 = game.stats.scratches;
+    const past = queue.map(() => -1), firstMove = queue.map(() => -1);
+    let overlaps = 0, t = 0;
+    hold(game, secs, () => {
+      t += 0.25;
+      queue.forEach((c, i) => {
+        if (!game.traffic.cars.includes(c)) return;
+        if (c.passing && firstMove[i] < 0) firstMove[i] = t;
+        if (past[i] < 0 && c.path.currentTag === e.id && frame(e, c.x, c.z).s > sMe + 4) past[i] = t;
+      });
+      overlaps += countOverlaps(game.traffic.cars);
+    });
+    return { got: past.filter((p) => p >= 0).length, past, firstMove, overlaps, scratches: game.stats.scratches - scr0 };
+  };
+  {
+    const kerb = twoWay.width / 2 - twoWay.offset - 0.5; // (your left wheels by the kerb)
+    const r = queueRound(twoWay, kerb, true, 3, 30);
+    console.log(`      pulled over, indicator on, 3 behind: round you at ${r.past.map((p) => p.toFixed(1)).join(' / ')} s, ${r.overlaps} overlaps`);
+    check(r.got === 3 && r.overlaps === 0 && r.scratches === 0, 'double-parked with your indicator on: the whole queue behind gets round you in turn, touching nothing');
+    const mid = queueRound(twoWay, 0, false, 3, 40);
+    console.log(`      stopped mid-lane, no indicator, 3 behind: round you at ${mid.past.map((p) => p.toFixed(1)).join(' / ')} s`);
+    check(mid.got === 3 && mid.overlaps === 0 && mid.scratches === 0, 'stopped in the middle of the lane: they back up for room, then get round you too');
+    const narrow = LEGAL_EDGES.filter((x) => x.oneway && !isDeadEnd(x.id) && x.width <= 5.6 && x.len > 70 && straight(x, x.len * 0.2, x.len * 0.8)).sort((a, b) => b.len - a.len)[0];
+    if (narrow) {
+      const nr = queueRound(narrow, narrow.width / 2 - 0.95, true, 3, 30);
+      console.log(`      ${narrow.width} m one-way street, pulled over: round you at ${nr.past.map((p) => p.toFixed(1)).join(' / ')} s`);
+      check(nr.got === 3 && nr.overlaps === 0 && nr.scratches === 0, 'on a narrow one-way street they squeeze round you on the open side');
+    }
+    // Your indicator tells them you're stopping, not just waiting: they don't hang about as long.
+    const withInd: number[] = [], without: number[] = [];
+    for (let k = 0; k < 2; k++) {
+      withInd.push(queueRound(twoWay, 0, true, 1, 12, 1).firstMove[0]);
+      without.push(queueRound(twoWay, 0, false, 1, 12, 1).firstMove[0]);
+    }
+    const avg = (a: number[]) => a.reduce((x, y) => x + (y < 0 ? 12 : y), 0) / a.length;
+    console.log(`      first car pulls out after ${avg(withInd).toFixed(1)} s with your indicator on, ${avg(without).toFixed(1)} s without`);
+    check(avg(withInd) < avg(without), 'with your indicator on they go round sooner');
   }
 }
 
@@ -1546,6 +1733,232 @@ if (MAP_DEF.land) {
   }
   check(picks.length >= 6 && escaped === 0, `full throttle into the kerb never gets the car off the road (${tried} runs at ${picks.length} kerbs)`);
   check(log.filter((t) => t.startsWith('Bang!')).length === bangs, "hitting the kerb isn't a bang (no fine)");
+}
+
+// 29. Double-parkers come and go. Honked at (by you, or by the traffic stuck behind it), the driver
+//     comes running: hazards off, indicator on, and once there's a gap it pulls out and drives off
+//     (it doesn't just vanish). Moving one on is worth +30; stubborn ones take 4-6 honks. They
+//     also leave when they're done at the shop, and new ones turn up (now and then a car in front
+//     of you pulls over), so there are always about as many.
+{
+  const setup = (level = 2) => {
+    const { game, counts } = makeGame();
+    game.loadLevel(level, true);
+    game.savers.clear();
+    run(game, 3.2);
+    const g = game as unknown as { jamT: number; leaverT: number; lawanArusT: number; removeDoubleParker(id: number): void };
+    g.jamT = g.leaverT = g.lawanArusT = Infinity;
+    for (const c of game.traffic.cars.slice()) game.traffic.remove(c);
+    for (const d of game.doubleParkers.slice()) g.removeDoubleParker(d.obstacle.id);
+    game.peds.clear();
+    game.peds.target = 0;
+    return { game, counts };
+  };
+  type DP = Game['doubleParkers'][number];
+  type Inside = {
+    simTime: number; dpDue: { at: number; bike: boolean }[]; dpLanes(): typeof EDGES;
+    addDoubleParker(lane: typeof EDGES[number], s: number, side: 1 | -1, type: typeof BIKE, color: number, x: number, z: number, heading: number, stay?: number): DP;
+    pullOverAhead(bike: boolean): boolean; dpPending: AICar | null;
+  };
+  const inside = (game: Game) => game as unknown as Inside;
+  const straight = (e: typeof EDGES[number], a: number, b: number) => {
+    const p = lanePoint(e, a), q = lanePoint(e, b);
+    return p.tx * q.tx + p.tz * q.tz > 0.995;
+  };
+  const frame = (e: typeof EDGES[number], x: number, z: number) => {
+    const sA = alongLane(e, x, z), p = lanePoint(e, sA);
+    return { s: sA, lat: (x - p.x) * p.tz - (z - p.z) * p.tx };
+  };
+  // A long straight one-way street where people double-park.
+  const e = (() => {
+    const { game } = setup();
+    const ids = new Set(inside(game).dpLanes().map((x) => x.id));
+    return LEGAL_EDGES.filter((x) => ids.has(x.id) && !isDeadEnd(x.id) && x.len > 80 && straight(x, x.len * 0.2, x.len * 0.8)).sort((a, b) => b.len - a.len)[0];
+  })();
+  /** A double-parked saloon on e, `s` m along, by the `side` kerb (`lat` from the lane line), staying put unless honked away. */
+  const addDP = (game: Game, s: number, side: 1 | -1, lat = e.width / 2 + 0.45 - CAR_TYPES.sedan.width / 2) => {
+    const p = lanePoint(e, s, side * lat);
+    return inside(game).addDoubleParker(e, s, side, CAR_TYPES.sedan, 0xcc3333, p.x, p.z, Math.atan2(p.tx, p.tz), 100);
+  };
+  const behind = (game: Game, s: number) => {
+    const q = lanePoint(e, s, -0.3);
+    teleport(game, q.x, q.z, Math.atan2(q.tx, q.tz));
+    run(game, 0.5);
+  };
+  /** The AI car that took over from a double-parker that stood at x, z. */
+  const leaverAt = (game: Game, x: number, z: number) => game.traffic.cars.find((c) => Math.hypot(c.x - x, c.z - z) < 0.05);
+  /** Watch the leaver (you hold still): what it shows, until it's been cruising for 3 s or `secs` pass. */
+  const watch = (game: Game, car: AICar, secs: number) => {
+    const seen: string[] = [];
+    let last = '', touch = 0, overlaps = 0, cruiseT = -1, s0 = frame(e, car.x, car.z).s, moved = 0, said = car.bubble ?? '';
+    for (let t = 0; t < secs; t += 0.1) {
+      game.player.body.setLinvel({ x: 0, y: 0, z: 0 }, true);
+      run(game, 0.1);
+      if (!game.traffic.cars.includes(car)) { seen.push('gone'); break; }
+      said ||= car.bubble ?? '';
+      const key = `${car.state}${car.hazard ? ' hazards' : ''}${car.signal ? ` ${car.signal}-signal` : ''}`;
+      if (key !== last) { seen.push(key); last = key; }
+      const p = game.player;
+      if (overlapDepth(car.x, car.z, car.heading, car.halfW, car.halfL, p.x, p.z, p.heading, p.halfW, p.halfL) > 0) touch++;
+      overlaps += countOverlaps(game.traffic.cars);
+      if (car.path.currentTag === e.id) moved = Math.max(moved, frame(e, car.x, car.z).s - s0);
+      if (car.state === 'cruise' && cruiseT < 0) cruiseT = t;
+      if (cruiseT >= 0 && t > cruiseT + 3) break;
+    }
+    return { seen, touch, overlaps, moved, said };
+  };
+  const sD = e ? e.len * 0.5 : 0;
+  check(!!e, `a street to watch double-parkers on (${e?.name}, ${e?.len.toFixed(0)} m)`);
+
+  // You honk at one (a soft one): a honk or two and its driver comes running, signals and drives off. +30.
+  if (e) {
+    const { game } = setup();
+    const dp = addDP(game, sD, 1);
+    dp.need = 2;
+    behind(game, sD - 11);
+    const { x, z } = dp.obstacle, l0 = log.length;
+    let honks = 0;
+    while (game.doubleParkers.includes(dp) && honks < 10) { game.playerHonk(); honks++; run(game, 1); }
+    const car = leaverAt(game, x, z);
+    check(honks === 2 && !!car && car.state === 'dp-wait', `honked at twice, a double-parker's driver comes running (and the car is still there: ${car ? car.state : 'gone'})`);
+    if (car) {
+      const r = watch(game, car, 30);
+      const order = ['dp-wait hazards', 'dp-wait R-signal', 'dp-out R-signal', 'cruise'];
+      const inOrder = order.every((k, i) => r.seen.indexOf(k) >= 0 && (i === 0 || r.seen.indexOf(k) > r.seen.indexOf(order[i - 1])));
+      console.log(`      ${r.seen.join(' -> ')}; drove ${r.moved.toFixed(0)} m`);
+      check(inOrder && r.moved > 15 && r.touch === 0 && r.overlaps === 0, 'hazards off, indicator on, it pulls out and drives off (touching nobody)');
+      check(DP_SORRY_LINES.includes(r.said), `and says sorry ("${r.said}")`);
+    }
+    check(game.stats.dpMoved === 1 && log.slice(l0).some((t) => t.includes('+30')), 'moving one on is worth +30');
+  }
+
+  // A stubborn one: horn-mashing counts once a second or so, it shouts back, and gives in after 4-6 honks.
+  if (e) {
+    const { game } = setup();
+    const dp = addDP(game, sD, -1);
+    dp.need = 5;
+    behind(game, sD - 11);
+    const { x, z } = dp.obstacle;
+    const talk = TALK.honked;
+    TALK.honked = 1; // (normally it only sometimes answers: see test 25)
+    let line = '';
+    for (let k = 0; k < 10; k++) { game.playerHonk(); run(game, 0.1); line ||= dp.bubble ?? ''; }
+    const mashed = dp.pressure;
+    run(game, 1);
+    let honks = 0;
+    while (game.doubleParkers.includes(dp) && honks < 10) { game.playerHonk(); honks++; line ||= dp.bubble ?? ''; run(game, 1.2); }
+    const car = leaverAt(game, x, z);
+    let grumble = '';
+    for (let t = 0; t < 4; t += 0.1) { run(game, 0.1); grumble ||= car?.bubble ?? ''; }
+    TALK.honked = talk;
+    check(mashed <= 2 && honks + Math.round(mashed) === 5, `mashing the horn counts as one or two honks (${mashed}); a stubborn one holds out for ${dp.need}`);
+    check(DP_STOP_LINES.includes(line) && !!car && DP_RUDE_LINES.includes(grumble), `it shouts back ("${line}"), then grumbles as it goes ("${grumble}")`);
+  }
+
+  // Traffic stuck behind one (parked too far out to squeeze past): its honking gets it moving.
+  if (e) {
+    const { game, counts } = setup();
+    const dp = addDP(game, sD, 1, 0.75 + CAR_TYPES.sedan.width / 2);
+    const q = lanePoint(e, sD + 30, -1.2);
+    teleport(game, q.x, q.z, Math.atan2(q.tx, q.tz) + Math.PI);
+    run(game, 0.1);
+    const car = game.traffic.spawnOnLane(e.id, sD - 25);
+    const h0 = counts.horn ?? 0;
+    let left = -1, through = -1, overlaps = 0, leaver: AICar | undefined, drove = false;
+    for (let t = 0; t < 60 && through < 0; t += 0.25) {
+      game.player.body.setLinvel({ x: 0, y: 0, z: 0 }, true);
+      run(game, 0.25);
+      overlaps += countOverlaps(game.traffic.cars);
+      if (left < 0 && !game.doubleParkers.includes(dp)) {
+        left = t;
+        leaver = leaverAt(game, dp.obstacle.x, dp.obstacle.z);
+      }
+      if (leaver && leaver.role === 'cruiser') drove = true;
+      if (game.traffic.cars.includes(car) && car.path.currentTag === e.id && frame(e, car.x, car.z).s > sD + 8) through = t;
+    }
+    console.log(`      ${(counts.horn ?? 0) - h0} horns; it went after ${left.toFixed(0)} s, the car behind got through after ${through.toFixed(0)} s`);
+    check(left > 0 && !!leaver && drove && through > 0 && overlaps === 0, 'traffic stuck behind a double-parker honks until it comes out and drives off, then gets through');
+  }
+
+  // Done at the shop: it leaves on its own (no points), and waits for a car coming up behind it to pass first.
+  if (e) {
+    const { game } = setup();
+    const dp = addDP(game, sD, 1);
+    const q = lanePoint(e, sD + 25, 2);
+    teleport(game, q.x, q.z, Math.atan2(q.tx, q.tz));
+    run(game, 0.2);
+    const c = game.traffic.spawnOnLane(e.id, sD - 35);
+    run(game, 0.5);
+    const l0 = log.length;
+    dp.leaveAt = inside(game).simTime;
+    const { x, z } = dp.obstacle;
+    run(game, 0.1);
+    const lv = leaverAt(game, x, z);
+    let outAt = -1, passedAt = -1, cruising = false, cut = false;
+    for (let t = 0; t < 25; t += 0.1) {
+      run(game, 0.1);
+      if (!lv || !game.traffic.cars.includes(lv)) break;
+      if (lv.state === 'dp-out' && outAt < 0) outAt = t;
+      if (lv.state === 'cruise') cruising = true;
+      if (game.traffic.cars.includes(c)) {
+        if (passedAt < 0 && frame(e, c.x, c.z).s > frame(e, x, z).s + 3) passedAt = t;
+        // (Pulling out, it never comes within a hand's width of the car going by.)
+        if (lv.state === 'dp-out' && overlapDepth(c.x, c.z, c.heading, c.halfW + 0.25, c.halfL + 0.25, lv.x, lv.z, lv.heading, lv.halfW, lv.halfL) > 0) cut = true;
+      }
+    }
+    console.log(`      the car behind passed after ${passedAt.toFixed(1)} s, it pulled out after ${outAt.toFixed(1)} s${cruising ? '' : ` (now ${lv?.state})`}`);
+    check(!!lv && cruising && passedAt >= 0 && outAt > passedAt - 0.5 && !cut, 'a double-parker done at the shop waits for the car coming up behind, then pulls out and drives off');
+    check(game.stats.dpMoved === 0 && !log.slice(l0).some((t) => t.includes('+30')), "one that leaves on its own isn't worth anything");
+  }
+
+  // Now and then a car in front of you pulls over (indicator on) and double-parks.
+  if (e) {
+    let became = 0, tries = 0, overlaps = 0, signalled = 0;
+    for (let k = 0; k < 3; k++) {
+      const { game } = setup();
+      for (const s of [40, 55, 70]) game.traffic.spawnOnLane(e.id, s);
+      const h = Math.atan2(lanePoint(e, 10).tx, lanePoint(e, 10).tz);
+      let sP = 8, car: AICar | null = null;
+      const n0 = game.doubleParkers.length;
+      for (let t = 0; t < 30; t += FIXED_DT) {
+        if (!car) {
+          // (You drive along behind them at 18 km/h.)
+          sP += 5 * FIXED_DT;
+          const q = lanePoint(e, sP);
+          teleport(game, q.x, q.z, h);
+          game.player.body.setLinvel({ x: Math.sin(h) * 5, y: 0, z: Math.cos(h) * 5 }, true);
+        } else game.player.body.setLinvel({ x: 0, y: 0, z: 0 }, true);
+        run(game, FIXED_DT);
+        if (!car && t > 1 && inside(game).pullOverAhead(false)) { car = inside(game).dpPending; tries++; }
+        if (car?.signal) signalled++;
+        overlaps += countOverlaps(game.traffic.cars);
+        if (car && !game.traffic.cars.includes(car)) break;
+      }
+      if (car && !game.traffic.cars.includes(car) && game.doubleParkers.length === n0 + 1) became++;
+    }
+    check(tries >= 2 && became === tries && signalled > 0 && overlaps === 0, `a car in front of you pulls over and double-parks (${became}/${tries})`);
+  }
+
+  // Over a round they come and go, and there are always about as many.
+  {
+    const { game } = makeGame();
+    game.loadLevel(2, true);
+    run(game, 3.2);
+    const o = outOfTheWay();
+    teleport(game, o.x, o.z, 0);
+    run(game, FIXED_DT);
+    const g = inside(game);
+    const n0 = game.doubleParkers.length;
+    // (Speed things up: they've all about had enough.)
+    for (const d of game.doubleParkers) d.leaveAt = Math.min(d.leaveAt, g.simTime + Math.random() * 60);
+    const was = new Set(game.doubleParkers);
+    let low = n0;
+    for (let t = 0; t < 90; t += 1) { run(game, 1); if (t > 20) low = Math.min(low, game.doubleParkers.length); }
+    const gone = [...was].filter((d) => !game.doubleParkers.includes(d)).length;
+    const fresh = game.doubleParkers.filter((d) => !was.has(d)).length;
+    console.log(`      ${n0} double-parkers: ${gone} left, ${fresh} turned up; never fewer than ${low}, ${game.doubleParkers.length} now`);
+    check(gone >= n0 * 0.6 && fresh >= gone * 0.8 && low >= n0 * 0.7 && game.doubleParkers.length >= n0 * 0.85, 'double-parkers come and go, and there are always about as many');
+  }
 }
 
 console.log('\nRecent popups:', log.slice(-6).join(' | '));

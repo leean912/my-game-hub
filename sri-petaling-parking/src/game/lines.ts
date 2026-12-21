@@ -86,6 +86,17 @@ export const FRIEND_PARKED_LINES = ['Thanks bro, chop tempat!', 'Ngam-ngam!', 'K
 export const PLAYER_SLOW_LINES = ['Cepat sikit la!', 'Jalan la, uncle!', 'Gerak la!', 'Nak parking ke tak?!'];
 /** What you shout at a wrong-way driver when you honk. */
 export const PLAYER_WRONGWAY_LINES = ['Balik la! Wrong way!', 'Lawan arus! Undur!', 'One-way la bro!'];
+/** What you shout at a double-parked car when you honk at it. */
+export const PLAYER_DP_LINES = ['Tepi la!', 'Gerak la!', 'Jalan bukan you punya!', 'Ke tepi sikit!'];
+
+// ---- Double-parkers' drivers (src/game/game.ts, src/ai/traffic.ts)
+
+/** Back at their car after the honking, pulling out: the soft ones... */
+export const DP_SORRY_LINES = ['Sorry, sorry!', 'Maaf ya!', 'Ops, sorry boss!', 'Okay okay, going!', 'Maaf bang!'];
+/** ...and the stubborn ones, who held out as long as they could. */
+export const DP_RUDE_LINES = ['Sabar la!', 'Relax bro…', 'Ok ok, relax!', 'Ya ya, cepat cepat!'];
+/** Stopping in the lane with the hazards on to double-park, or shouting back from the shop when you honk. */
+export const DP_STOP_LINES = ['Sekejap je!', 'Sekejap je bang!'];
 
 // ---- Traffic jams: the lorry driver, the broken-down car, the two drivers in an accident (src/game/jams.ts)
 

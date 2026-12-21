@@ -9,7 +9,7 @@ import {
 } from './roadGraph.ts';
 import { PathFollower, type TrackResult } from './pathFollower.ts';
 import { inBay, noseInHeading, type Bay } from '../world/bays.ts';
-import { TALK, CUT_IN_LINES, BIKE_SIGNAL_LINES, BIKE_WRONGWAY_LINES, FLASH_WRONGWAY, FLASH_AHEAD, FLASH_THANKS, SLOW_PEER, SLOW_RUDE, SLOW_SORRY } from '../game/lines.ts';
+import { TALK, CUT_IN_LINES, DP_LINES, DP_RUDE_LINES, DP_SORRY_LINES, DP_STOP_LINES, BIKE_SIGNAL_LINES, BIKE_WRONGWAY_LINES, FLASH_WRONGWAY, FLASH_AHEAD, FLASH_THANKS, SLOW_PEER, SLOW_RUDE, SLOW_SORRY } from '../game/lines.ts';
 
 // AI cars are kinematic bodies: we compute their motion ourselves (pure pursuit
 // along lanes) and Rapier only uses them to push/stop the player's car.
@@ -26,7 +26,9 @@ import { TALK, CUT_IN_LINES, BIKE_SIGNAL_LINES, BIKE_WRONGWAY_LINES, FLASH_WRONG
 //   hunter   - a "spot-snatcher": routes toward the free bays and grabs them,
 //              flashing its indicator first so the player gets a fair warning.
 //              Also waits to "chop" bays that a car is pulling out of.
-//   leaver   - a parked car that backs out and frees its bay
+//   leaver   - a parked car that backs out and frees its bay, or a
+//              double-parker whose driver is back: it signals, waits for a gap
+//              and pulls out into the lane (then it's ordinary traffic)
 //   wrongway - "lawan arus": drives a one-way street against the arrows. Gives
 //              up and reverses out when blocked and honked at long enough.
 //
@@ -34,7 +36,9 @@ import { TALK, CUT_IN_LINES, BIKE_SIGNAL_LINES, BIKE_WRONGWAY_LINES, FLASH_WRONG
 // the lane, and sideways distance toward the bay.
 
 export type AIRole = 'cruiser' | 'hunter' | 'leaver' | 'wrongway';
-export type AIState = 'cruise' | 'signal' | 'park' | 'abort' | 'parked' | 'leave-wait' | 'leave-out' | 'leave-back' | 'retreat';
+export type AIState = 'cruise' | 'signal' | 'park' | 'abort' | 'parked' | 'leave-wait' | 'leave-out' | 'leave-back' | 'retreat'
+  // A double-parker: waiting to pull out (driver coming back, then signalling), pulling out; and a driver pulling over to double-park.
+  | 'dp-wait' | 'dp-out' | 'dp-in';
 
 /** Obstacle ids at or below this are pedestrians (double-parkers are -100 and down). */
 export const PED_ID_BASE = -10000;
@@ -88,6 +92,39 @@ function sCurve(da: number, dl: number, r: number): { angle: number; straight: n
   return { angle: t, straight: Math.max(0, (da - 2 * r * Math.sin(t)) / Math.cos(t)) };
 }
 
+/** The bits of an AI car that one step of steering changes (a car, or the overtaking planner's dry run). */
+interface Steered { x: number; z: number; heading: number; speed: number; reverse: boolean }
+
+/**
+ * One step of an AI car's speed and steering toward its pure-pursuit target (tx, tz): slows for sharp
+ * turns, and turns no tighter than a real car can (a bit tighter at a crawl). Returns the speed it was
+ * aiming for. Doesn't move it.
+ */
+function steerStep(c: Steered, tx: number, tz: number, vTarget: number, radius: number, dt: number) {
+  const desired = Math.atan2(tx - c.x, tz - c.z);
+  const motion = c.reverse ? c.heading + Math.PI : c.heading;
+  const diff = wrapAngle(desired - motion);
+  // Slow right down for sharp turns, so tight real-world corners are taken at walking pace.
+  let target = vTarget * clamp(1 - Math.abs(diff) / 1.2, 0.15, 1);
+  if (vTarget > 2) target = Math.max(target, Math.min(vTarget, 2));
+  const acc = target > c.speed ? 3.5 : 8;
+  c.speed = Math.max(0, c.speed + clamp(target - c.speed, -acc * dt, acc * dt));
+  // Like a real car: no turning on the spot. Crawling cars may turn a bit tighter.
+  const r = c.speed < 3 ? Math.max(2.6, radius * Math.max(c.speed, 0.1) / 3) : radius;
+  const maxRate = c.speed / r;
+  c.heading = wrapAngle(c.heading + clamp(diff, -maxRate * dt, maxRate * dt));
+  return { target, diff };
+}
+
+/** Pulling out round you from behind, it creeps (m/s) till its nose is alongside you: a tighter turn, so it needs less run-up. */
+const PASS_CREEP = 2;
+/** The room (m) a motorbike keeps from other vehicles at `speed` (m/s): 6 cm at walking pace, up to 20 cm. */
+const bikeMargin = (speed: number) => clamp(0.04 + 0.025 * speed, 0.06, 0.2);
+
+/** A double-parker pulling out into the lane (m/s): a car, a motorbike. */
+const DP_OUT_V = 2.2;
+const DP_OUT_V_BIKE = 2.8;
+
 /** How much frustration makes a wrong-way driver give up and reverse out. */
 export const SHAME_LIMIT = 3;
 
@@ -122,8 +159,14 @@ export interface TrafficHooks {
   bayFreed(bay: Bay, car: AICar): void;
   honkerStress(amount: number, car: AICar): void;
   hunting(bay: Bay, car: AICar): void;
-  /** A car has been stuck behind double-parker `id` long enough (honking): it should drive off. */
-  doubleParkerGivesUp(id: number): void;
+  /** A driver stuck behind double-parker (or jam blocker) `id` honked at it. */
+  honkedAt(id: number, car: AICar): void;
+  /**
+   * A driver who pulled over to double-park (pullOverToDoublePark) has stopped by the kerb: the game
+   * turns it into an ordinary double-parker (and takes the AI car away). False: it can't stay there,
+   * and it drives on.
+   */
+  doubleParked(car: AICar): boolean;
   wrongWayEntered(car: AICar, street: string): void;
   wrongWayRetreat(car: AICar, byPlayer: boolean): void;
   /** A snatcher has settled into the bay it took (the game turns it into an ordinary parked car). */
@@ -190,9 +233,17 @@ export class AICar {
   gapCd = 0;
   /** Motorbikes: which side of the lane it rides along (+1 left, -1 right; on a two-way road always the middle). */
   splitSide: 1 | -1 = Math.random() < 0.5 ? 1 : -1;
-  /** Motorbikes: how long it's been stuck on this side (it switches over), and until it honks at an indicator again. */
-  sideT = 0;
+  /** Motorbikes: until it honks at an indicator again. */
   signalHonkCd = 0;
+  /** Motorbikes: the line it's picked through the traffic on lane `bikeLane` (sideways, + = left; NaN = its usual line), when it looks again, and how fast it dares filter there (m/s). */
+  bikeL = NaN;
+  bikeLane = -1;
+  /** ...and how far along the lane that line runs before it goes back to its usual line. */
+  bikeEnd = 0;
+  planT = 0;
+  filterV = Infinity;
+  /** Motorbikes: walking the bike sideways to this line (stopped too close behind something to ride over to it), NaN = not. */
+  paddleL = NaN;
   /** Motorbikes: leaning into the turn (radians). */
   lean = 0;
   /** Getting round you: seconds before it tries again, and how long it's waited behind you before trying at all. */
@@ -200,6 +251,18 @@ export class AICar {
   passWait = rand(0.8, 1.25);
   /** Driving round you right now (it says something as it cuts back in). */
   passing = false;
+  /** ...and you'd pulled over to double-park or wait for a bay when it went (what it says as it cuts in). */
+  passPulled = false;
+  /** The car in front of it has just gone round you: seconds left in which it follows it round, without a long wait of its own. */
+  convoyT = 0;
+  /** The bumper gap it's stopping at this step (bigger behind you when you've pulled over, to leave room to drive round). */
+  stopGap = 1.4;
+  /** It's asked the queue behind it for room to get out round you: seconds left in which they keep back. */
+  roomT = 0;
+  /** Going round you: where it was a moment ago, to notice it's got wedged against your corner. */
+  passX = 0;
+  passZ = 0;
+  passT = 0;
   /** Last resort against knots: where it's been (x, z every 2 s, the last 2 minutes), and how long it's been stuck. */
   trail: number[] = [];
   trailT = 0;
@@ -283,6 +346,21 @@ export class AICar {
   targetBay = -1;
   /** A bay saver's friend: the bay (id) someone is standing in for this car, -1 = an ordinary car. */
   chopFor = -1;
+  /** The driver's voice, if it's been decided already (a double-parker's driver who shouted from the shop); '' = by id. */
+  voice: '' | 'f1' | 'f2' | 'm1' | 'm2' = '';
+  /** Double-parking (dp-wait / dp-out / dp-in): the lane, how far along it, and which kerb (+1 = left). */
+  dpLane = -1;
+  dpS = 0;
+  dpSide: 1 | -1 = 1;
+  /** dp-wait: when the driver is back in the car (stateT); what they say then (honked at), if anything. */
+  dpReady = 0;
+  dpTalk: 'sorry' | 'rude' | null = null;
+  /** dp-wait: when the indicator went on (stateT, -1 = not yet); next look for a way out (s). */
+  dpSignalAt = -1;
+  dpCd = 0;
+  /** dp-out: where the swing out into the lane ends (m along it); creeping out because nobody would make a gap. */
+  dpEnd = 0;
+  dpNose = false;
 
   constructor(physics: Physics, role: AIRole, type: CarType, color: number, x: number, z: number, heading: number) {
     this.role = role;
@@ -392,9 +470,13 @@ export class Traffic {
   cars: AICar[] = [];
   /** Tailgaters following the player. */
   private settledCars: AICar[] = [];
+  /** Drivers who've pulled over to double-park and stopped: handed to the game after this step. */
+  private dpParked: AICar[] = [];
   private playerX = 0;
   private playerZ = 0;
   private playerH = 0;
+  /** How long you've been stopped (s). */
+  private playerStillT = 0;
   private recycleT = 0;
   /** How many aggressive drivers (tailgaters) to keep in the traffic. */
   private tailgaters = 0;
@@ -420,6 +502,8 @@ export class Traffic {
   private globalHonkCd = 0;
   /** Everything AI cars steer around this step (cars, the player, double-parkers, people in the road). */
   readonly obstacles: Obstacle[] = [];
+  /** What's standing in the road (double-parkers, jams, people), as of the last update or setExtras. */
+  private extras: readonly Obstacle[] = [];
   private byId = new Map<number, AICar>();
   /** Junction node id -> id of the car reversing into it. Other traffic waits outside. */
   private junctionHold = new Map<string, number>();
@@ -447,7 +531,13 @@ export class Traffic {
     }
   }
 
+  /** What's standing in the road at the start of a round, before the first update: nothing's put on top of it. */
+  setExtras(extra: readonly Obstacle[]) {
+    this.extras = extra;
+  }
+
   clear() {
+    this.extras = [];
     this.junctionHold.clear();
     this.gapHold.clear();
     this.gapNext.clear();
@@ -529,8 +619,13 @@ export class Traffic {
    * (and the first 6 m after one), where cars turn across and swing their tails.
    */
   private bikeLat(car: AICar, e: GEdge, s: number) {
+    return this.sideLat(e, s, car.splitSide);
+  }
+
+  /** bikeLat, for a bike riding on `side`. */
+  private sideLat(e: GEdge, s: number, side: 1 | -1) {
     const L = e.len, a = Math.min(6, L / 3), b = Math.min(12, L / 3);
-    return this.splitLat(e, car.splitSide) * clamp(Math.min(s / a, (L - s) / b), 0, 1);
+    return this.splitLat(e, side) * clamp(Math.min(s / a, (L - s) / b), 0, 1);
   }
 
   /** The line a car follows along lane `e` from `from` m on: the lane itself, or a motorbike's line beside it. */
@@ -574,8 +669,10 @@ export class Traffic {
 
   private spaceFree(x: number, z: number, minDist: number, player: { x: number; z: number }, playerDist: number) {
     if (Math.hypot(player.x - x, player.z - z) < playerDist) return false;
-    // Never pop a car into existence on top of someone crossing the road.
+    // Never pop a car into existence on top of someone crossing the road, or of something standing in
+    // it (a double-parker, a jam).
     if (this.obstacles.some((o) => o.id <= PED_ID_BASE && Math.hypot(o.x - x, o.z - z) < 8)) return false;
+    if (this.extras.some((o) => o.id <= -100 && o.id > PED_ID_BASE && Math.hypot(o.x - x, o.z - z) < o.halfL + 4)) return false;
     return this.cars.every((c) => Math.hypot(c.x - x, c.z - z) >= minDist);
   }
 
@@ -613,16 +710,21 @@ export class Traffic {
     // Keep the level's motorbikes on the road (in the traffic and among the snatchers).
     const bike = !look && (role === 'cruiser' ? this.countBikes('cruiser') < this.bikeCruisers : role === 'hunter' && this.countBikes('hunter') < this.bikeHunters);
     const type: CarType = look?.type ?? (bike ? BIKE : role === 'hunter' ? pick([CAR_TYPES.kompak, CAR_TYPES.hatch, CAR_TYPES.sedan]) : randomCarType());
-    const side: 1 | -1 = Math.random() < 0.5 ? 1 : -1;
+    let side: 1 | -1 = Math.random() < 0.5 ? 1 : -1;
     let p = lanePoint(e, s);
+    if (type.bike) {
+      // Not on top of a double-parker (they stand where bikes ride): the other side of the street then.
+      const clear = (q: { x: number; z: number; tx: number; tz: number }) => !this.extras.some((o) => o.id <= -100 && o.id > PED_ID_BASE &&
+        Math.abs(o.x - q.x) < 8 && Math.abs(o.z - q.z) < 8 &&
+        overlapDepth(q.x, q.z, Math.atan2(q.tx, q.tz), type.width / 2 + 0.3, type.length / 2 + 0.3, o.x, o.z, o.heading, o.halfW, o.halfL) > 0);
+      const at = [side, -side as 1 | -1].map((sd) => ({ sd, q: lanePoint(e, s, this.sideLat(e, s, sd)) })).find((c) => clear(c.q));
+      if (at) {
+        side = at.sd;
+        p = at.q;
+      }
+    }
     const car = this.add(role, type, look?.color ?? pick(CAR_COLORS), p.x, p.z, Math.atan2(p.tx, p.tz));
     car.splitSide = side;
-    if (type.bike) {
-      p = lanePoint(e, s, this.bikeLat(car, e, s));
-      car.x = car.px = p.x;
-      car.z = car.pz = p.z;
-      car.body.setTranslation({ x: p.x, y: 0, z: p.z }, true);
-    }
     car.path.push(p.x, p.z, e.id);
     this.pushLaneRest(car, e, s);
     car.cruise = e.speed;
@@ -718,6 +820,67 @@ export class Traffic {
     car.settleH = heading;
     this.hooks.leaving(bay, car);
     return car;
+  }
+
+  /**
+   * A double-parker's driver is back (honked at, or done at the shop): the parked car (`type`,
+   * `color`, at x, z facing `heading`, by the `side` kerb of lane `lane`, +1 = left) becomes an AI
+   * car. Hazards on till the driver's in; then the indicator toward the lane, a look for a gap behind,
+   * out into the lane, and it's ordinary traffic. `talk`: what the driver says as they get in
+   * (sorry, or rude from a stubborn one), or nothing.
+   */
+  spawnDoubleParkLeaver(lane: number, side: 1 | -1, type: CarType, color: number, x: number, z: number, heading: number, talk: 'sorry' | 'rude' | null) {
+    const car = this.add('leaver', type, color, x, z, heading);
+    car.state = 'dp-wait';
+    car.hazard = !type.bike; // (a parked motorbike just stands there)
+    car.respawn = false;
+    car.dpLane = lane;
+    car.dpSide = side;
+    car.dpS = alongLane(EDGES[lane], x, z);
+    // (Honked at: they come running out of the shop.)
+    car.dpReady = talk ? rand(1.2, 2.4) : rand(0.5, 1.5);
+    car.dpTalk = talk;
+    return car;
+  }
+
+  /**
+   * Driver `car`, cruising along lane `lane`, decides to double-park: indicator on, it pulls over to
+   * `lat` from the lane line (the `side` kerb, +1 = left) and stops with its centre `s` m along the
+   * lane, hazards on. Then it's handed to the game (hooks.doubleParked). False if it can't from where
+   * it is.
+   */
+  pullOverToDoublePark(car: AICar, lane: number, s: number, side: 1 | -1, lat: number) {
+    const e = EDGES[lane];
+    if (!e || car.state !== 'cruise' || car.role === 'wrongway' || car.passing || car.backT > 0 || car.knockT > 0 || car.path.currentTag !== lane) return false;
+    const f = this.laneFrame(e, car.x, car.z);
+    const run = car.type.bike ? 9 : 14;
+    if (s - f.s < run + 6.5 || s > e.len - 4) return false;
+    car.path.clear();
+    car.path.push(car.x, car.z, lane);
+    const s0 = s - 2.5 - run;
+    for (let q = f.s + 6; q < s0 - 2; q += 6) {
+      const p = lanePoint(e, q, f.lat);
+      car.path.push(p.x, p.z, lane);
+    }
+    // A gentle swing in to the kerb, and on a little way along it (so it ends up lined up straight).
+    for (const k of [0, 0.2, 0.4, 0.6, 0.8, 1]) {
+      const p = lanePoint(e, s0 + run * k, f.lat + ((lat - f.lat) * (1 - Math.cos(Math.PI * k))) / 2);
+      car.path.push(p.x, p.z, lane);
+    }
+    const end = lanePoint(e, Math.min(s + 3, e.len), lat);
+    car.path.push(end.x, end.z, lane);
+    car.state = 'dp-in';
+    car.stateT = 0;
+    car.waitT = 0;
+    car.dpLane = lane;
+    car.dpS = s;
+    car.dpSide = side;
+    car.signal = side > 0 ? 'L' : 'R';
+    car.bikeL = NaN;
+    car.bikeLane = -1;
+    car.paddleL = NaN;
+    car.filterV = Infinity;
+    return true;
   }
 
   /**
@@ -846,11 +1009,13 @@ export class Traffic {
   }
 
   update(dt: number, player: PlayerInfo, extra: Obstacle[]) {
+    this.extras = extra;
     this.time += dt;
     this.playerX = player.x;
     this.playerZ = player.z;
     this.playerH = player.heading;
     this.player = player;
+    this.playerStillT = player.speed < 0.5 ? this.playerStillT + dt : 0;
     this.recycleT -= dt;
     if (this.recycleT <= 0) {
       this.recycleT = 0.8;
@@ -909,6 +1074,9 @@ export class Traffic {
       car.honkT -= dt;
       car.ignoreT -= dt;
       car.squeezeT -= dt;
+      car.convoyT -= dt;
+      car.roomT -= dt;
+      car.dpCd -= dt;
       // It got going (rocking back and forth taking turns doesn't count).
       if (car.gridT > 0 && Math.hypot(car.x - car.gridX, car.z - car.gridZ) > 4) car.gridT = 0;
       car.huntCd -= dt;
@@ -942,6 +1110,9 @@ export class Traffic {
         case 'leave-out': this.updateLeaveOut(car, dt); break;
         case 'leave-back': this.updateLeaveBack(car, dt); break;
         case 'retreat': this.updateRetreat(car, dt); break;
+        case 'dp-wait': this.updateDpWait(car); break;
+        case 'dp-out': this.updateDpOut(car, dt); break;
+        case 'dp-in': this.updateDpIn(car, dt); break;
       }
       this.watchStuck(car, dt);
       if (car.type.bike) {
@@ -964,6 +1135,18 @@ export class Traffic {
 
     this.separate();
     for (const c of this.settledCars.splice(0)) if (c.bay && this.cars.includes(c)) this.hooks.settled(c, c.bay);
+    for (const c of this.dpParked.splice(0)) {
+      if (!this.cars.includes(c) || c.state !== 'dp-in') continue;
+      const respawn = c.respawn, role = c.role;
+      if (this.hooks.doubleParked(c)) {
+        // (It's a double-parker now: someone else takes its place in the traffic.)
+        if (respawn && !this.cars.includes(c)) this.queue.push({ at: this.time + rand(2, 5), role: role === 'hunter' ? 'hunter' : 'cruiser' });
+      } else {
+        c.hazard = false;
+        c.signal = null;
+        this.resumeCruise(c, c.dpLane);
+      }
+    }
 
     // Remove cars that reached the edge of the map (or slipped away); queue replacements.
     for (let i = this.cars.length - 1; i >= 0; i--) {
@@ -1000,7 +1183,7 @@ export class Traffic {
         if (Math.abs(a.x - b.x) > 6 || Math.abs(a.z - b.z) > 6) continue;
         const sep = separation(a.x, a.z, a.heading, a.halfW, a.halfL, b.x, b.z, b.heading, b.halfW, b.halfL);
         if (!sep || sep.depth < 0.03) continue;
-        const fixed = (c: AICar) => c.state === 'parked' || c.state === 'leave-wait';
+        const fixed = (c: AICar) => c.state === 'parked' || c.state === 'leave-wait' || c.state === 'dp-wait';
         let mover = b, dir = 1;
         if (fixed(b) || (!fixed(a) && (a.type.bike && !b.type.bike || (a.type.bike === b.type.bike && a.speed > b.speed)))) { mover = a; dir = -1; }
         if (fixed(mover)) continue;
@@ -1015,18 +1198,7 @@ export class Traffic {
   // ---------- motion ----------
 
   private move(car: AICar, dt: number, tr: TrackResult, vTarget: number, radius: number) {
-    const desired = Math.atan2(tr.tx - car.x, tr.tz - car.z);
-    const motion = car.reverse ? car.heading + Math.PI : car.heading;
-    const diff = wrapAngle(desired - motion);
-    // Slow right down for sharp turns, so tight real-world corners are taken at walking pace.
-    let target = vTarget * clamp(1 - Math.abs(diff) / 1.2, 0.15, 1);
-    if (vTarget > 2) target = Math.max(target, Math.min(vTarget, 2));
-    const acc = target > car.speed ? 3.5 : 8;
-    car.speed = Math.max(0, car.speed + clamp(target - car.speed, -acc * dt, acc * dt));
-    // Like a real car: no turning on the spot. Crawling cars may turn a bit tighter.
-    const r = car.speed < 3 ? Math.max(2.6, radius * Math.max(car.speed, 0.1) / 3) : radius;
-    const maxRate = car.speed / r;
-    car.heading = wrapAngle(car.heading + clamp(diff, -maxRate * dt, maxRate * dt));
+    const { target, diff } = steerStep(car, tr.tx, tr.tz, vTarget, radius, dt);
     // Watchdog: circling around a corner too tight to make? Move on to the next waypoint.
     if (Math.abs(diff) > 1.2 && car.speed > 0.5) car.orbitT += dt;
     else car.orbitT = Math.max(0, car.orbitT - dt);
@@ -1082,8 +1254,9 @@ export class Traffic {
     }
     this.gapWait(car, res);
     const M = 0.1; // personal space margin
-    // A motorbike squeezing past keeps a bit more space from other vehicles (their back ends swing out in a turn).
-    const Mv = car.type.bike ? 0.2 : M;
+    // A motorbike squeezing past keeps a bit more space from other vehicles (their back ends swing out in a
+    // turn): 20 cm at speed, down to 6 cm filtering past mirrors at walking pace, like a real rider.
+    const Mv = car.type.bike ? bikeMargin(car.speed) : M;
     for (const o of this.obstacles) {
       if (o.id === car.id || (car.squeezeT > 0 && o.id === car.squeezeId)) continue;
       const rx = o.x - car.x, rz = o.z - car.z;
@@ -1135,7 +1308,31 @@ export class Traffic {
   /** Speed limit for the gap ahead; also slams the brakes if something cut in very close. */
   private limitForGap(car: AICar, blocked: Blocked) {
     if (blocked.gap < car.gapPref * 0.5) car.speed = 0;
-    return gapSpeed(blocked.gap, car.gapPref);
+    // Pulling up behind you when you've stopped to double-park (or wait for a bay), or just stopped a while: leave room to drive round you.
+    car.stopGap = blocked.isPlayer && car.state === 'cruise' && !car.type.bike && (this.playerStillT > 2.5 || this.pulledOver(EDGES[car.path.currentTag])) ? car.gapPref + 3.4 : car.gapPref;
+    // The car in front asked for room to get out round you: keep back.
+    if (blocked.id > 0 && (this.byId.get(blocked.id)?.roomT ?? 0) > 0) car.stopGap = car.gapPref + 3.5;
+    return gapSpeed(blocked.gap, car.stopGap);
+  }
+
+  /** Where (x, z) is on lane `e`: distance along it, sideways (+ = left), and the lane's direction there. */
+  private laneFrame(e: GEdge, x: number, z: number) {
+    const s = alongLane(e, x, z);
+    const p = lanePoint(e, s);
+    return { s, lat: (x - p.x) * p.tz - (z - p.z) * p.tx, tx: p.tx, tz: p.tz };
+  }
+
+  /**
+   * You've stopped to double-park or to wait for a bay, as a driver behind you on lane `e` sees it:
+   * stopped, with your indicator on or pulled over toward the kerb (the left, on a two-way road).
+   * Drivers behind you leave room to get round you, and go round sooner.
+   */
+  private pulledOver(e: GEdge | undefined) {
+    const pl = this.player;
+    if (!pl || !e || pl.speed > 0.5) return false;
+    if (pl.signal) return true;
+    const lat = this.laneFrame(e, pl.x, pl.z).lat;
+    return e.oneway ? Math.abs(lat) > 0.45 : lat > 0.45;
   }
 
   /**
@@ -1239,7 +1436,7 @@ export class Traffic {
 
   /** Waiting behind something: honk at the player, or take turns to untangle a gridlock. */
   private handleBlocked(car: AICar, dt: number, blocked: Blocked) {
-    if (car.speed < 0.3 && blocked.gap < car.gapPref + 2.5) {
+    if (car.speed < 0.3 && blocked.gap < Math.max(car.gapPref, car.stopGap) + 2.5) {
       car.blockedBy = blocked.id;
       car.waitT += dt;
       if (blocked.id <= PED_ID_BASE) {
@@ -1252,16 +1449,13 @@ export class Traffic {
         return;
       }
       if (blocked.id <= -100) {
-        // Stuck behind a double-parker: lean on the horn, and eventually it moves.
+        // Stuck behind a double-parker (or a jam): lean on the horn. Its driver hears it (the game
+        // counts the honks): sooner or later they come running and move it.
         if (car.waitT > 2.5 && car.honkCd <= 0 && this.globalHonkCd <= 0) {
           this.honk(car, rand(0.3, 0.8), rand(0.9, 1.25));
           car.honkCd = rand(2.5, 4);
           this.globalHonkCd = 0.8;
-        }
-        if (car.waitT > 12) {
-          car.waitT = 0;
-          this.hooks.doubleParkerGivesUp(blocked.id);
-          return;
+          this.hooks.honkedAt(blocked.id, car);
         }
       }
       if (blocked.offLine && car.waitT > 0.8 && car.waitT < 8) {
@@ -1273,6 +1467,11 @@ export class Traffic {
         return;
       }
       const blocker = this.byId.get(blocked.id);
+      // Going round you and nose to nose with someone coming the other way (or stuck a while): get back in.
+      if (car.passing && ((blocker && Math.cos(blocker.heading - car.heading) < -0.5 && car.waitT > 1.5) || car.waitT > 6)) {
+        this.abandonPass(car);
+        return;
+      }
       const wrongBlocker = !!blocker && blocker.role === 'wrongway' && blocker.onWrong && blocker.state === 'cruise';
       // You've stopped in the road and they've waited long enough: drive round you if there's room.
       if (blocked.isPlayer && this.tryPassing(car, dt)) return;
@@ -1361,7 +1560,8 @@ export class Traffic {
       const ahead = (rx * fx + rz * fz) / d;
       // In the beam (about 35° either side). A driver waiting to pull out
       // also sees you in their mirror, so anywhere well in front counts.
-      if (ahead < (c.state === 'leave-wait' ? 0.3 : 0.8)) continue;
+      const pullOut = c.state === 'leave-wait' || (c.state === 'dp-wait' && c.stateT >= c.dpReady);
+      if (ahead < (pullOut ? 0.3 : 0.8)) continue;
       const same = Math.sin(c.heading) * fx + Math.cos(c.heading) * fz;
       if (c.role === 'wrongway' && c.state === 'cruise' && c.onWrong) {
         if (d > 30) continue;
@@ -1371,12 +1571,12 @@ export class Traffic {
         if (c.sayCd <= 0) this.say(c, pick(c.type.bike ? BIKE_WRONGWAY_LINES : FLASH_WRONGWAY), 'angry');
         if (Math.random() < 0.4) c.flashT = 0.45;
         n++;
-      } else if (c.state === 'leave-wait') {
+      } else if (pullOut) {
         if (!giveWay || c.waved || d > 30) continue;
         c.waved = true;
         this.say(c, pick(FLASH_THANKS), 'sorry');
         n++;
-      } else if (c.state === 'parked') {
+      } else if (c.state === 'parked' || c.state === 'dp-wait') {
         continue;
       } else if (same < -0.6) {
         if (Math.random() < 0.35) c.flashT = 0.45; // oncoming: flashes back
@@ -1415,19 +1615,24 @@ export class Traffic {
   }
 
   private updateCruise(car: AICar, dt: number, player: PlayerInfo) {
+    if (car.type.bike && car.role !== 'wrongway') {
+      this.updateBikeLine(car, dt);
+      if (!Number.isNaN(car.paddleL) && this.paddle(car, dt)) return;
+    }
     const tr = car.path.track(car.x, car.z, 3 + car.speed * 0.45);
     this.extendRoute(car, tr.remaining);
     car.path.compact();
     const e = EDGES[car.path.currentTag];
     if (e) car.cruise = e.speed * (e.wrongWay ? 1 : car.slow && car.hurryT > 0 ? 0.75 : car.speedMul);
     const blocked = this.gapAhead(car, tr);
-    let v = Math.min(car.cruise, this.limitForGap(car, blocked));
+    let v = Math.min(car.cruise, this.limitForGap(car, blocked), car.filterV);
     if (car.slow && this.updateSlow(car, dt, e)) v = 0;
+    if (car.passing && e && this.player && alongLane(e, car.x, car.z) < this.laneFrame(e, this.player.x, this.player.z).s - this.player.halfL) v = Math.min(v, PASS_CREEP);
     this.move(car, dt, tr, v, car.type.bike ? 3 : 4.5);
     this.handleBlocked(car, dt, blocked);
     car.signal = null;
-    if (car.type.bike) this.updateBike(car, dt, blocked, player);
-    if (car.passing) this.updatePassing(car);
+    if (car.type.bike) this.updateBike(car, dt, player);
+    if (car.passing) this.updatePassing(car, dt);
     if (!car.slow) this.tootAtSlow(car, dt, blocked);
     if (car.aggressive) this.updateTailgate(car, dt, blocked, player);
     if (car.role === 'wrongway') this.updateWrongWay(car, dt, e, blocked);
@@ -1441,78 +1646,224 @@ export class Traffic {
    * Stuck behind you (you've stopped in the road): after waiting a while,
    * if the road beside you is clear, swing out round you and cut back in just
    * in front: the oncoming lane on a two-way road, either side of a wide
-   * one-way street. Needs nothing coming, nobody crossing, and enough street
-   * left to get back in before the junction. True if it's going for it.
+   * one-way street. Sooner if you've pulled over (double-parking, or waiting
+   * for a bay), and the next car in the queue follows the first one round.
+   * Needs nothing coming (where oncoming traffic will be by then, not just
+   * where it is now), nobody crossing, and room to get past you before the
+   * junction (cutting back in there, or taking its turn from out there). The
+   * queue behind it doesn't matter. True if it's going for it.
    */
   private tryPassing(car: AICar, dt: number): boolean {
     car.passCd -= dt;
     const pl = this.player;
     if (!pl || car.passCd > 0 || car.passing || car.type.bike || car.role === 'wrongway' || car.role === 'leaver' || car.state !== 'cruise') return false;
-    const wait = (car.aggressive ? 3 : 7 - 3 * this.aggression) * car.passWait;
-    if (car.waitT < wait || pl.speed > 0.5) return false;
-    car.passCd = 2; // (if it can't now, look again in a bit)
     const e = EDGES[car.path.currentTag];
     if (!e || e.wrongWay) return false;
-    // Everything in this lane's frame: distance along it, and sideways (+ = left).
-    const frame = (x: number, z: number) => {
-      const s = alongLane(e, x, z);
-      const p = lanePoint(e, s);
-      return { s, lat: (x - p.x) * p.tz - (z - p.z) * p.tx };
-    };
-    const me = frame(car.x, car.z), you = frame(pl.x, pl.z);
+    const pulled = this.pulledOver(e);
+    let wait = pulled ? (car.aggressive ? 1.5 : 4 - 1.5 * this.aggression) : car.aggressive ? 3 : 7 - 3 * this.aggression;
+    if (car.convoyT > 0) wait = Math.min(wait, 1.2);
+    if (car.waitT < wait * car.passWait || pl.speed > 0.5) return false;
+    car.passCd = 2; // (if it can't now, look again in a bit)
+    const me = this.laneFrame(e, car.x, car.z), you = this.laneFrame(e, pl.x, pl.z);
     const ahead = you.s - me.s;
-    if (ahead < 2 || ahead > 16) return false;
+    if (ahead < 2 || ahead > 18) return false;
     // Out fully before your back bumper, stay out till 3 m clear of your front, then back in over 8 m.
     const pastYou = you.s + pl.halfL + car.halfL + 3;
-    const merge = pastYou + 8;
-    if (merge > e.len - 4) return false; // not enough street left before the junction
+    let merge = pastYou + 8;
+    // Not enough street left to cut back in before the junction: it still goes if it gets past you
+    // before the junction, and then takes its turn from out there.
+    const corner = merge > e.len - 4;
+    if (corner && pastYou > e.len - 0.5) return false;
+    if (corner) merge = e.len;
     // Which side: round you to the right (into the oncoming lane) on a two-way road; either side of a one-way one.
-    // As much clearance as the road allows (up to a metre), but at least half a metre.
+    // As much clearance as the road allows (up to 0.8 m), but at least half a metre.
     const lo = e.oneway ? -(e.width / 2 - car.halfW - 0.1) : -(e.width - e.offset) + car.halfW + 0.1;
     const hi = e.oneway ? e.width / 2 - car.halfW - 0.1 : e.offset - car.halfW - 0.1;
     const sum = pl.halfW + car.halfW;
     const sides: number[] = [];
-    const right = Math.max(you.lat - sum - 1, lo);
-    if (right <= you.lat - sum - 0.55) sides.push(right);
-    const left = Math.min(you.lat + sum + 1, hi);
-    if (e.oneway && left >= you.lat + sum + 0.55) sides.push(left);
-    const h = Math.atan2(lanePoint(e, me.s).tx, lanePoint(e, me.s).tz);
+    const right = Math.max(you.lat - sum - 0.8, lo);
+    if (right <= you.lat - sum - 0.5) sides.push(right);
+    const left = Math.min(you.lat + sum + 0.8, hi);
+    if (e.oneway && left >= you.lat + sum + 0.5) sides.push(left);
+    if (sides.length === 2 && Math.abs(sides[1] - you.lat) > Math.abs(sides[0] - you.lat)) sides.reverse(); // (the roomier side first)
+    const T = 9; // the whole thing, backing off included, takes up to about this long (s)
+    let behindPasser = false;
     for (const L of sides) {
-      // Nothing beside you or coming the other way along there (cars, people, double-parkers, jams).
+      // Nothing in the strip of road it'll drive along (cars, people, double-parkers, jams), from its
+      // own back bumper to well past where it cuts back in, nor anything coming the other way that
+      // will be there by then. Behind it, only something coming up that strip (a bike filtering past,
+      // a car already going round): the queue it's in doesn't count.
       let free = true;
       for (const o of this.obstacles) {
-        if (o.id === car.id || o.isPlayer || Math.abs(o.x - car.x) > 70 || Math.abs(o.z - car.z) > 70) continue;
-        const f = frame(o.x, o.z);
-        if (f.s > me.s - 8 && f.s < merge + 30 && Math.abs(f.lat - L) < car.halfW + o.halfW + 1.6) { free = false; break; }
+        if (o.id === car.id || o.isPlayer || Math.abs(o.x - car.x) > 90 || Math.abs(o.z - car.z) > 90) continue;
+        const f = this.laneFrame(e, o.x, o.z);
+        const u = (o.vx ?? 0) * f.tx + (o.vz ?? 0) * f.tz; // its speed along our lane (+ = our way)
+        const dh = o.heading - Math.atan2(f.tx, f.tz);
+        const c = Math.abs(Math.cos(dh)), sn = Math.abs(Math.sin(dh));
+        const extAlong = c * o.halfL + sn * o.halfW, extLat = sn * o.halfL + c * o.halfW;
+        const room = 0.15 + 0.03 * Math.max(0, -u); // (more room from things coming at it)
+        if (f.lat + extLat < L - car.halfW - room || f.lat - extLat > L + car.halfW + room) continue;
+        if (f.s + extAlong < me.s - car.halfL + 0.3) {
+          if (u > 1 && f.s > me.s - 15) { free = false; break; }
+          continue;
+        }
+        if (f.s - extAlong > merge + 20 + Math.max(0, -u) * T) continue;
+        // Someone going our way who's already past you (the car in front that went round first): follow it.
+        if (u > 1.5 && f.s - extAlong > you.s + pl.halfL) continue;
+        if (this.byId.get(o.id)?.passing) behindPasser = true;
+        free = false;
+        break;
       }
       if (!free) continue;
-      // Go: back off to a 6 m gap first (if there's room behind), then out (fully out before
-      // its nose reaches your back bumper), past and back in.
-      const gap = ahead - pl.halfL - car.halfL;
-      let back = Math.max(0, 6 - gap);
-      if (back > 0.2 && this.poseClear(car, car.x - Math.sin(h) * back, car.z - Math.cos(h) * back, h)) car.backT = back / 1.1;
-      else back = 0;
-      const sFrom = me.s - back;
-      const outAt = Math.max(sFrom + 4, you.s - pl.halfL - car.halfL - 0.5);
+      // Plan it: back up first if it must (as far as there's room behind), then out round you in a
+      // smooth S that has it clear of your back corner before its nose gets there, past you and back
+      // in. Dry-run the steering first: if it would clip you from here, it doesn't go, and asks the
+      // queue behind it to shuffle back and give it a run-up.
+      const h = car.heading;
+      let backMax = 0;
+      while (backMax < 8 && this.poseClear(car, car.x - Math.sin(h) * (backMax + 0.5), car.z - Math.cos(h) * (backMax + 0.5), h)) backMax += 0.5;
+      const outAt = you.s - pl.halfL - car.halfL + 0.4; // (its nose just past your back bumper)
+      const tail = corner ? this.routeAfter(car, e.id) : [];
+      let plan: [number, number][] | null = null, back = 0;
+      for (let b = 0; b <= backMax && !plan; b += 0.5) {
+        const x0 = car.x - Math.sin(h) * b, z0 = car.z - Math.cos(h) * b;
+        const f0 = this.laneFrame(e, x0, z0);
+        if (outAt - f0.s < 2.5) continue;
+        const pts: [number, number][] = [];
+        for (const k of [0.2, 0.4, 0.6, 0.8, 1]) pts.push([f0.s + (outAt - f0.s) * k, f0.lat + (L - f0.lat) * (1 - Math.cos(Math.PI * k)) / 2]);
+        pts.push([Math.min(pastYou, e.len), L]);
+        if (!corner) pts.push([merge, 0]);
+        if (this.dryRunPass(car, x0, z0, h, e, pts, you.s)) { plan = pts; back = b; }
+      }
+      if (!plan) {
+        // Stopped too close behind you to get out: the queue behind shuffles back to give it a run-up.
+        this.makeRoom(car);
+        car.passCd = 1;
+        return false;
+      }
+      if (back > 0) car.backT = back / 1.1;
       car.path.clear();
-      car.path.push(car.x, car.z, e.id);
-      for (const [s, lat] of [[(sFrom + outAt) / 2, L * 0.55], [outAt, L], [pastYou, L], [merge, 0]] as [number, number][]) {
+      car.path.push(car.x - Math.sin(h) * back, car.z - Math.cos(h) * back, e.id);
+      for (const [s, lat] of plan) {
         const q = lanePoint(e, s, lat);
         car.path.push(q.x, q.z, e.id);
       }
-      this.pushLaneRest(car, e, merge + 1);
+      if (!corner) this.pushLaneRest(car, e, merge + 1);
+      else for (const [x, z, tag] of tail) car.path.push(x, z, tag); // (the turn it was going to take, from out here)
+      car.passX = car.x;
+      car.passZ = car.z;
+      car.passT = 0;
       car.passing = true;
+      car.passPulled = pulled;
       car.waitT = 0;
       car.passCd = 8;
+      // The car behind it follows it round.
+      for (const c of this.cars) if (c !== car && c.blockedBy === car.id) c.convoyT = 8;
       return true;
+    }
+    // Waiting for the car in front to get round you first: look again very soon.
+    if (behindPasser) car.passCd = 0.5;
+    return false;
+  }
+
+  /** The points of the car's route after the stretch along lane `laneId` it's on now: [x, z, lane]. */
+  private routeAfter(car: AICar, laneId: number): [number, number, number][] {
+    const P = car.path.pts, tags = car.path.tags;
+    let i = Math.min(car.path.seg + 1, P.length);
+    while (i < P.length && tags[i] === laneId) i++;
+    const out: [number, number, number][] = [];
+    for (; i < P.length; i++) out.push([P[i].x, P[i].z, tags[i]]);
+    return out;
+  }
+
+  /**
+   * Would the car get round you along these lane points (s, lat on lane `e`), starting stopped at
+   * (x, z) facing h? A dry run of its own steering (as in updateCruise), from there until it's past
+   * you: no if it'd come within a whisker of you on the way.
+   */
+  private dryRunPass(car: AICar, x: number, z: number, h: number, e: GEdge, pts: [number, number][], youS: number) {
+    const pl = this.player;
+    if (!pl) return false;
+    const pf = new PathFollower();
+    pf.push(x, z, e.id);
+    for (const [s, lat] of pts) {
+      const q = lanePoint(e, s, lat);
+      pf.push(q.x, q.z, e.id);
+    }
+    const c: Steered = { x, z, heading: h, speed: 0, reverse: false };
+    const dt = 0.05;
+    let s = alongLane(e, x, z);
+    for (let t = 0; t < 12; t += dt) {
+      const tr = pf.track(c.x, c.z, 3 + c.speed * 0.45);
+      steerStep(c, tr.tx, tr.tz, s < youS - pl.halfL ? Math.min(car.cruise, PASS_CREEP) : car.cruise, 4.5, dt);
+      c.x += Math.sin(c.heading) * c.speed * dt;
+      c.z += Math.cos(c.heading) * c.speed * dt;
+      if (overlapDepth(c.x, c.z, c.heading, car.halfW + 0.2, car.halfL + 0.2, pl.x, pl.z, pl.heading, pl.halfW, pl.halfL) > 0) return false;
+      s = alongLane(e, c.x, c.z);
+      if (s - car.halfL > youS + pl.halfL) return true;
     }
     return false;
   }
 
-  /** Driving round you: once it's past, a toot (and now and then a word) as it cuts back in. */
-  private updatePassing(car: AICar) {
+  /**
+   * The car stuck right behind `car` (and the one behind that...) backs up a little, if there's room,
+   * and keeps back for a bit, so `car` gets the run-up it needs to drive round you.
+   */
+  private makeRoom(car: AICar) {
+    let front = car;
+    for (let k = 0; k < 4; k++) {
+      front.roomT = 6;
+      const next = this.cars.find((c) => c !== front && c.blockedBy === front.id && c.state === 'cruise' && c.speed < 0.3);
+      if (!next) return;
+      if (next.backT <= 0) next.backT = 2.5;
+      front = next;
+    }
+  }
+
+  /**
+   * Going round you, it's met someone coming the other way nose to nose (or got wedged on your
+   * corner): get back in. Already past you, it cuts in right away; its tail still behind yours, it
+   * backs up a little and gets back in the queue behind you, and tries again (soon, if it was only
+   * wedged). Right alongside you, it can only wait.
+   */
+  private abandonPass(car: AICar, wedged = false) {
+    const pl = this.player, e = EDGES[car.path.currentTag];
+    if (!pl || !e) return;
+    const me = this.laneFrame(e, car.x, car.z), you = this.laneFrame(e, pl.x, pl.z);
+    const past = me.s - car.halfL > you.s + pl.halfL + 0.5;
+    const before = me.s - car.halfL < you.s - pl.halfL - 0.3;
+    if (!past && !before) return;
+    car.passing = false;
+    car.passCd = wedged ? 0.5 : 6;
+    car.waitT = 0;
+    if (wedged) car.convoyT = 4; // (tries again as soon as it's backed up)
+    if (before) car.backT = wedged ? 2 : 1.6;
+    const s = before ? me.s - 1.5 : me.s;
+    car.path.clear();
+    car.path.push(car.x, car.z, e.id);
+    const q = lanePoint(e, Math.min(e.len, s + 5), 0);
+    car.path.push(q.x, q.z, e.id);
+    this.pushLaneRest(car, e, s + 6);
+  }
+
+  /**
+   * Driving round you: once it's past, a toot (and now and then a word) as it cuts back in. Hardly
+   * moved in two seconds (wedged on your corner: you'd moved, say)? It backs out and tries again.
+   */
+  private updatePassing(car: AICar, dt: number) {
     const pl = this.player;
     if (!pl) return;
+    car.passT += dt;
+    if (car.passT > 2) {
+      const moved = Math.hypot(car.x - car.passX, car.z - car.passZ);
+      car.passT = 0;
+      car.passX = car.x;
+      car.passZ = car.z;
+      if (moved < 0.6) {
+        this.abandonPass(car, true);
+        if (!car.passing) return;
+      }
+    }
     const fx = Math.sin(pl.heading), fz = Math.cos(pl.heading);
     if ((car.x - pl.x) * fx + (car.z - pl.z) * fz < pl.halfL + car.halfL) return; // not past yet
     car.passing = false;
@@ -1520,26 +1871,223 @@ export class Traffic {
       this.honk(car, rand(0.15, 0.3), rand(1, 1.2));
       car.honkCd = 4;
     }
-    if (car.sayCd <= 0 && Math.random() < TALK.honked) this.say(car, pick(CUT_IN_LINES), 'angry');
+    // (Double-parked? They say so.)
+    if (car.sayCd <= 0 && Math.random() < TALK.honked) this.say(car, pick(car.passPulled && Math.random() < 0.6 ? DP_LINES : CUT_IN_LINES), 'angry');
   }
 
   /**
-   * A motorbike in traffic. Stuck on its side of a one-way street (a
-   * double-parker, a car hugging that edge)? Switch to the other side. And it
-   * honks at anyone up ahead with their indicator or hazards on.
+   * A motorbike picks its line through the traffic, about four times a second. It looks at what's
+   * on its street from just behind it to 44 m ahead (queued and stopped cars, you, double-parkers,
+   * jams; traffic going its way at a fair lick is just traffic, and something coming the other way
+   * counts all the way from where it is to the bike), and tries lines 20 cm apart: kerb to kerb on a
+   * one-way street; its own lane, the centre line or (only with nothing coming for as far as it
+   * needs, and a gap to duck back into) the other lane on a two-way road. Each line scores how far it
+   * could ride along it, less how far it is from its usual line and from where it is now; it can
+   * only reach a line if the sidestep there is clear too, and it only changes line for a clearly
+   * better one. It filters at walking pace past mirrors, faster with more room.
    */
-  private updateBike(car: AICar, dt: number, blocked: Blocked, player: PlayerInfo) {
-    car.signalHonkCd -= dt;
-    const stuck = car.speed < 0.5 && blocked.gap < 3 && blocked.id !== -1 && blocked.id > PED_ID_BASE;
-    car.sideT = stuck ? car.sideT + dt : Math.min(0, car.sideT + dt);
+  private updateBikeLine(car: AICar, dt: number) {
+    car.planT -= dt;
+    if (car.planT > 0) return;
+    car.planT = 0.25;
     const e = EDGES[car.path.currentTag];
-    if (car.sideT > 1.2 && e && e.oneway && car.role === 'cruiser') {
-      car.sideT = -2; // (give the new side a go before switching back)
-      car.splitSide = car.splitSide === 1 ? -1 : 1;
-      car.path.clear();
-      car.path.push(car.x, car.z, e.id);
-      this.pushLaneRest(car, e, alongLane(e, car.x, car.z) + 3);
+    car.filterV = Infinity;
+    if (!e || e.wrongWay) return;
+    if (car.bikeLane !== e.id) { car.bikeLane = e.id; car.bikeL = NaN; }
+    const me = this.laneFrame(e, car.x, car.z);
+    const s0 = me.s, lat0 = me.lat, hw = car.halfW, hl = car.halfL;
+    const two = !e.oneway;
+    const c = -e.offset; // (the centre line of a two-way road)
+    const lo = two ? -(e.width - e.offset) + hw + 0.35 : -e.width / 2 + hw + 0.35;
+    const hi = two ? e.offset - hw - 0.35 : e.width / 2 - hw - 0.35;
+    if (hi < lo) return;
+    // What's on the street: [from, to] along it, [right, left] across it (and whether it's a motorbike
+    // coming the other way: see `meeting`).
+    const obs: { a: number; b: number; l: number; r: number; bike: boolean; fixed: boolean; coming: boolean }[] = [];
+    const pl = this.player;
+    let you: { s: number; lat: number } | null = null;
+    // Meeting something coming the other way down the middle of a two-way road (another bike
+    // filtering, a car going round something): both keep to their own side of the centre line.
+    let meeting = false;
+    for (const o of this.obstacles) {
+      if (o.id === car.id || o.id <= PED_ID_BASE || Math.abs(o.x - car.x) > 72 || Math.abs(o.z - car.z) > 72) continue;
+      const f = this.laneFrame(e, o.x, o.z);
+      const u = (o.vx ?? 0) * f.tx + (o.vz ?? 0) * f.tz;
+      if (u > 2.5) continue; // (moving along with the traffic)
+      // (Further for things coming the other way: they close in fast.)
+      if (f.s < s0 - 8 || f.s > s0 + (u < -1 ? 70 : 46) || f.lat < lo - 6 || f.lat > hi + 6) continue;
+      const dh = o.heading - Math.atan2(f.tx, f.tz);
+      const cs = Math.abs(Math.cos(dh)), sn = Math.abs(Math.sin(dh));
+      const ea = cs * o.halfL + sn * o.halfW, el = sn * o.halfL + cs * o.halfW;
+      if (f.lat - el > hi + hw + 0.3 || f.lat + el < lo - hw - 0.3) continue; // (off the road: in a bay)
+      // (Another bike coming the other way, even one stopped, squeezing through; a car only on the move.)
+      const bike = o.id > 0 && Math.cos(dh) < -0.5 && !!this.byId.get(o.id)?.type.bike;
+      const coming = u < -1 || (bike && u < -0.2);
+      if (two && (bike || u < -0.2) && Math.cos(dh) < -0.5 && f.s + ea > s0 - 2 && f.lat + el > c - 0.6) meeting = true;
+      obs.push({ a: coming ? Math.min(f.s - ea, s0 - 2) : f.s - ea, b: f.s + ea, r: f.lat - el, l: f.lat + el, bike, fixed: o.id <= -100, coming });
+      if (o.isPlayer) you = f;
     }
+    const M = 0.12;
+    // (Two bikes meeting pass mirror to mirror, each on its own side: see `meeting`.)
+    const Mb = 0.05;
+    // How far it can ride along line L (from its front), and the room beside it there. (`still`:
+    // counting only what's standing or going its way, not what's coming the other way.)
+    const free = (L: number, still = false) => {
+      let d = 44;
+      for (const o of obs) {
+        if (still && o.coming) continue;
+        const l = meeting && o.bike ? Math.min(o.l, c - Mb) : o.l, m = meeting && o.bike ? Mb : M;
+        if (o.b < s0 - hl || l < L - hw - m || o.r > L + hw + m) continue;
+        d = Math.min(d, Math.max(0, o.a - s0 - hl));
+      }
+      return d;
+    };
+    const lines: number[] = [];
+    for (let L = lo; L <= hi + 1e-6; L += 0.2) lines.push(L);
+    if (lat0 > lo && lat0 < hi) lines.push(lat0);
+    // (And the lines that just clear each thing, for the tight squeezes; meeting, its own side of the centre line.)
+    for (const o of obs) {
+      if (o.b < s0 - hl || o.a > s0 + 30) continue;
+      for (const L of [o.r - hw - M - 0.01, o.l + hw + M + 0.01]) if (L > lo && L < hi) lines.push(L);
+    }
+    if (meeting && c + hw + Mb > lo && c + hw + Mb < hi) lines.push(c + hw + Mb);
+    const fr = new Map<number, number>();
+    for (const L of lines) fr.set(L, free(L));
+    // Into the other lane only past something short, with a gap to duck back into after it, and
+    // only with nothing coming in that lane (not even something that would just miss it).
+    let backIn = Infinity;
+    if (two) {
+      let end = s0;
+      for (const o of obs.filter((o) => o.l > c && o.b > s0).sort((x, y) => x.a - y.a)) {
+        if (o.a > end + 8) break;
+        end = Math.max(end, o.b);
+      }
+      backIn = end - s0;
+    }
+    const oncoming = (L: number) => obs.some((o) => o.coming && o.b > s0 - hl && o.l > L - hw - 0.6 && o.r < L + hw + 0.6);
+    // Its own side blocked up ahead, and kept out of the other lane only by what's coming in it: it
+    // waits by the centre line, ready to go once that's gone by.
+    const base = clamp(this.bikeLat(car, e, s0), lo, hi);
+    const held = two && backIn <= 28 && free(base, true) < 30 && lines.some((L) => L + hw * 0.2 < c && oncoming(L) && free(L, true) >= backIn + 8);
+    const usual = held ? clamp(c + hw + 0.05, lo, hi) : base;
+    const cur = Number.isNaN(car.bikeL) ? base : car.bikeL;
+    // (You signalling: it goes round you on the other side.)
+    const sig = pl?.signal && you && you.s > s0 ? pl.signal : null;
+    const score = (L: number) => {
+      const d = fr.get(L) ?? free(L);
+      let pen = 0;
+      if (meeting && L - hw < c + Mb - 1e-6) return -Infinity;
+      if (two && L - hw < c) {
+        if (L + hw * 0.2 < c) {
+          if (backIn > 28 || d < backIn + 8 || oncoming(L)) return -Infinity;
+          pen = 6;
+        } else pen = 1;
+      }
+      if (sig && you && ((sig === 'L' && L > you.lat) || (sig === 'R' && L < you.lat))) pen += 4;
+      return Math.min(d, 40) - (held ? 3 : 2) * Math.abs(L - usual) - 0.5 * Math.abs(L - lat0) - pen;
+    };
+    // Reachable: every line on the way over is clear for the sidestep to it. Stopped close behind
+    // something, it can walk the bike a metre or two sideways instead, if nothing's beside it there.
+    const stopped = car.speed < 0.6;
+    const reachRide = (L: number) => {
+      for (const L2 of lines) {
+        if ((L2 - lat0) * (L2 - L) > 0) continue; // (not between here and there)
+        const dl = Math.abs(L2 - lat0);
+        if ((fr.get(L2) ?? 0) < 0.5 + 2 * Math.sqrt(Math.max(0, 2.6 * dl - dl * dl / 4))) return false;
+      }
+      return true;
+    };
+    const reachWalk = (L: number) => {
+      if (!stopped || Math.abs(L - lat0) > 1.8) return false;
+      for (const L2 of lines) if ((L2 - lat0) * (L2 - L) <= 0 && (fr.get(L2) ?? 0) < 0.2) return false;
+      return (fr.get(L) ?? 0) > 2;
+    };
+    const reach = (L: number) => reachRide(L) || reachWalk(L);
+    let best = cur, bestU = reach(cur) ? score(cur) : -Infinity;
+    const merging = s0 > e.len - 9 || s0 < 0;
+    if (!merging) {
+      for (const L of lines) {
+        const u = score(L);
+        if (u > bestU + 2.5 && reach(L)) { best = L; bestU = u; }
+      }
+    }
+    // How close it passes things on that line, over the next few metres: that's how fast it filters.
+    let room = Infinity;
+    for (const o of obs) {
+      if (o.b < s0 - hl || o.a > s0 + hl + 10) continue;
+      const gap = o.r >= best ? o.r - (best + hw) : best - hw - o.l;
+      if (gap > -0.05) room = Math.min(room, Math.max(0, gap));
+    }
+    // (At walking pace past mirrors: slow enough that its own margin, see gapAhead, still fits the gap.)
+    if (room < 1.2) car.filterV = Math.min(clamp(2 + 9 * (room - 0.1), 2, 40), Math.max(0.4, (room - 0.045) / 0.025));
+    // Something standing in the lane near the junction (a jam, a double-parker), just where it would
+    // ease back into the lane: it keeps to its line right up to the junction, and turns from there.
+    const left = e.len - s0;
+    const toEnd = left < 44 && (fr.get(best) ?? free(best)) >= left - hl - 0.5 &&
+      obs.some((o) => o.fixed && o.b > e.len - 12 && o.a < e.len && o.r < Math.max(best, 0) + hw + M && o.l > Math.min(best, 0) - hw - M);
+    // (The same line as before: just keep it going further along, when it's close to running out.
+    // Unless it's got stuck short of it, its nose to some car's corner: then it walks the bike over.)
+    const wedged = stopped && car.waitT > 1 && Math.abs(lat0 - best) > 0.15 && reachWalk(best);
+    const planned = car.bikeEnd >= (toEnd ? e.len - 0.5 : e.len - 9.5);
+    if (merging || (Math.abs(best - cur) < 0.05 && !wedged && (Number.isNaN(car.bikeL) || car.bikeEnd - s0 > 25 || planned))) return;
+    // Over to the new line (riding, or walking the bike there first), along it, then its usual line
+    // again for the rest of the street.
+    const walk = wedged || !reachRide(best);
+    const from = walk ? best : lat0;
+    const dl = Math.abs(best - from);
+    const side = Math.max(1.5, 0.5 + 2 * Math.sqrt(Math.max(0, 2.6 * dl - dl * dl / 4)), car.speed * 0.8);
+    const sEnd = toEnd ? e.len : Math.min(e.len - 9, s0 + 45);
+    if (sEnd - s0 < side + 1) return;
+    car.bikeL = best;
+    car.bikeEnd = sEnd;
+    car.paddleL = walk ? best : NaN;
+    const tail = this.routeAfter(car, e.id);
+    car.path.clear();
+    car.path.push(car.x, car.z, e.id);
+    for (const k of [0.35, 0.7, 1]) {
+      const q = lanePoint(e, s0 + side * k, from + (best - from) * (1 - Math.cos(Math.PI * k)) / 2);
+      car.path.push(q.x, q.z, e.id);
+    }
+    for (let ss = s0 + side + 6; ss < sEnd; ss += 6) {
+      const q = lanePoint(e, ss, best);
+      car.path.push(q.x, q.z, e.id);
+    }
+    const q = lanePoint(e, sEnd, best);
+    car.path.push(q.x, q.z, e.id);
+    if (!toEnd) for (const [x, z] of this.laneLine(car, e, sEnd + 3)) car.path.push(x, z, e.id);
+    for (const [x, z, tag] of tail) car.path.push(x, z, tag);
+  }
+
+  /**
+   * A stopped motorbike walking its bike sideways (feet down, about half a metre a second) to the
+   * line it's picked. True while it's doing that (it doesn't ride meanwhile).
+   */
+  private paddle(car: AICar, dt: number) {
+    const e = EDGES[car.path.currentTag];
+    if (!e) { car.paddleL = NaN; return false; }
+    const f = this.laneFrame(e, car.x, car.z);
+    const d = car.paddleL - f.lat;
+    if (Math.abs(d) < 0.03) { car.paddleL = NaN; return false; }
+    const step = Math.sign(d) * Math.min(Math.abs(d), 0.55 * dt);
+    const x = car.x + f.tz * step, z = car.z - f.tx * step;
+    const h = wrapAngle(car.heading + clamp(wrapAngle(Math.atan2(f.tx, f.tz) - car.heading), -0.6 * dt, 0.6 * dt));
+    if (!this.poseClear(car, x, z, h)) {
+      // Something's moved in beside it: forget it, and look again.
+      car.paddleL = NaN;
+      car.bikeL = NaN;
+      return false;
+    }
+    car.x = x;
+    car.z = z;
+    car.heading = h;
+    car.speed = 0;
+    car.braking = true;
+    return true;
+  }
+
+  /** A motorbike in traffic honks at anyone up ahead with their indicator or hazards on. (Its line: see updateBikeLine.) */
+  private updateBike(car: AICar, dt: number, player: PlayerInfo) {
+    car.signalHonkCd -= dt;
     if (car.signalHonkCd > 0 || car.role === 'wrongway') return;
     const fx = Math.sin(car.heading), fz = Math.cos(car.heading);
     const ahead = (x: number, z: number, h: number) => {
@@ -2085,7 +2633,7 @@ export class Traffic {
   private watchStuck(car: AICar, dt: number) {
     // (Parked, or pulling out of a bay, is sitting still on purpose. A snatcher
     // wedged trying to park, giving up and trying again on the spot, is stuck.)
-    const resting = car.state === 'parked' || car.state === 'leave-wait' || car.state === 'leave-out' || car.state === 'leave-back';
+    const resting = car.state === 'parked' || car.state === 'leave-wait' || car.state === 'leave-out' || car.state === 'leave-back' || car.state === 'dp-wait';
     if (resting || car.knockT > 0) { car.trail.length = 0; car.stuckT = 0; return; }
     // A breadcrumb every 2 s: stuck for as long as every one since then is within 3.5 m of here
     // (rocking back and forth, or circling a tight corner, isn't getting anywhere).
@@ -2384,6 +2932,188 @@ export class Traffic {
     }
   }
 
+  /**
+   * A double-parker whose driver is on the way back: hazards on till they're in, then the indicator
+   * toward the lane for a couple of blinks, and out as soon as there's a gap behind (or you flash
+   * it out). No gap for a while: it noses out slowly and makes one (the traffic stops for it).
+   */
+  private updateDpWait(car: AICar) {
+    car.speed = 0;
+    car.braking = false;
+    if (car.stateT < car.dpReady) return;
+    car.braking = true; // (in, foot on the brake)
+    const e = EDGES[car.dpLane];
+    if (car.dpSignalAt < 0) {
+      car.dpSignalAt = car.stateT;
+      car.hazard = false;
+      car.signal = car.dpSide > 0 ? 'R' : 'L';
+      if (car.dpTalk) this.say(car, pick(car.dpTalk === 'rude' ? DP_RUDE_LINES : DP_SORRY_LINES), car.dpTalk === 'rude' ? 'angry' : 'sorry');
+      return;
+    }
+    const waited = car.stateT - car.dpSignalAt;
+    if ((waited < 1.2 && !car.waved) || car.dpCd > 0) return;
+    const gap = this.dpGap(car, e);
+    if (gap === 'blocked' || (gap === 'busy' && waited < 8 && !car.waved)) return;
+    if (!this.planDpOut(car, e)) {
+      // Boxed in (someone's right on its bumper): look again in a moment. Out of sight, it gets out somehow.
+      car.dpCd = 1;
+      if (waited > 30 && this.outOfView(car)) car.vanish = true;
+      return;
+    }
+    car.dpNose = gap === 'busy';
+    car.state = 'dp-out';
+    car.stateT = 0;
+    car.waitT = 0;
+  }
+
+  /**
+   * Can double-parker `car` pull out now? 'blocked': something going by right beside it, where it
+   * would swing out; 'busy': traffic coming up behind it (or a wrong-way driver coming at it) that would have to
+   * brake for it; 'clear'. (Anything standing still in front of it is the way-out planner's business,
+   * and anything waiting behind it isn't in its way: it pulls out forwards.)
+   */
+  private dpGap(car: AICar, e: GEdge): 'clear' | 'busy' | 'blocked' {
+    const f = this.laneFrame(e, car.x, car.z);
+    // The band it swings through: from where it is out to the lane line.
+    const lo = Math.min(f.lat, 0) - car.halfW - 0.4, hi = Math.max(f.lat, 0) + car.halfW + 0.4;
+    const lh = Math.atan2(f.tx, f.tz);
+    let res: 'clear' | 'busy' | 'blocked' = 'clear';
+    for (const o of this.obstacles) {
+      if (o.id === car.id || o.id <= PED_ID_BASE) continue; // (it waits for people crossing on the way)
+      const dx = o.x - car.x, dz = o.z - car.z;
+      if (Math.abs(dx) > 45 || Math.abs(dz) > 45) continue;
+      const u = dx * f.tx + dz * f.tz, lat = f.lat + dx * f.tz - dz * f.tx;
+      const c = Math.abs(Math.cos(o.heading - lh)), sn = Math.abs(Math.sin(o.heading - lh));
+      const wl = sn * o.halfL + c * o.halfW, wu = c * o.halfL + sn * o.halfW;
+      if (lat + wl < lo || lat - wl > hi) continue;
+      const vu = (o.vx ?? 0) * f.tx + (o.vz ?? 0) * f.tz;
+      // (Standing still beside it, like someone double-parked opposite: the way-out planner's business too.)
+      if (u + wu > -car.halfL + 0.3 && u - wu < car.halfL + 0.3) {
+        if (Math.hypot(o.vx ?? 0, o.vz ?? 0) > 0.5) return 'blocked';
+        continue;
+      }
+      if (u < 0 && vu > 0.5 && -car.halfL - (u + wu) < vu * 3 + 5) res = 'busy';
+      else if (u > 0 && vu < -0.5 && u - wu - car.halfL < 25) res = 'busy';
+    }
+    return res;
+  }
+
+  /**
+   * The way out for double-parker `car`: a smooth swing from the kerb out onto the lane line,
+   * dry-run against everything standing still nearby (the car parked in front of it, a queue going
+   * round it). If it can't make it from where it is, it backs up a little first, if there's room;
+   * with someone double-parked right opposite, it goes straight on along the kerb past them first.
+   * False: no way out right now.
+   */
+  private planDpOut(car: AICar, e: GEdge) {
+    const h = car.heading;
+    const still = this.obstacles.filter((o) => o.id !== car.id && Math.abs(o.x - car.x) < 16 && Math.abs(o.z - car.z) < 16 && Math.hypot(o.vx ?? 0, o.vz ?? 0) < 0.5);
+    let room = 0;
+    while (room < 3.5 && this.poseClear(car, car.x - Math.sin(h) * (room + 0.5), car.z - Math.cos(h) * (room + 0.5), h)) room += 0.5;
+    const backMax = Math.max(0, room - 0.5); // (not right up to whoever's behind)
+    const lat0 = this.laneFrame(e, car.x, car.z).lat;
+    const runs = car.type.bike ? [5, 3.5] : [9, 7, 5.5];
+    for (let b = 0; b <= backMax; b += 0.5) for (const pre of [0, 5, 10]) {
+      const x0 = car.x - Math.sin(h) * b, z0 = car.z - Math.cos(h) * b;
+      const s0 = alongLane(e, x0, z0), s1 = s0 + pre;
+      for (const run of runs) {
+        const sEnd = Math.min(s1 + run, e.len - 1);
+        if (sEnd - s1 < 3) continue;
+        const pts: [number, number][] = pre > 0 ? [[s1, lat0]] : [];
+        for (const k of [0.2, 0.4, 0.6, 0.8, 1]) pts.push([s1 + (sEnd - s1) * k, (lat0 * (1 + Math.cos(Math.PI * k))) / 2]);
+        const on = Math.min(sEnd + 4, e.len);
+        pts.push([on, 0]);
+        if (!this.dryRunOut(car, x0, z0, h, e, pts, sEnd, still)) continue;
+        if (b > 0) car.backT = b / 1.1;
+        car.path.clear();
+        car.path.push(x0, z0, e.id);
+        for (const [s, lat] of pts) {
+          const q = lanePoint(e, s, lat);
+          car.path.push(q.x, q.z, e.id);
+        }
+        this.pushLaneRest(car, e, on + 1);
+        car.dpEnd = sEnd;
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Would `car`, starting stopped at (x, z) facing h, follow the lane points `pts` (s, lat on lane
+   * e) out to `sDone` m along it without touching any of `still`? A dry run of its own steering, as
+   * in updateDpOut.
+   */
+  private dryRunOut(car: AICar, x: number, z: number, h: number, e: GEdge, pts: [number, number][], sDone: number, still: readonly Obstacle[]) {
+    const pf = new PathFollower();
+    pf.push(x, z, e.id);
+    for (const [s, lat] of pts) {
+      const q = lanePoint(e, s, lat);
+      pf.push(q.x, q.z, e.id);
+    }
+    const c: Steered = { x, z, heading: h, speed: 0, reverse: false };
+    const hw = car.halfW + 0.12, hl = car.halfL + 0.12;
+    // (Something already closer than that, e.g. the car queued behind it: just don't get any closer.)
+    const start = still.map((o) => overlapDepth(x, z, h, hw, hl, o.x, o.z, o.heading, o.halfW, o.halfL));
+    const dt = 0.05, radius = car.type.bike ? 3 : 4.5, v = car.type.bike ? DP_OUT_V_BIKE : DP_OUT_V;
+    for (let t = 0; t < 14; t += dt) {
+      const tr = pf.track(c.x, c.z, 3 + c.speed * 0.45);
+      steerStep(c, tr.tx, tr.tz, v, radius, dt);
+      c.x += Math.sin(c.heading) * c.speed * dt;
+      c.z += Math.cos(c.heading) * c.speed * dt;
+      for (let i = 0; i < still.length; i++) {
+        const o = still[i];
+        const d = overlapDepth(c.x, c.z, c.heading, hw, hl, o.x, o.z, o.heading, o.halfW, o.halfL);
+        if (d > 0 && d > start[i] + 1e-3) return false;
+      }
+      if (alongLane(e, c.x, c.z) >= sDone) return true;
+    }
+    return false;
+  }
+
+  /** A double-parker pulling out into the lane: along its swing out, then it's ordinary traffic. */
+  private updateDpOut(car: AICar, dt: number) {
+    const e = EDGES[car.dpLane];
+    const tr = car.path.track(car.x, car.z, 3 + car.speed * 0.45);
+    const blocked = this.gapAhead(car, tr);
+    const v = Math.min(car.dpNose ? 1.2 : car.type.bike ? DP_OUT_V_BIKE : DP_OUT_V, this.limitForGap(car, blocked));
+    this.move(car, dt, tr, v, car.type.bike ? 3 : 4.5);
+    this.handleBlocked(car, dt, blocked);
+    const s = alongLane(e, car.x, car.z);
+    if (s >= car.dpEnd || car.path.currentTag !== e.id || car.stateT > 20) {
+      car.signal = null;
+      car.dpNose = false;
+      car.role = 'cruiser';
+      this.resumeCruise(car, e.id);
+    }
+  }
+
+  /** Pulling over to double-park: in to the kerb, stop, hazards on; then it's the game's (hooks.doubleParked). */
+  private updateDpIn(car: AICar, dt: number) {
+    const e = EDGES[car.dpLane];
+    const left = car.dpS - alongLane(e, car.x, car.z);
+    if (left <= 0.1) {
+      car.speed = 0;
+      car.braking = true;
+      if (car.hazard) return; // (stopped: the game takes it after this step)
+      car.signal = null;
+      car.hazard = !car.type.bike;
+      if (car.sayCd <= 0 && Math.hypot(car.x - this.playerX, car.z - this.playerZ) < 50) this.say(car, pick(DP_STOP_LINES), 'sorry');
+      this.dpParked.push(car);
+      return;
+    }
+    const tr = car.path.track(car.x, car.z, 3 + car.speed * 0.45);
+    const blocked = this.gapAhead(car, tr);
+    const v = Math.min(car.cruise, Math.sqrt(5 * left) + 0.3, this.limitForGap(car, blocked));
+    this.move(car, dt, tr, v, car.type.bike ? 3 : 4.5);
+    this.handleBlocked(car, dt, blocked);
+    if (car.waitT > 4 || car.stateT > 20) {
+      // Something's in the way: forget it and drive on.
+      car.signal = null;
+      this.resumeCruise(car, e.id);
+    }
+  }
+
   /** Re-join traffic along lane `laneId` from wherever the car is now. */
   private resumeCruise(car: AICar, laneId: number) {
     let e = EDGES[laneId];
@@ -2445,13 +3175,15 @@ export class Traffic {
       const r = c.mesh.root;
       r.position.set(c.px + (c.x - c.px) * alpha, 0, c.pz + (c.z - c.pz) * alpha);
       r.rotation.set(c.tiltPitch, lerpAngle(c.ph, c.heading, alpha), c.tiltRoll + c.lean);
-      if (c.mesh.rider) c.mesh.rider.visible = c.state !== 'parked';
+      // (Nobody in it yet: parked, or a double-parker whose driver is still on the way back.)
+      const empty = c.state === 'parked' || (c.state === 'dp-wait' && c.stateT < c.dpReady);
+      if (c.mesh.rider) c.mesh.rider.visible = !empty;
       for (const w of c.mesh.wheels) w.children[0].rotation.x = c.wheelRot;
       c.mesh.wheels[0].rotation.y = c.mesh.wheels[1].rotation.y = 0;
       const ind = blink && (c.signal !== null || c.hazard);
       setLights(c.mesh, {
-        head: c.honkT > 0 || c.flashT > 0 || (c.role === 'wrongway' && c.onWrong) ? (flash ? 4 : 0.2) : c.state === 'parked' ? 0 : 0.3,
-        brake: c.state !== 'parked' && c.braking,
+        head: c.honkT > 0 || c.flashT > 0 || (c.role === 'wrongway' && c.onWrong) ? (flash ? 4 : 0.2) : empty ? 0 : 0.3,
+        brake: !empty && c.braking,
         reverse: c.reverse || (c.state === 'leave-wait' && c.leaveReverse),
         left: ind && (c.hazard || c.signal === 'L'),
         right: ind && (c.hazard || c.signal === 'R'),

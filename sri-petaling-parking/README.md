@@ -52,7 +52,7 @@ the repo. `npm run build` here still builds the game on its own (served from `/`
 | C | Toggle chase / top-down camera |
 | R | Rear view: tap to switch on/off, hold to glance back |
 | Q / E | Left / right indicator (press again to cancel) |
-| H | Horn: sounds for as long as you hold it (tap for a short beep). Sends wrong-way drivers back, shoos bay savers, hurries slow drivers; pedestrians say sorry or scold you. Held, it counts as another honk every 0.9 s |
+| H | Horn: sounds for as long as you hold it (tap for a short beep). Sends wrong-way drivers back, shoos bay savers, gets double-parkers moving, hurries slow drivers; pedestrians say sorry or scold you. Held, it counts as another honk every 0.9 s |
 | F | Flash headlights: stopped = "go ahead" (people cross, a car pulls out of its bay); moving = "coming through" |
 | Esc | Pause |
 | G | Debug panel (live car tuning, colliders, fps) |
@@ -71,7 +71,7 @@ wait for a big one, and phone-zombies barely look. AI drivers stop for them (and
 person either says sorry and hurries across, or stops right there and scolds you. Bumping into someone costs −100.
 
 **Flashing (F):** the polite signal. Flash while stopped and people waiting at the kerb wave thanks and cross in front of
-you, and a car waiting to pull out of a bay goes straight away. Flash while moving and people step back or hurry
+you, and a car waiting to pull out of a bay (or a double-parker waiting to pull out) goes straight away. Flash while moving and people step back or hurry
 across (nobody stops to scold you, unlike the horn), and wrong-way drivers get the hint. Oncoming drivers sometimes flash back.
 
 **Banging into cars:** whatever you hit gets shoved away from you (harder hits push further and an off-centre hit
@@ -113,20 +113,44 @@ from behind you if it can, sits on your bumper if you dawdle, and when it's clos
 into the bay first or it's gone. Shooing one off is +50. How often: `savers` in `src/game/levels.ts` (25% of free bays
 on level 1 up to 50% on Nightmare); the people are in `src/game/savers.ts`.
 
-**Motorbikes:** 12 / 20 / 28 / 40 on levels 1-4, plus 0-6 bike snatchers. They lane-split: a bike rides along the
-left or right edge of a one-way street (switching sides when a double-parker is in the way) or down the middle of a
-wide two-way road (on a narrow one, bikes coming the other way couldn't do the same, so they keep to the lane), past the cars queuing in the lane, so in a jam they're the only thing moving. They honk at anyone up ahead
-with an indicator or hazards on (including you), park in the lane across the bay mouths (`bikeDoubleParkers`), ride the
-wrong way hugging the edge and argue back (it takes twice the honking to send one back), and bike snatchers take the
-free bays and stay parked there. Riders get the same mix of looks as the pedestrians. Tune with `bikes`, `bikeHunters`,
+**Double-parkers:** cars and motorbikes stopped in the lane with their hazards on, across the bay mouths, while the
+driver is in a shop. Honk at one (H, up to about 25 m in front of you; mashing the horn counts about once a second): a
+soft one's driver comes running after a honk or two, a stubborn one shouts back ("Sekejap je!") and holds out for 4-6
+honks. Traffic stuck behind one honks at it too, and that adds up. Then the driver says sorry (or grumbles), the hazards
+go off and the indicator goes on, and once there's a gap behind it pulls out and drives off as ordinary traffic; with no
+gap for 8 s it noses out slowly and the traffic lets it in. A parked motorbike's rider does the same. Getting one moved
+with your own horn is +30. They also leave on their own when they're done at the shop (after 0.4-1.6 times `dpStay`,
+150 s), and a new one turns up a few seconds later, so each level keeps its numbers: somewhere well away from you, or
+now and then, while you're driving, a car in front of you signals, pulls over and double-parks ("Sekejap je!"). Out of
+sight, one that leaves just goes. How stubborn: `dpStubborn` in `src/game/levels.ts` (15% of them on level 1 up to 50%
+on Nightmare). The drivers live in `src/game/game.ts` (`updateDoubleParkers`), the pulling out and in in
+`src/ai/traffic.ts` (`updateDpWait`, `planDpOut`, `pullOverToDoublePark`).
+
+**Motorbikes:** 12 / 20 / 28 / 40 on levels 1-4, plus 0-6 bike snatchers. They lane-split like real riders: about
+four times a second a bike looks at its street up to 44 m ahead (queued and stopped cars, you, double-parkers, jams,
+and anything coming the other way) and picks the best gap, trying lines 20 cm apart. On a one-way street that's
+anywhere from kerb to kerb: either edge, or the middle of a squeeze between two double-parkers. On a two-way road it's
+the centre line, between the queue and the oncoming cars, or out in the oncoming lane round a stopped car or a
+double-parker, but only with nothing coming in that lane: until whatever's coming has gone by, it waits by the centre
+line, ready to go. Two bikes meeting on the centre line each keep to their own half. A bike only changes line for a clearly better one, rides at a speed that suits the room it has
+(walking pace past mirrors, faster with more room), and when it's stopped right behind something it walks the bike
+sideways into the gap, feet down. So in a jam they're the only thing moving. They honk at anyone up ahead with an
+indicator or hazards on (including you), park in the lane across the bay mouths (`bikeDoubleParkers`), ride the wrong
+way hugging the edge and argue back (it takes twice the honking to send one back), and bike snatchers take the free
+bays and stay parked there. Riders get the same mix of looks as the pedestrians. Tune with `bikes`, `bikeHunters`,
 `bikeDoubleParkers`, `bikeWrongWay` in `src/game/levels.ts`; the bike model is `buildBikeMesh` in
-`src/vehicle/carMesh.ts`, the riding in `src/ai/traffic.ts` (`splitLat`, `updateBike`).
+`src/vehicle/carMesh.ts`, the riding in `src/ai/traffic.ts` (`updateBikeLine`, `paddle`).
 
 **Stopping in the road:** the car behind you gives a short toot now and then (every 4-10 s, not a constant blare). If
-it's waited a while (about 6 s, 4 on the hard levels, sooner for a tailgater) and the road beside you is clear (the
-oncoming lane on a two-way road, either side of a wide one-way street; nothing coming, nobody crossing, room to get back
-in before the junction), it backs off a little, drives round you and cuts back in just in front, sometimes with a toot
-and a remark. `tryPassing` in `src/ai/traffic.ts`.
+it's waited a while and the road beside you is clear, it drives round you and cuts back in just in front, sometimes
+with a toot and a remark. It waits about 6.5 s on level 1 and 4 s on the hard levels (3 s for a tailgater); if you've
+put your indicator on or pulled over to the kerb (double-parking, or waiting for a bay), only 2.5-4 s (1.5 s for a
+tailgater). Clear means nothing standing in the way on the line it'll take (the oncoming lane on a two-way road, either
+side of a wide one-way street), no oncoming car that would get there while it's out (it counts where that car will be,
+not where it is) and nobody crossing; the queue behind it doesn't count. If it's too close to swing out, it backs up
+first, and the cars behind shuffle back to give it room. Once one is round, the next follows a second or two later.
+Near a junction it still goes if it can get past you first, and turns from out there. If something comes the other way
+before it's alongside you, it tucks back in behind you and tries again later. `tryPassing` in `src/ai/traffic.ts`.
 
 **Tailgaters:** some drivers in the traffic are aggressive. If one ends up right behind you while you crawl along looking
 for a bay, it sits on your bumper and honks, flashes and shouts (and your stress goes up), more and more the longer you
@@ -227,7 +251,7 @@ traffic keeps flowing.
 | 1 Car feel | ✅ Rapier `DynamicRayCastVehicleController`, fixed 60 Hz physics, chase + top-down camera, lil-gui tuning panel |
 | 2 OSM map | ✅ Two whole commercial centres from OpenStreetMap, picked on a home screen: Sri Petaling and SS15 (roads, one-way rules, building footprints, ~95 / ~245 real restaurants, cafés and shops signposted on their own lots, mall tenants along the mall fronts); bays generated along shop fronts |
 | 3 Game loop | ✅ Bays, park detection, count-up clock with best times, states, scoring, HUD, minimap, one-way warning, instant retry |
-| 4 Chaos | ✅ Double-parkers (incl. one-car squeezes), lane-graph traffic that queues properly, aggressive tailgaters mixed into traffic (honk with rising impatience when stuck behind you, never follow you), parking thieves with indicators, cars leaving bays, wrong-way drivers you can honk back out, pedestrians crossing between parked cars |
+| 4 Chaos | ✅ Double-parkers (incl. one-car squeezes) that come and go, and signal and pull out when honked at; lane-graph traffic that queues properly and drives round you when you stop; motorbikes that find the gaps and lane-split; aggressive tailgaters mixed into traffic (honk with rising impatience when stuck behind you, never follow you), parking thieves with indicators, cars leaving bays, wrong-way drivers you can honk back out, pedestrians crossing between parked cars |
 | 5 Art | ⏳ Box cars, but shophouses with five-foot ways, signboards, mamak tables, 3 times of day |
 | 6 Sound | 🟡 Voices are real speech (Kokoro TTS, generated ahead of time in `tools/voices/`); engine, horns, crash and clicks are still synthesised with Web Audio. Swap those for real CC0 sounds later |
 | 7 Mobile | ❌ No touch controls yet |
@@ -254,7 +278,7 @@ scripts/landscape.ts   land cover, the drivable outline, trees... for one map (f
 
 **Easy things to tweak**
 
-- Level difficulty: `src/game/levels.ts` (free bays, double-parkers, snatchers, tailgaters, slow drivers, jams, aggression, pedestrians, time of day).
+- Level difficulty: `src/game/levels.ts` (free bays, double-parkers and how stubborn they are, snatchers, tailgaters, slow drivers, jams, aggression, pedestrians, time of day).
 - Real shop names: `node scripts/osm-pois.ts <map>` re-reads `data/<map>.osm` and rewrites
   `src/world/maps/<map>-pois.json` (name, Chinese name, kind, position; branch suffixes like "SS15" or
   "@ SS15 Courtyard" are trimmed for the signboard). Each business is signposted on the lot it's mapped in

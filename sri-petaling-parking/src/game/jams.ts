@@ -295,6 +295,12 @@ export class Jams {
     if (driveOff) this.events.cleared(jam);
   }
 
+  /** A driver stuck behind blocker `id` honked at it: its jam hurries up a little (much less than for your honk). */
+  hurry(id: number) {
+    const jam = this.active.find((j) => j.blockers.some((b) => b.obstacle.id === id));
+    if (jam && jam.t > 8) jam.t = Math.max(8, jam.t - 0.6);
+  }
+
   /** The player honked: a jam in front of them within 30 m hurries up a bit (and answers back). */
   honk(px: number, pz: number, heading: number) {
     const fx = Math.sin(heading), fz = Math.cos(heading);

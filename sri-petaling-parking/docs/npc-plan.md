@@ -1,0 +1,225 @@
+# Smarter NPC driving: findings and plan
+
+Status 2026-12-21: **plan only, no game code changed yet.** Covers four reported problems:
+
+1. Motorbikes don't lane-split, even with space in front of them.
+2. Motorbikes get stuck behind double-parked or stopped cars. They should squeeze past when there's room, or use
+   the other side of the road when nothing is coming.
+3. Honked double-parkers just disappear. They should signal and drive off.
+4. When you signal and double-park, the traffic behind you stays stuck. After a while it should go round you and cut
+   in front.
+
+## How it was checked
+
+Each problem was set up in the headless simulation that `npm test` uses: the real `Game` and `Traffic` code with
+Rapier, no rendering. The runs used Sri Petaling and SS15 with level 3 (Dinner Rush) settings and measured what the
+NPCs did.
+
+| | Situation | What happened |
+|---|---|---|
+| A | A bike comes up behind you, stopped mid-block with 3 cars queued behind you, on a two-way road | It stood still 15 of 20 s behind the last car and never passed, on both maps. On a one-way street it passed fine. |
+| B | A bike behind one stopped car on a two-way road, nothing coming | It stood still 14.5 of 20 s and never went round. |
+| E | A bike reaches a jam (a broken-down car) | Two-way road: it stood still 19 of 25 s. One-way street: it got through. |
+| C | 2 minutes of level 3 with you idle | 27 of 114 double-parkers were deleted on the spot. In a 3-minute run, 28 of the 30 deletions were set off by a **motorbike** stuck behind a double-parker on a one-way street. |
+| D | You stop at the kerb with your indicator on, on a two-way road | With 1 car behind you, it went round after 4 s. **With 3 cars behind you, none went round in 40 s** (12 honks). |
+| F | The same on a narrow (5 m) one-way street | 0 of 3 went round in 40 s. |
+
+## Why it happens
+
+### 1. Bikes don't lane-split
+
+Bikes don't look for gaps. Each lane gives them one fixed line to ride (`splitLat` and `bikeLat` in
+`src/ai/traffic.ts`):
+
+- **One-way street:** along the left or right edge, ±1.75 m from the middle on a 5 m street and ±2.2 m on wider ones.
+- **Two-way road:** down the middle only if the road is at least 7.8 m wide; otherwise **in the lane, like a car**.
+  Most two-way roads are 6.5-6.6 m wide, so bikes ride like cars on 90% of Sri Petaling's two-way roads and on all of
+  SS15's and Hartamas's. There they queue behind cars.
+- **The last 12 m before every junction:** bikes ease back into the lane, so they queue there too. Jams start 8-14 m
+  before a junction, exactly in that stretch.
+
+### 2. Bikes stuck behind double-parkers and stopped cars
+
+- A bike's only escape is `updateBike` switching to the other edge after 1.2 s stuck. That only happens on one-way
+  streets and only for ordinary bikes: bike snatchers never switch.
+- Double-parkers often stand directly opposite each other: on purpose (the "one-car squeeze", a 35% chance for each
+  new one on a street 6 m or wider) and by chance elsewhere. Both edges are then blocked and the only gap is the
+  middle, where the cars go. The bike flips
+  sides every ~3 s and honks, and after 12 s the double-parker is deleted (problem 3). Traced cases: bikes at lat
+  ±2.2 / ±1.7 with double-parkers at ±2.9 / ±2.1 on both sides.
+- Bikes never overtake. `tryPassing` (going round a stopped vehicle on the other side of the road) is for cars only,
+  and only for going round *you*.
+
+### 3. Double-parkers vanish
+
+- A double-parker is a static prop (a mesh and a collider) in `src/game/game.ts`, not a driver. When an AI vehicle has
+  waited 12 s behind one, `handleBlocked` calls `doubleParkerGivesUp`, and `removeDoubleParker` deletes the mesh and
+  collider at once.
+- Your own honk does nothing to a double-parker: `playerHonk` only handles bay savers, wrong-way drivers, slow
+  drivers, pedestrians and jams.
+- Jam blockers fall in the same id range (below −100), so drivers stuck in a jam also call `doubleParkerGivesUp`,
+  which does nothing for them. They also shout the double-parker lines ("Siapa park sini?!") at a lorry or an
+  accident.
+
+### 4. Traffic stuck behind you when you double-park
+
+- `tryPassing` exists. After waiting 3-8 s (depending on the level; 2.4-3.8 s for tailgaters), the car right behind
+  you goes round if the road beside you is clear.
+- **The bug:** its "is the road beside you clear?" check covers everything from 8 m behind the car to 30 m past you,
+  within about 3.4 m sideways of its overtaking line. That includes **the car queued right behind it**, 4.7-5.3 m
+  back in the same lane. So with two or more cars behind you, the first car never goes. The cars further back only
+  ever wait for the car in front of them, never for you, so they never try.
+- It ignores your indicator.
+- It needs about 17 m of road between your front bumper and the junction (to get past you and cut back in), so if
+  you stop near a corner, nobody goes.
+- It looks at where oncoming cars are now, not where they'll be, so a car that did go round could meet one head-on.
+
+## The plan
+
+The smallest fix with the biggest effect comes first. Every phase ends with the whole test suite green on all three
+maps.
+
+### Phase 1: getting round you (problem 4). Small
+
+1. **Fix the clear-road check** in `tryPassing`. It ignores the queue behind (vehicles in its own lane, behind it).
+   It still waits for anything ahead on its overtaking line, a bike filtering up behind it on that side, and anyone
+   already going round.
+2. **Predict oncoming traffic.** A car coming the other way counts where it will be during the overtake (its speed
+   times the ~5 s an overtake takes), not where it is now.
+3. **Read your indicator.** If you stop with your indicator on toward the kerb, or stop hugging the kerb by the bay
+   mouths, the cars behind take it as "double-parking" or "waiting for a bay". They wait 2.5-4 s (tailgaters ~1.5 s)
+   instead of 3-8 s, toot, go round and cut in front, now and then with a remark.
+4. **Convoy.** Once the first car is round, the next one goes 1-2 s later if the road beside you is still clear. It
+   doesn't start its own wait from zero.
+5. **Near a corner.** If there's no room to cut back in before the junction, a car may still go round if it can get
+   past you before the junction. It then takes its turn from the overtaking line.
+6. **Tuck back in.** If an oncoming car turns up before the overtaking car is alongside you, it gets back in behind
+   you and tries again later, instead of meeting the oncoming car head-on.
+
+### Phase 2: motorbikes that look for gaps (problems 1 and 2). The big one
+
+The fixed lines go. In their place, a small gap-finder runs about four times a second for every bike:
+
+1. **See the street.** It looks at everything from 4 m behind the bike to 40 m ahead in its street: queued and
+   stopped cars, you, double-parkers, jam blockers and pedestrians. For each, it notes which stretch of the street it
+   covers and how far across. An oncoming vehicle counts where the bike would meet it.
+2. **Try every line.** It tries lines across the whole street every 20 cm: kerb to kerb on a one-way street; the own
+   lane, the centre line and the oncoming lane on a two-way road. Each line gets a score:
+   - how far the bike can ride along it (more is better);
+   - how far it is from the bike's usual line, and how far the bike has to move over to reach it (it can only move
+     over if the sidestep itself is clear);
+   - a penalty for the oncoming lane.
+   The bike only changes line when the new one is clearly better, so it doesn't weave.
+3. **Ride it at gap speed.** It goes at walking pace past mirrors and up to ~20 km/h with room. At a crawl it keeps
+   about 10 cm from the cars beside it (20 cm at speed, as now), like a real rider.
+4. **Rules of the road:**
+   - **One-way streets:** any gap: either edge, or the middle of a squeeze.
+   - **Two-way roads:** along the centre line between the queue and the oncoming cars. That fits on the 6.5-6.6 m
+     roads, with about 0.4-0.5 m to spare each side. Into the oncoming lane only when nothing is coming for the
+     whole stretch it needs, and back to the centre line when something comes.
+   - **Two bikes meeting on a centre line:** each keeps to its own half. A bike doesn't start down the centre line
+     while another is coming the other way down it.
+   - **Junctions:** a bike filters up the side of the queue and nips in front of the first car when the junction is
+     clear and its nose is already ahead of the car's, instead of easing back into the queue 12 m out. (This could be
+     its own step, 2b.)
+   - **Your indicator:** a bike passes you on the side you're not signalling toward, and still honks at it.
+   - **Who does it:** ordinary bikes and bike snatchers. Wrong-way riders keep hugging their edge (that's the joke).
+5. **Nowhere to go?** A stuck bike waits and toots, but it no longer makes a double-parker disappear (see Phase 3).
+
+Expected result: bikes get through queues, squeezes and jams, and most of the "double-parker gives up" calls go away,
+because nearly all of them came from stuck bikes.
+
+### Phase 3: double-parkers that signal and drive off (problem 3). Medium
+
+1. **They have a driver.** Each double-parker has a driver who notices honking. Honks from stuck AI vehicles and your
+   honks (within ~25 m in front of you) add up. Soft ones move after 1-2 of your honks, stubborn ones ("kebal") after
+   4-6.
+2. **Pulling out, like a real driver:**
+   - a "Sorry, sorry!" from the car (an existing recording);
+   - hazards off and the indicator on toward the lane, for a couple of blinks;
+   - it waits for a gap behind, pulls out into the lane and drives off as ordinary traffic;
+   - if no gap comes in ~8 s, it noses out slowly and the traffic behind lets it in (they stop for a nose in their
+     way, as they already do for anything in their lane).
+   A parked motorbike's rider does the same. Under the hood, at that moment the static car (mesh and collider) is
+   swapped for an AI car with the same model, colour and position. It gets two new states, waiting to pull out and
+   pulling out, much like the cars leaving bays today.
+3. **They also leave by themselves.** Each one stays 1-4 minutes. Out of your sight it just goes; near you it pulls
+   out as above.
+4. **New ones arrive** to keep each level's count: now and then a car in front of you slows down, puts its hazards on
+   and stops by the bay mouths ("Eh, double park pulak!").
+5. **Popups:** "The double-parker's driver came running: it's moving off". Optionally +30 when your honking did it,
+   like shooing a bay saver (your call, see below).
+6. **Jams:** jam blockers stop going through the double-parker code. An AI honk at a jam hurries it a little, the way
+   yours does, and the drivers stuck in it say jam lines, not double-parker lines.
+
+### Phase 4: extras (brainstorm, pick any)
+
+- **Cars go round other stopped things on two-way roads** when the oncoming lane is clear: a car waiting to chop a
+  bay, or a slow driver stopped to peer at the shops. Jams too? Then a jam would trickle instead of locking the
+  street solid, so it would need a per-level knob or stay as it is.
+- **Courtesy and rudeness:** some drivers flash to let a double-parker or a car leaving a bay pull out; tailgaters
+  close the gap instead.
+- **Turning bikes:** a bike that's turning left at the junction filters up on the left, and on the right when
+  turning right.
+- **Drivers come back from the shop:** before a double-parker pulls out, its driver walks out of a shop along the
+  five-foot way and gets in.
+
+## Where the changes go
+
+| File | What changes |
+|---|---|
+| `src/ai/traffic.ts` | The overtaking fixes (Phase 1); the bike gap-finder (Phase 2), possibly in its own file such as `src/ai/gaps.ts`, with the street-frame helper shared with overtaking; the new pulling-out states and AI-car swap for double-parkers (Phase 3). |
+| `src/game/game.ts` | Double-parkers' drivers, honk pressure from your horn, leaving and arriving, popups. |
+| `src/game/levels.ts` | New knobs: how stubborn double-parkers are, how long they stay, how soon traffic goes round you. |
+| `src/game/lines.ts` | No new lines: it reuses lines that already have recordings (see Constraints). |
+| `scripts/smoke-test.ts` | The new tests below. |
+| `README.md` | The Motorbikes, Stopping in the road and double-parker sections, to match. |
+
+## New tests (`scripts/smoke-test.ts`, all three maps)
+
+- A bike goes through a double-parker squeeze on a one-way street via the middle, touching nobody, and the
+  double-parkers stay where they are.
+- A bike gets past a stopped queue on a two-way road along the centre line, with oncoming cars about.
+- A bike goes round a single stopped car through the empty oncoming lane, and doesn't pull into the oncoming lane
+  with a car coming.
+- A bike gets through a jam on a two-way road.
+- Two bikes meeting on a centre line both get through without touching.
+- A bike snatcher filters too.
+- A honked double-parker turns its hazards off, signals, pulls out and drives off. It's never deleted on the spot,
+  and nothing overlaps.
+- Your honk: a double-parker in front of you moves after a few honks.
+- You stop at the kerb with the indicator on and 3 cars behind you:
+  - two-way road, clear: all 3 go round within ~25 s;
+  - two-way road, steady oncoming traffic: none pulls out into it;
+  - narrow one-way street: they go round on the open side.
+- With your indicator on, the first car goes round sooner than without it.
+- Kept as they are: "AI cars never overlap"; "no car stuck in the same spot for 2 minutes" on Nightmare; double-parker
+  counts near each level's numbers; the rest of the suite (today: 430 checks on the three maps, all passing, about
+  8 minutes).
+
+After the tests, a look in the browser: screenshots of a bike in a squeeze and a double-parker pulling out.
+
+## Risks
+
+- **Head-on lock-ups.** More vehicles in the oncoming lane and on the centre line could meet nose to nose. This is
+  kept in check by predicting oncoming traffic, the own-half rule for bikes, tucking back in, and the gridlock tests
+  on Nightmare.
+- **Double-parkers waiting forever** to pull out on busy Nightmare streets: the nose-out rule handles it.
+- **Speed.** About 40 bikes × 4 times a second × ~30 nearby things × ~30 lines is small next to the physics, but
+  Nightmare gets timed before and after.
+
+## Constraints
+
+New spoken lines can't be recorded from the cloud sandbox: the voice tool (`tools/voices`) downloads its Kokoro model
+from Hugging Face, and this environment's network doesn't allow that. The plan reuses lines that already have
+recordings. New lines would need `node make-voices.ts` run on your own machine, or huggingface.co allowed in this
+environment.
+
+## Decisions for you
+
+1. **Should cars also go round jams** on two-way roads when the oncoming lane is clear? Suggestion: no, jams stay
+   solid for cars (they're there to block you); bikes get through.
+2. **Points for honking a double-parker away** (+30)? Suggestion: yes, a small bonus.
+3. **Should double-parkers come and go during a round** (Phase 3, steps 3 and 4), or only leave when honked?
+   Suggestion: come and go; it keeps the streets alive.
+4. **Bikes in the oncoming lane:** realistic, but chaotic. Suggestion: yes, only with a clear stretch ahead.

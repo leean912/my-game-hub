@@ -10,6 +10,7 @@ import { BayMarkers } from './world/bayMarkers.ts';
 import { MAP_DEF, setMap } from './world/mapData.ts';
 import { MAPS, mapById } from './world/maps.ts';
 import { loadSceneryModels } from './world/sceneryModels.ts';
+import { loadVehicleModels } from './vehicle/vehicleGeo.ts';
 import { Game } from './game/game.ts';
 import { PlayerCar } from './vehicle/playerCar.ts';
 import { LEVELS } from './game/levels.ts';
@@ -56,8 +57,12 @@ async function boot() {
   } catch { /* ignore */ }
   app.innerHTML = `<div class="overlay"><h2>Loading ${mapById(startMap)!.name}…</h2></div>`;
 
-  // Physics, and the scenery models (trees, street lights: anything that fails to load gets a simple stand-in).
-  const [R] = await Promise.all([initRapier(), loadSceneryModels(`${import.meta.env.BASE_URL}models/scenery/`)]);
+  // Physics, the scenery models (trees, street lights) and the vehicles: anything that fails to load gets a simple stand-in.
+  const [R] = await Promise.all([
+    initRapier(),
+    loadSceneryModels(`${import.meta.env.BASE_URL}models/scenery/`),
+    loadVehicleModels(`${import.meta.env.BASE_URL}models/vehicles.bin`),
+  ]);
   app.innerHTML = '';
   loadSavedCarParams();
 
@@ -82,6 +87,7 @@ async function boot() {
   try { sfx.muted = localStorage.getItem('spp-muted') === '1'; } catch { /* ignore */ }
 
   const camRight = new THREE.Vector3();
+  const camPos = new THREE.Vector3();
   const spatial = (x: number, z: number) => {
     const p = game.player.object.position;
     const d = Math.hypot(x - p.x, z - p.z);
@@ -145,7 +151,7 @@ async function boot() {
     game = new Game(physics, scene, events);
     world.setTimeOfDay('noon');
     game.loadLevel(1, false); // busy street behind the menu
-    if (import.meta.env.DEV) Object.assign(window, { game, scene, world });
+    if (import.meta.env.DEV) Object.assign(window, { game, scene, world, renderer, rig });
     try { localStorage.setItem(MAP_KEY, mapId); } catch { /* ignore */ }
   };
   const destroySession = () => {
@@ -328,6 +334,8 @@ async function boot() {
     const active = game.state === 'playing' || game.state === 'countdown';
     markers.update(game.bays, game.nearestFree, t.x, t.z, time, active && rig.mode === 'top');
     rig.update(dt, t);
+    // After dark: the glow of every lamp, and the light the headlights throw on the road.
+    world.lights(rig.camera.getWorldPosition(camPos), (n) => game.lamps(n));
     bubbles.update(game.speakers(alpha), rig.camera, game.state !== 'menu');
     sfx.engine(t.speed, game.player.throttle, active, game.player.slipSpeed());
     // Indicator tick-tock, in time with the blinking lamp.

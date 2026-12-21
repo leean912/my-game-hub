@@ -2,8 +2,9 @@ import * as THREE from 'three';
 import type RAPIER from '@dimforge/rapier3d-compat';
 import type { Physics } from '../core/physics.ts';
 import { clamp, forwardFromQuat, headingFromQuat, quatFromHeading, upFromQuat } from '../core/math.ts';
-import { CAR_TYPES, CLEARANCE } from './carTypes.ts';
-import { buildCarMesh, setLights, type CarMesh } from './carMesh.ts';
+import { CAR_TYPES } from './carTypes.ts';
+import { VEHICLE_NIGHT, buildCarMesh, setLights, type CarMesh } from './carMesh.ts';
+import { vehicleGeo } from './vehicleGeo.ts';
 
 /**
  * Live-tunable driving values (see the debug panel, key G).
@@ -49,6 +50,9 @@ const HALF_BASE = 1.25;
 /** Distance from chassis centre down to the road at rest; used to place the mesh. */
 const RIDE = 0.74;
 const FLASH_TIME = 0.5;
+/** The headlights' beam after dark (dipped), and flashed. */
+const LOW_BEAM = 55;
+const FLASH_BEAM = 200;
 
 let glareTex: THREE.Texture | null = null;
 /** Soft round glow for the headlight flash. */
@@ -98,6 +102,8 @@ export class PlayerCar {
   flashT = 0;
   private beam: THREE.SpotLight;
   private glare: THREE.Sprite[] = [];
+  /** Where the model's axles are at rest (the wheels bounce from there). */
+  private hubY: number;
 
   private prevPos = new THREE.Vector3();
   private currPos = new THREE.Vector3();
@@ -145,20 +151,21 @@ export class PlayerCar {
     this.mesh = buildCarMesh(this.type, color);
     this.mesh.root.position.y = -RIDE;
     this.object.add(this.mesh.root);
+    this.hubY = vehicleGeo(this.type).hubY;
 
-    // Headlight flash: a real beam that lights up the road ahead, plus glare
-    // on the lamps for anyone looking at the car from the front. The light is
-    // always in the scene (just at zero) so flashing never recompiles shaders.
-    const T = this.type;
-    const ly = CLEARANCE + T.bodyH * 0.62, fz = T.length / 2;
+    // Headlights: a real beam that lights up the road ahead (dipped after dark, full when
+    // flashed), plus glare on the lamps for anyone looking at the car from the front. The
+    // light is always in the scene (just at zero) so switching it never recompiles shaders.
+    const lamps = this.mesh.spots.head;
+    const ly = lamps.reduce((a, p) => a + p.y, 0) / lamps.length, fz = Math.max(...lamps.map((p) => p.z));
     this.beam = new THREE.SpotLight(0xfff2d6, 0, 60, 0.5, 0.5, 1.3);
     this.beam.position.set(0, ly, fz);
     this.beam.target.position.set(0, 0, fz + 18);
     this.mesh.root.add(this.beam, this.beam.target);
     const glareMat = new THREE.SpriteMaterial({ map: glareTexture(), color: 0xfff6e0, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true });
-    for (const x of [T.width * 0.3, -T.width * 0.3]) {
+    for (const p of lamps) {
       const g = new THREE.Sprite(glareMat);
-      g.position.set(x, ly, fz + 0.08);
+      g.position.set(p.x, p.y, p.z + 0.08);
       g.scale.setScalar(0);
       this.glare.push(g);
       this.mesh.root.add(g);
@@ -324,17 +331,14 @@ export class PlayerCar {
   syncVisual(alpha: number, time: number) {
     this.object.position.lerpVectors(this.prevPos, this.currPos, alpha);
     this.object.quaternion.slerpQuaternions(this.prevQuat, this.currQuat, alpha);
-    for (let i = 0; i < 4; i++) {
-      const pivot = this.mesh.wheels[i];
-      const susp = this.vehicle.wheelSuspensionLength(i) ?? carParams.suspensionRest;
-      pivot.position.y = CONN_Y - susp + RIDE;
-      pivot.rotation.y = i < 2 ? this.steer : 0;
-      pivot.children[0].rotation.x = this.wheelSpin[i];
-    }
+    // Each wheel up and down on its spring (from where the model has it), the front ones steering.
+    const b = [0, 1, 2, 3].map((i) => CONN_Y - (this.vehicle.wheelSuspensionLength(i) ?? carParams.suspensionRest) + RIDE - this.hubY);
+    this.mesh.mat.bounce(b[0], b[1], b[2], b[3]);
+    this.mesh.mat.wheels(this.wheelSpin[0], this.steer);
     const lit = PlayerCar.blinkOn(time);
     const flash = this.flashOn;
-    this.beam.intensity = flash ? 200 : 0;
-    for (const g of this.glare) g.scale.setScalar(flash ? 1.7 : 0);
+    this.beam.intensity = flash ? FLASH_BEAM : VEHICLE_NIGHT.on ? LOW_BEAM : 0;
+    for (const g of this.glare) g.scale.setScalar(flash ? 1.7 : VEHICLE_NIGHT.on ? 0.9 : 0);
     setLights(this.mesh, {
       head: flash ? 7 : 0.4,
       brake: this.braking,

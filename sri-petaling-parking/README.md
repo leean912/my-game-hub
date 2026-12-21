@@ -18,6 +18,35 @@ then run `node scripts/osm-to-level.ts <map>`, `node scripts/osm-pois.ts <map>` 
 (`<map>` = `sri-petaling`, `ss15` or `hartamas`; writes `src/world/maps/<map>.json`, `<map>-pois.json` and
 `<map>-land.json`). OpenStreetMap keeps changing, so a fresh download can give a slightly different map than the
 committed one. After changing a map (or the bays), re-run `landscape.ts` for it so the kerbs follow.
+
+The vehicles are packed from their Polyfork GLBs (not in git either) into `public/models/vehicles.bin` +
+`src/vehicle/vehicles.json`. To rebuild the pack:
+
+```bash
+mkdir -p data/vehicles
+for s in compact-hatchback-386417 \
+  small-hatchback-car-7e8ab3 \
+  saloon-car-06e7d9 \
+  family-minivan-924de0 \
+  family-crossover-suv-42027f \
+  black-hire-minivan-7994f2 \
+  city-taxi-eefa91 \
+  suburban-pickup-truck-d15ea2 \
+  kei-van-211ed5 \
+  delivery-van-84f155 \
+  delivery-moped-1aa2ce \
+  rental-scooter-031ee2 \
+  delivery-truck-a9537e \
+  box-delivery-truck-4b4d0a \
+  garbage-truck-a7ffbf \
+  box-truck-7ac56a \
+  concrete-mixer-truck-4a8d94 \
+  container-truck-c88f08 \
+  low-floor-city-bus-c64301; do
+  curl -o "data/vehicles/${s%-*}.glb" "https://polyfork.dev/dl/$s.glb"
+done
+node scripts/pack-vehicles.ts
+```
 Park as fast as you can (the clock counts up from 0:00) while you deal with double-parkers, honkers, parking thieves and pedestrians crossing between the parked cars.
 
 ## Run it
@@ -230,6 +259,48 @@ trees, brown bark), [Palm Tree](https://polyfork.dev/asset/palm-tree-a307da),
 you; further off (and if a model fails to load) each is a few simple faceted shapes (`Scenery` in
 `src/world/landscape.ts`, loading in `src/world/sceneryModels.ts`).
 
+**Vehicles** are Polyfork models too (CC BY 4.0, credited below), 19 kinds: the streets get the Malaysian mix (Myvis,
+sedans, Axias, MPVs, SUVs, black Alphards, red taxis, small vans; pickups and delivery vans in the traffic and among
+the double-parkers; kapcais and scooters), the lorries unloading in jams are box lorries of two kinds, and the
+motorways get lorries of every size, cement mixers, container lorries, rubbish trucks and buses (in the left lane).
+`scripts/pack-vehicles.ts` scales each model to its size in the game (`src/vehicle/carTypes.ts`: colliders, gaps and
+bays go by these), cuts out its head lamps, tail lamps and indicators so they light up, brake and blink (adding amber
+indicators and white reversing lamps where a model has none), keeps its wheels apart so they turn and steer, and packs
+the lot into one 584 KB file (the GLBs are 6 MB). Each vehicle is then one mesh and one draw call: its paint, lamps
+and wheels are all done in one shader (`VehicleMaterial` in `src/vehicle/vehicleGeo.ts`). Vehicles within 110 m of you
+are models (casting shadows within 50 m), further off they're the old box cars; the cars in the bays, the car parks and
+on the motorway are instanced, one draw call per kind (`ParkedInstances` in `src/vehicle/carMesh.ts`). If the pack
+fails to load, every vehicle is a box car. `/tools/vehicle-viewer.html` on the dev server shows them all, by day and night.
+
+| Model | In the game |
+|---|---|
+| [Compact Hatchback](https://polyfork.dev/asset/compact-hatchback-386417) | kompak (a Kancil / Axia) |
+| [Small Hatchback Car](https://polyfork.dev/asset/small-hatchback-car-7e8ab3) | hatchback (a Myvi), and your car (yellow) |
+| [Saloon Car](https://polyfork.dev/asset/saloon-car-06e7d9) | sedan |
+| [Family Minivan](https://polyfork.dev/asset/family-minivan-924de0) | MPV |
+| [Family Crossover SUV](https://polyfork.dev/asset/family-crossover-suv-42027f) | SUV (Malaysian number plates) |
+| [Black Hire Minivan](https://polyfork.dev/asset/black-hire-minivan-7994f2) | the big black luxury MPV (an Alphard / Vellfire); some white or silver |
+| [City Taxi](https://polyfork.dev/asset/city-taxi-eefa91) | red budget taxi (the green stripe repainted white) |
+| [Suburban Pickup Truck](https://polyfork.dev/asset/suburban-pickup-truck-d15ea2) | double-cab pickup (traffic, double-parking, the motorway: too long for a bay) |
+| [Kei Van](https://polyfork.dev/asset/kei-van-211ed5) | small box van (a Gran Max; black number plates) |
+| [Delivery Van](https://polyfork.dev/asset/delivery-van-84f155) | high-roof delivery van (traffic, the double-parkers, the motorway) |
+| [Delivery Moped](https://polyfork.dev/asset/delivery-moped-1aa2ce) | kapcai, with or without its food box (the rider is the game's own) |
+| [Rental Scooter](https://polyfork.dev/asset/rental-scooter-031ee2) | scooter, with or without its top box |
+| [Delivery Truck](https://polyfork.dev/asset/delivery-truck-a9537e) | small lorry (unloading in a jam), the motorway |
+| [Box Delivery Truck](https://polyfork.dev/asset/box-delivery-truck-4b4d0a) | aluminium-box lorry (unloading in a jam), the motorway |
+| [Garbage Truck](https://polyfork.dev/asset/garbage-truck-a7ffbf) | rubbish truck, Alam Flora green and white (the motorway) |
+| [Box Truck](https://polyfork.dev/asset/box-truck-7ac56a) | big box lorry (the motorway) |
+| [Concrete Mixer Truck](https://polyfork.dev/asset/concrete-mixer-truck-4a8d94) | cement mixer (the motorway) |
+| [Container Truck](https://polyfork.dev/asset/container-truck-c88f08) | container lorry (the motorway) |
+| [Low-Floor City Bus](https://polyfork.dev/asset/low-floor-city-bus-c64301) | city bus, white and red (the motorway) |
+
+**After dark** (level 3 at dusk, level 4 at night) the street lights come on, each with a glowing lamp and a pool of
+light on the road under it, and everything driving has its lights on: headlights that throw light on the road ahead,
+tail lamps (brighter when braking), the motorway traffic too, and the LRT trains (lit windows, head and tail lamps).
+Your car has real dipped headlights (F still flashes full beam). Parked cars stay dark; double-parkers and the
+vehicles blocking a jam keep their hazards and parking lights on. The glows and pools of light are a few draw calls
+however much traffic there is (`NightLights` in `src/world/nightLights.ts`).
+
 **Side parking (parallel bays):** 6 m x 2.4 m bays along the kerb (`p: 1` in the map file). Park lined up with the
 kerb either way round for a +150 "Parallel-parking pro" bonus. AI drivers do it like real ones, turning about the
 rear axle (`startManeuver` / `runManeuver` in `src/ai/traffic.ts`): pull up alongside the car in front with the
@@ -252,7 +323,7 @@ traffic keeps flowing.
 | 2 OSM map | ✅ Two whole commercial centres from OpenStreetMap, picked on a home screen: Sri Petaling and SS15 (roads, one-way rules, building footprints, ~95 / ~245 real restaurants, cafés and shops signposted on their own lots, mall tenants along the mall fronts); bays generated along shop fronts |
 | 3 Game loop | ✅ Bays, park detection, count-up clock with best times, states, scoring, HUD, minimap, one-way warning, instant retry |
 | 4 Chaos | ✅ Double-parkers (incl. one-car squeezes) that come and go, and signal and pull out when honked at; lane-graph traffic that queues properly and drives round you when you stop; motorbikes that find the gaps and lane-split; aggressive tailgaters mixed into traffic (honk with rising impatience when stuck behind you, never follow you), parking thieves with indicators, cars leaving bays, wrong-way drivers you can honk back out, pedestrians crossing between parked cars |
-| 5 Art | ⏳ Box cars, but shophouses with five-foot ways, signboards, mamak tables, 3 times of day |
+| 5 Art | 🟡 Polyfork vehicle models (19 kinds) with working lamps, Polyfork trees and street lights, land cover, shophouses with five-foot ways, signboards, mamak tables; morning, noon, dusk and night with street lights and headlights |
 | 6 Sound | 🟡 Voices are real speech (Kokoro TTS, generated ahead of time in `tools/voices/`); engine, horns, crash and clicks are still synthesised with Web Audio. Swap those for real CC0 sounds later |
 | 7 Mobile | ❌ No touch controls yet |
 | 8 Levels | 🟡 4 levels with stars, best score and fastest time saved in the browser. Every level has only 1–3 free bays; difficulty comes from double-parkers, tailgaters, slow drivers, jams, traffic aggression and spot-snatchers (level 4, Nightmare, at night, turns everything up) |
@@ -264,16 +335,20 @@ traffic keeps flowing.
 src/
   main.ts              boot + game loop (fixed-step physics, interpolated rendering)
   core/                physics wrapper, input, camera, debug panel, math
-  vehicle/             player car (physics + tuning values), car meshes, car types
+  vehicle/             player car (physics + tuning values), vehicleGeo.ts (the vehicle models, their shader),
+                       carMesh.ts (vehicle meshes, lights, parked cars instanced), carTypes.ts (sizes, the traffic mix)
   world/               maps.ts (the list of maps: data, real shops, start points), mapData.ts (the current map,
                        setMap), buildWorld.ts (meshes + colliders), landscape.ts (grass, trees, kerb walls, car parks,
-                       motorway, LRT), sceneryModels.ts (Polyfork models), bays, bay markers, five-foot ways
+                       motorway, LRT), sceneryModels.ts (Polyfork models), nightLights.ts (street lights and
+                       headlights after dark), bays, bay markers, five-foot ways
   ai/                  road graph, path follower, traffic (cruisers, tailgaters and slow drivers, thieves, leavers, wrong-way drivers)
   game/                levels.ts (level presets), game.ts (rules, scoring, states)
   ui/                  HUD, menus, minimap
   audio/               synthesised sound effects
 scripts/smoke-test.ts  headless test of the game rules
 scripts/landscape.ts   land cover, the drivable outline, trees... for one map (from the map + OSM)
+scripts/pack-vehicles.ts  the vehicle models (data/vehicles/*.glb) into public/models/vehicles.bin
+tools/vehicle-viewer.html every vehicle side by side, by day and night (dev server only)
 ```
 
 **Easy things to tweak**

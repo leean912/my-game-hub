@@ -1,10 +1,11 @@
-import type * as THREE from 'three';
+import * as THREE from 'three';
 import type { Physics, ColliderTag } from '../core/physics.ts';
 import { chance, clamp, pick, quatFromHeading, rand, shuffle, wrapAngle } from '../core/math.ts';
 import { PlayerCar, NO_CONTROLS, type CarControls } from '../vehicle/playerCar.ts';
 import { PED_ID_BASE, SKID_DECEL, TILT_W, TILT_ZETA, Traffic, overlapDepth, type AICar, type Obstacle, type PlayerInfo } from '../ai/traffic.ts';
-import { ParkedInstances, buildCarMesh, disposeCarMesh, setLights, type CarMesh } from '../vehicle/carMesh.ts';
-import { BIKE, CAR_COLORS, carHeight, randomCarType, type CarType } from '../vehicle/carTypes.ts';
+import { HEAD_ON, ParkedInstances, buildCarMesh, disposeCarMesh, setCarDetail, setLights, type CarMesh } from '../vehicle/carMesh.ts';
+import type { LampVehicle, NightLights } from '../world/nightLights.ts';
+import { carHeight, colorFor, randomBikeType, randomCarType, randomDoubleParkerType, type CarType } from '../vehicle/carTypes.ts';
 import { bayLocal, createBays, inBay, noseInHeading, type Bay } from '../world/bays.ts';
 import { BAY_DEPTH, MAP, MAP_DEF, ROADS } from '../world/mapData.ts';
 import { levelOn, type MapDef } from '../world/maps.ts';
@@ -362,7 +363,7 @@ export class Game {
 
   private addParked(bay: Bay) {
     const type = randomCarType();
-    const color = pick(CAR_COLORS);
+    const color = colorFor(type);
     const base = noseInHeading(bay);
     if (bay.parallel) {
       // Along the kerb, facing the way the traffic goes, roughly in the middle of the bay.
@@ -399,7 +400,7 @@ export class Game {
       mesh.root.rotation.order = 'YXZ';
       mesh.root.position.set(x, 0, z);
       mesh.root.rotation.y = heading;
-      setLights(mesh, { head: 0 });
+      setLights(mesh, { off: true });
       this.scene.add(mesh.root);
     }
     const instance = mesh ? -1 : this.parkedInst.add(type, color, x, z, heading);
@@ -451,8 +452,8 @@ export class Game {
       const side: 1 | -1 = squeeze ? (-prev.side as 1 | -1) : chance(0.5) ? 1 : -1;
       const s = squeeze ? prev.s + rand(-1, 1) : rand(14, lane.len - 14);
       // (A car that leaves enough of the lane, if there is one.)
-      let type = bikes ? BIKE : randomCarType();
-      for (let k = 0; k < 3 && !bikes && lane.width / 2 + 0.45 - type.width < 1.15; k++) type = randomCarType();
+      let type = bikes ? randomBikeType() : randomDoubleParkerType();
+      for (let k = 0; k < 3 && !bikes && lane.width / 2 + 0.45 - type.width < 1.15; k++) type = randomDoubleParkerType();
       const lat = this.dpSpot(lane, s, side, type);
       if (lat === null) continue;
       // Not on top of (or right in front of) the player's start.
@@ -460,7 +461,7 @@ export class Game {
       if (Math.hypot(at.x - this.player.x, at.z - this.player.z) < 25) continue;
       const p = lanePoint(lane, s, side * lat);
       // (They've been there a while already: some leave soon.)
-      this.addDoubleParker(lane, s, side, type, pick(CAR_COLORS), p.x, p.z, Math.atan2(p.tx, p.tz) + rand(-0.04, 0.04), rand(0.15, 1.6));
+      this.addDoubleParker(lane, s, side, type, colorFor(type), p.x, p.z, Math.atan2(p.tx, p.tz) + rand(-0.04, 0.04), rand(0.15, 1.6));
     }
   }
 
@@ -656,14 +657,14 @@ export class Game {
       const lane = pick(lanes);
       const side: 1 | -1 = chance(0.5) ? 1 : -1;
       const s = rand(14, lane.len - 14);
-      let type = bike ? BIKE : randomCarType();
-      for (let j = 0; j < 3 && !bike && lane.width / 2 + 0.45 - type.width < 1.15; j++) type = randomCarType();
+      let type = bike ? randomBikeType() : randomDoubleParkerType();
+      for (let j = 0; j < 3 && !bike && lane.width / 2 + 0.45 - type.width < 1.15; j++) type = randomDoubleParkerType();
       const at = lanePoint(lane, s), rx = at.x - p.x, rz = at.z - p.z, d = Math.hypot(rx, rz);
       if (d < 100 || (d < 180 && rx * fx + rz * fz > d * 0.3)) continue;
       const lat = this.dpSpotNow(lane, s, side, type);
       if (lat === null) continue;
       const q = lanePoint(lane, s, side * lat);
-      this.addDoubleParker(lane, s, side, type, pick(CAR_COLORS), q.x, q.z, Math.atan2(q.tx, q.tz) + rand(-0.04, 0.04));
+      this.addDoubleParker(lane, s, side, type, colorFor(type), q.x, q.z, Math.atan2(q.tx, q.tz) + rand(-0.04, 0.04));
       return true;
     }
     return false;
@@ -1433,14 +1434,57 @@ export class Game {
     return out;
   }
 
+  /** After dark: every vehicle of the game with its lights on (for the glow, and the light they throw on the road). */
+  lamps(n: NightLights) {
+    const v = this.lampV;
+    const put = (mesh: CarMesh, braking: boolean, head: boolean | number, pool: boolean) => {
+      mesh.root.updateMatrix();
+      v.m = mesh.root.matrix;
+      v.spots = mesh.spots;
+      v.length = mesh.type.length;
+      v.bike = !!mesh.type.bike;
+      v.braking = braking;
+      v.head = head;
+      v.pool = pool;
+      n.vehicle(v);
+    };
+    // You: real headlights (so no pool), and your tail lamps.
+    const p = this.player;
+    p.object.updateMatrix();
+    p.mesh.root.updateMatrix();
+    v.m = this.lampM.multiplyMatrices(p.object.matrix, p.mesh.root.matrix);
+    v.spots = p.mesh.spots;
+    v.length = p.type.length;
+    v.bike = false;
+    v.braking = p.braking;
+    v.head = p.mesh.mat.u.uLampA.value.x / HEAD_ON;
+    v.pool = false;
+    n.vehicle(v);
+    // (The glow follows the lamps: a driver flashing at you flashes.)
+    for (const c of this.traffic.cars) if (c.state !== 'parked') put(c.mesh, c.braking, c.mesh.mat.u.uLampA.value.x / HEAD_ON, true);
+    // Stopped in the lane with the hazards and parking lights on.
+    for (const dp of this.doubleParkers) if (!dp.type.bike) put(dp.mesh, false, false, false);
+    for (const jam of this.jams.active) for (const b of jam.blockers) put(b.mesh, false, false, false);
+  }
+  private lampV: LampVehicle = { m: new THREE.Matrix4(), spots: { head: [], tail: [] }, length: 0 };
+  private lampM = new THREE.Matrix4();
+
   syncVisuals(alpha: number, time: number) {
     this.player.syncVisual(alpha, time);
-    this.traffic.syncVisuals(alpha, time);
+    const px = this.player.x, pz = this.player.z;
+    this.traffic.syncVisuals(alpha, time, px, pz);
     this.pedInst.sync(this.peds.peds, alpha, time);
     this.jams.syncVisuals(time);
     const blink = Math.floor(time * 2.6) % 2 === 0;
-    // (Double-parked cars have their hazards on; a parked motorbike just sits there.)
-    for (const dp of this.doubleParkers) setLights(dp.mesh, { head: 0, left: blink && !dp.type.bike, right: blink && !dp.type.bike });
+    // (Double-parked cars have their hazards on, and after dark their parking lights; a parked motorbike just sits there.)
+    for (const dp of this.doubleParkers) {
+      setLights(dp.mesh, { head: 0, off: dp.type.bike, left: blink && !dp.type.bike, right: blink && !dp.type.bike });
+      setCarDetail(dp.mesh, dp.obstacle.x - px, dp.obstacle.z - pz);
+    }
+    for (const jam of this.jams.active) for (const b of jam.blockers) setCarDetail(b.mesh, b.obstacle.x - px, b.obstacle.z - pz);
+    for (const b of this.bays) if (b.parked?.mesh) setCarDetail(b.parked.mesh, b.parked.x - px, b.parked.z - pz);
+    // The parked cars near you are drawn as models, the rest as boxes.
+    this.parkedInst.update(px, pz);
   }
 }
 

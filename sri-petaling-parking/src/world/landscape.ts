@@ -1,8 +1,10 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { Physics } from '../core/physics.ts';
-import { ParkedInstances } from '../vehicle/carMesh.ts';
-import { CAR_COLORS, CAR_TYPES, type CarType } from '../vehicle/carTypes.ts';
+import { ParkedInstances, VEHICLE_NIGHT } from '../vehicle/carMesh.ts';
+import { CAR_TYPES, colorFor, randomHighwayType, type CarType } from '../vehicle/carTypes.ts';
+import { vehicleGeo } from '../vehicle/vehicleGeo.ts';
+import type { NightLights } from './nightLights.ts';
 import type { Rect } from './mapData.ts';
 import { sceneryGeo, type SceneryModel } from './sceneryModels.ts';
 
@@ -515,20 +517,28 @@ function buildHighway(group: THREE.Group, flatMat: THREE.Material, markMat: THRE
 function highwayTraffic(group: THREE.Group, land: MapLand) {
   const routes = highwayRoutes(land.highway);
   const rnd = seeded(2024);
-  const types = [CAR_TYPES.kompak, CAR_TYPES.hatch, CAR_TYPES.hatch, CAR_TYPES.sedan, CAR_TYPES.sedan, CAR_TYPES.mpv];
   const plan: { lane: Lane; s: number; v: number; off: number; type: CarType; color: number }[] = [];
   for (const lane of routes) {
     const lanes = Math.max(1, Math.round((lane.half[0] * 2 - 2) / 3.5));
     for (let li = 0; li < lanes; li++) {
-      const v = 13 + rnd() * 9 - li * 1.5;
+      // Keep left unless overtaking: the left lane is the slow one, and the only one with lorries and buses in it.
+      const v = 12 + rnd() * 8 + li * 1.8;
       const off = -((li - (lanes - 1) / 2) * 3.5); // lane 0 on the left
-      for (let s = rnd() * 20; s < lane.len; s += 16 + rnd() * 40) {
-        plan.push({ lane, s, v, off, type: types[Math.floor(rnd() * types.length)], color: CAR_COLORS[Math.floor(rnd() * CAR_COLORS.length)] });
+      let prev = 0;
+      for (let s = rnd() * 20; ; ) {
+        let type = randomHighwayType(rnd);
+        if (type.heavy && li > 0) type = randomHighwayType(rnd);
+        if (type.heavy && li > 0) type = CAR_TYPES.sedan;
+        s += prev / 2 + type.length / 2;
+        if (s >= lane.len) break;
+        plan.push({ lane, s, v, off, type, color: colorFor(type) });
+        prev = type.length;
+        s += 8 + rnd() * 36;
       }
     }
   }
   const cap = Math.min(plan.length, 160);
-  const parked = new ParkedInstances(Math.max(1, cap));
+  const parked = new ParkedInstances(Math.max(1, cap), true);
   group.add(parked.group);
   const cars: HwyCar[] = plan.slice(0, cap).map((p) => ({ ...p, inst: parked.add(p.type, p.color, 0, 0, 0) }));
   const place = (c: HwyCar) => {
@@ -543,13 +553,16 @@ function highwayTraffic(group: THREE.Group, land: MapLand) {
   };
   for (const c of cars) place(c);
   parked.flush();
-  return (dt: number) => {
-    for (const c of cars) {
-      c.s += c.v * dt;
-      if (c.s >= c.lane.len) c.s -= c.lane.len;
-      place(c);
-    }
-    parked.flush();
+  return {
+    parked,
+    tick: (dt: number) => {
+      for (const c of cars) {
+        c.s += c.v * dt;
+        if (c.s >= c.lane.len) c.s -= c.lane.len;
+        place(c);
+      }
+      parked.flush();
+    },
   };
 }
 
@@ -593,7 +606,7 @@ function buildRail(group: THREE.Group, flatMat: THREE.Material, rail: NonNullabl
   // Trains: three cars, white with a dark window band and a blue stripe.
   const CARS = 3, CAR_L = 13, GAP = 0.6;
   const n = tracks.length * CARS;
-  if (!n) return () => {};
+  if (!n) return null;
   const mk = (sx: number, sy: number, sz: number, color: string, y0: number) => {
     const g = new THREE.BoxGeometry(sx, sy, sz);
     g.translate(0, y0 + sy / 2, 0);
@@ -636,13 +649,36 @@ function buildRail(group: THREE.Group, flatMat: THREE.Material, rail: NonNullabl
     for (const im of [body, band, stripe]) im.instanceMatrix.needsUpdate = true;
   };
   place();
-  return (dt: number) => {
-    for (const tr of trains) {
-      tr.s += tr.v * dt;
-      // Off the end: the next one comes along after a while (a train every couple of minutes).
-      if (tr.s > tr.t.s[tr.t.s.length - 1] + CARS * (CAR_L + GAP) + 900) tr.s = 0;
-    }
-    place();
+  // After dark the windows are lit, and the train has its head lamps on at the front and red ones at the back.
+  const bandMat = band.material as THREE.MeshStandardMaterial;
+  bandMat.emissive.set('#ffe2a8');
+  const ends = { m: new THREE.Matrix4(), spots: { head: [] as THREE.Vector3[], tail: [] as THREE.Vector3[] }, length: 0 };
+  const fore = [new THREE.Vector3(0.8, 1.2, 0), new THREE.Vector3(-0.8, 1.2, 0)], back = fore.map((v) => v.clone());
+  ends.spots.head = fore;
+  return {
+    tick: (dt: number) => {
+      bandMat.emissiveIntensity = VEHICLE_NIGHT.on ? 0.55 : 0;
+      for (const tr of trains) {
+        tr.s += tr.v * dt;
+        // Off the end: the next one comes along after a while (a train every couple of minutes).
+        if (tr.s > tr.t.s[tr.t.s.length - 1] + CARS * (CAR_L + GAP) + 900) tr.s = 0;
+      }
+      place();
+    },
+    lights: (n: NightLights) => {
+      for (const tr of trains) {
+        const L = tr.t.s[tr.t.s.length - 1];
+        const front = tr.s - 0.2, rear = tr.s - CARS * (CAR_L + GAP) + GAP + 0.2;
+        for (const [d, head] of [[front, true], [rear, false]] as const) {
+          if (d < 0 || d > L) continue;
+          const p = at(tr.t, d);
+          ends.m.compose(pos.set(p.x, tr.t.y + 0.1, p.z), q.setFromAxisAngle(up, p.yaw), one);
+          ends.spots.head = head ? fore : [];
+          ends.spots.tail = head ? [] : back;
+          n.vehicle(ends);
+        }
+      }
+    },
   };
 }
 
@@ -651,8 +687,12 @@ function buildRail(group: THREE.Group, flatMat: THREE.Material, rail: NonNullabl
 export interface Landscape {
   /** Per frame: the motorway traffic and the trains. */
   tick(dt: number): void;
-  /** Where the player is (trees and street lights near them are drawn in full). */
+  /** Where the player is (trees, street lights and cars near them are drawn in full). */
   follow(x: number, z: number): void;
+  /** Where the street lights' lamps are (they light up after dark). */
+  lampHeads: THREE.Vector3[];
+  /** The motorway's traffic, with its lights on after dark. */
+  lights(n: NightLights): void;
 }
 
 /**
@@ -797,24 +837,60 @@ export function buildLandscape(group: THREE.Group, land: MapLand, bounds: Rect, 
   // ---- trees and street lights, cars in the car parks, the motorway
   const scenery = new Scenery(group, land.trees, lamps);
   const n = land.lotCars.length / 3;
+  let lot: ParkedInstances | null = null;
   if (n) {
-    const lot = new ParkedInstances(n);
+    lot = new ParkedInstances(n);
     const rnd = seeded(555);
-    const types = [CAR_TYPES.kompak, CAR_TYPES.hatch, CAR_TYPES.sedan, CAR_TYPES.sedan, CAR_TYPES.mpv];
+    const types = [CAR_TYPES.kompak, CAR_TYPES.hatch, CAR_TYPES.hatch, CAR_TYPES.sedan, CAR_TYPES.sedan, CAR_TYPES.mpv, CAR_TYPES.suv, CAR_TYPES.suv, CAR_TYPES.alphard, CAR_TYPES.keivan];
     for (let i = 0; i < n; i++) {
-      lot.add(types[Math.floor(rnd() * types.length)], CAR_COLORS[Math.floor(rnd() * CAR_COLORS.length)], land.lotCars[3 * i], land.lotCars[3 * i + 1], land.lotCars[3 * i + 2] + (rnd() - 0.5) * 0.06);
+      const t = types[Math.floor(rnd() * types.length)];
+      lot.add(t, colorFor(t), land.lotCars[3 * i], land.lotCars[3 * i + 1], land.lotCars[3 * i + 2] + (rnd() - 0.5) * 0.06);
     }
     lot.flush();
     group.add(lot.group);
   }
-  let traffic: (dt: number) => void = () => {};
+  let traffic: ReturnType<typeof highwayTraffic> | null = null;
   if (land.highway.length) {
     buildHighway(group, flatMat, markMat, land, drive);
     traffic = highwayTraffic(group, land);
   }
-  const trains = land.rail?.length ? buildRail(group, flatMat, land.rail, drive) : () => {};
+  const trains = land.rail?.length ? buildRail(group, flatMat, land.rail, drive) : null;
+
+  // Where each street light's lamp is: the lens under its head, out over the road.
+  const lampGeo = sceneryGeo('streetLight');
+  const lens = lampGeo ? lensOf(lampGeo) : { d: 0, y: 7.9 };
+  const lampHeads = lamps.map((l) => new THREE.Vector3(l.x + Math.sin(l.yaw) * lens.d, lens.y, l.z + Math.cos(l.yaw) * lens.d));
+  const lit = { m: new THREE.Matrix4(), spots: { head: [] as THREE.Vector3[], tail: [] as THREE.Vector3[] }, length: 0, pool: true };
   return {
-    tick: (dt) => { traffic(dt); trains(dt); },
-    follow: (x, z) => scenery.update(x, z),
+    tick: (dt) => { traffic?.tick(dt); trains?.tick(dt); },
+    follow: (x, z) => {
+      scenery.update(x, z);
+      lot?.update(x, z);
+      traffic?.parked.update(x, z);
+    },
+    lampHeads,
+    lights: (nl) => {
+      trains?.lights(nl);
+      traffic?.parked.forEach((m, t) => {
+        lit.m = m;
+        lit.spots = vehicleGeo(t).spots;
+        lit.length = t.length;
+        nl.vehicle(lit);
+      });
+    },
   };
+}
+
+/** Where a street light's lamp is: how far out from the model's origin (along its arm) and how high. */
+function lensOf(geo: THREE.BufferGeometry) {
+  const p = geo.attributes.position;
+  let sx = 0, sz = 0, n = 0, low = Infinity;
+  for (let i = 0; i < p.count; i++) {
+    if (p.getY(i) <= 7) continue;
+    sx += p.getX(i);
+    sz += p.getZ(i);
+    low = Math.min(low, p.getY(i));
+    n++;
+  }
+  return n ? { d: Math.hypot(sx / n, sz / n), y: low } : { d: 0, y: 7.9 };
 }

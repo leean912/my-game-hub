@@ -2,8 +2,8 @@ import type * as THREE from 'three';
 import type RAPIER from '@dimforge/rapier3d-compat';
 import type { Physics } from '../core/physics.ts';
 import { clamp, damp, lerpAngle, pick, quatFromHeading, rand, wrapAngle } from '../core/math.ts';
-import { BIKE, CAR_COLORS, CAR_TYPES, carHeight, randomCarType, type CarType } from '../vehicle/carTypes.ts';
-import { buildBikeMesh, buildCarMesh, disposeCarMesh, randomRider, setLights, type CarMesh } from '../vehicle/carMesh.ts';
+import { CAR_TYPES, carHeight, colorFor, randomBikeType, randomCarType, randomTrafficType, type CarType } from '../vehicle/carTypes.ts';
+import { buildBikeMesh, buildCarMesh, disposeCarMesh, randomRider, setCarDetail, setLights, setWheels, type CarMesh } from '../vehicle/carMesh.ts';
 import {
   EDGES, LEGAL_EDGES, NODES, TERMINAL_STARTS, alongLane, distToLaneSpot, edgeToward, incoming, isDeadEnd, isGapLane, lanePoint, nextEdge, type GEdge,
 } from './roadGraph.ts';
@@ -703,13 +703,14 @@ export class Traffic {
 
   /** Put an AI car on lane `laneId`, `s` metres along it (used by tests and debugging). A car unless `look` says otherwise. */
   spawnOnLane(laneId: number, s: number, role: AIRole = 'cruiser', look?: { type: CarType; color: number }) {
-    return this.spawnOnEdge(role, EDGES[laneId], s, look ?? { type: role === 'hunter' ? CAR_TYPES.hatch : randomCarType(), color: pick(CAR_COLORS) });
+    const type = role === 'hunter' ? CAR_TYPES.hatch : randomCarType();
+    return this.spawnOnEdge(role, EDGES[laneId], s, look ?? { type, color: colorFor(type) });
   }
 
   private spawnOnEdge(role: AIRole, e: GEdge, s: number, look?: { type: CarType; color: number }) {
     // Keep the level's motorbikes on the road (in the traffic and among the snatchers).
     const bike = !look && (role === 'cruiser' ? this.countBikes('cruiser') < this.bikeCruisers : role === 'hunter' && this.countBikes('hunter') < this.bikeHunters);
-    const type: CarType = look?.type ?? (bike ? BIKE : role === 'hunter' ? pick([CAR_TYPES.kompak, CAR_TYPES.hatch, CAR_TYPES.sedan]) : randomCarType());
+    const type: CarType = look?.type ?? (bike ? randomBikeType() : role === 'hunter' ? pick([CAR_TYPES.kompak, CAR_TYPES.hatch, CAR_TYPES.hatch, CAR_TYPES.sedan, CAR_TYPES.suv]) : randomTrafficType());
     let side: 1 | -1 = Math.random() < 0.5 ? 1 : -1;
     let p = lanePoint(e, s);
     if (type.bike) {
@@ -723,7 +724,7 @@ export class Traffic {
         p = at.q;
       }
     }
-    const car = this.add(role, type, look?.color ?? pick(CAR_COLORS), p.x, p.z, Math.atan2(p.tx, p.tz));
+    const car = this.add(role, type, look?.color ?? colorFor(type), p.x, p.z, Math.atan2(p.tx, p.tz));
     car.splitSide = side;
     car.path.push(p.x, p.z, e.id);
     this.pushLaneRest(car, e, s);
@@ -965,8 +966,8 @@ export class Traffic {
     if (pickFrom.length === 0) return null;
     const { a, s0, chain } = pick(pickFrom);
     const p = lanePoint(a, s0);
-    const type: CarType = Math.random() < this.bikeWrongWay ? BIKE : pick([CAR_TYPES.kompak, CAR_TYPES.hatch, CAR_TYPES.sedan]);
-    const car = this.add('wrongway', type, pick(CAR_COLORS), p.x, p.z, Math.atan2(p.tx, p.tz));
+    const type: CarType = Math.random() < this.bikeWrongWay ? randomBikeType() : pick([CAR_TYPES.kompak, CAR_TYPES.hatch, CAR_TYPES.sedan, CAR_TYPES.suv]);
+    const car = this.add('wrongway', type, colorFor(type), p.x, p.z, Math.atan2(p.tx, p.tz));
     car.splitSide = 1; // (a rider hugs the edge, squeezing past the oncoming cars)
     car.respawn = false;
     car.wrongStreet = chain[0].seg;
@@ -3168,21 +3169,25 @@ export class Traffic {
 
   // ---------- visuals ----------
 
-  syncVisuals(alpha: number, time: number) {
+  /** Place and light every car (`px`, `pz`: where you are: the cars near you are drawn in full). */
+  syncVisuals(alpha: number, time: number, px = 0, pz = 0) {
     const blink = Math.floor(time * 2.6) % 2 === 0;
     const flash = Math.floor(time * 12) % 2 === 0;
     for (const c of this.cars) {
       const r = c.mesh.root;
+      setCarDetail(c.mesh, c.x - px, c.z - pz);
       r.position.set(c.px + (c.x - c.px) * alpha, 0, c.pz + (c.z - c.pz) * alpha);
       r.rotation.set(c.tiltPitch, lerpAngle(c.ph, c.heading, alpha), c.tiltRoll + c.lean);
       // (Nobody in it yet: parked, or a double-parker whose driver is still on the way back.)
       const empty = c.state === 'parked' || (c.state === 'dp-wait' && c.stateT < c.dpReady);
       if (c.mesh.rider) c.mesh.rider.visible = !empty;
-      for (const w of c.mesh.wheels) w.children[0].rotation.x = c.wheelRot;
-      c.mesh.wheels[0].rotation.y = c.mesh.wheels[1].rotation.y = 0;
+      setWheels(c.mesh, c.wheelRot);
       const ind = blink && (c.signal !== null || c.hazard);
+      const flashing = c.honkT > 0 || c.flashT > 0 || (c.role === 'wrongway' && c.onWrong);
       setLights(c.mesh, {
-        head: c.honkT > 0 || c.flashT > 0 || (c.role === 'wrongway' && c.onWrong) ? (flash ? 4 : 0.2) : empty ? 0 : 0.3,
+        off: c.state === 'parked',
+        flashing,
+        head: flashing ? (flash ? 4 : 0.2) : empty ? 0 : 0.3,
         brake: !empty && c.braking,
         reverse: c.reverse || (c.state === 'leave-wait' && c.leaveReverse),
         left: ind && (c.hazard || c.signal === 'L'),

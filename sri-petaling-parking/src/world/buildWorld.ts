@@ -4,6 +4,8 @@ import type { Physics } from '../core/physics.ts';
 import { BOUNDS, bayDims, KERB_H, MAP, MAP_DEF, ROADS, frameAt, polylineLength, type V2 } from './mapData.ts';
 import type { Poi, PoiCat } from './maps.ts';
 import { addKerbWalls, buildLandscape } from './landscape.ts';
+import { NightLights } from './nightLights.ts';
+import { VEHICLE_NIGHT } from '../vehicle/carMesh.ts';
 
 // Builds the 3D world from the OpenStreetMap-derived level: road surfaces,
 // parking bays and markings, the five-foot ways, every building footprint
@@ -468,10 +470,14 @@ export type TimeOfDay = 'morning' | 'noon' | 'dusk' | 'night';
 export interface World {
   group: THREE.Group;
   sun: THREE.DirectionalLight;
+  /** Street lights and the vehicles' lamps after dark. */
+  night: NightLights;
   /** Keep the shadow camera centred on the player. */
   follow(x: number, z: number): void;
   /** Per-frame animation (motorway traffic). */
   tick(dt: number): void;
+  /** After dark, once a frame when everything has moved: the glow of every lamp seen from `cam`; `more` adds the game's vehicles. */
+  lights(cam: THREE.Vector3, more: (n: NightLights) => void): void;
   setTimeOfDay(t: TimeOfDay): void;
 }
 
@@ -689,6 +695,9 @@ export function buildWorld(scene: THREE.Scene, physics: Physics): World {
   shopSigns.build(group, glowMats);
   roadSigns.build(group, [], true);
   const landscape = land ? buildLandscape(group, land, BOUNDS, flatMat, markMat) : null;
+  const night = new NightLights();
+  night.setStreetLamps(landscape?.lampHeads ?? []);
+  scene.add(night.group);
 
   // ---- lighting -------------------------------------------------------------------
   const hemi = new THREE.HemisphereLight(0xcfe8ff, 0x8a7a62, 1.0);
@@ -723,13 +732,24 @@ export function buildWorld(scene: THREE.Scene, physics: Physics): World {
   return {
     group,
     sun,
+    night,
     follow(x, z) {
       sun.position.set(x + sunDir.x * 100, sunDir.y * 100, z + sunDir.z * 100);
       sun.target.position.set(x, 0, z);
       landscape?.follow(x, z);
     },
     tick: (dt) => landscape?.tick(dt),
+    lights(cam, more) {
+      if (!night.on) return;
+      night.begin(cam);
+      landscape?.lights(night);
+      more(night);
+      night.end();
+    },
     setTimeOfDay(t) {
+      // After dark (dusk too) the street lights come on, and everything on the road drives with its lights on.
+      VEHICLE_NIGHT.on = t === 'dusk' || t === 'night';
+      night.set(VEHICLE_NIGHT.on, t === 'night' ? 1 : 0.55);
       let glow = 0.12;
       if (t === 'morning') {
         sunDir.set(-0.6, 0.55, 0.4).normalize();

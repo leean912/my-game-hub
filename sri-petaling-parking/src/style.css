@@ -168,6 +168,7 @@ body:not(.in-hub) .hub-only { display: none; }
 .howto .y { color: #ffd23f; font-weight: 700; }
 .keys-inline { background: #1c222a; padding: 8px 10px; border-radius: 8px; }
 .menu-foot { margin-top: 14px; display: flex; gap: 12px; align-items: center; color: #7d848e; font-size: 12px; flex-wrap: wrap; }
+.menu-foot a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
 
 .small-box { background: rgba(14, 17, 22, 0.92); border-radius: 18px; padding: 24px; min-width: min(380px, 100%); display: grid; gap: 10px; box-shadow: 0 20px 60px rgba(0,0,0,0.5); }
 .small-box h2 { margin: 0; font-size: 30px; }

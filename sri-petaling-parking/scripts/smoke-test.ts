@@ -19,7 +19,10 @@ import { latLngToXZ } from '../src/world/startPoints.ts';
 import { shopSignPlan } from '../src/world/buildWorld.ts';
 import { LEVELS } from '../src/game/levels.ts';
 import { MAPS } from '../src/world/maps.ts';
-import { BIKE, CAR_TYPES } from '../src/vehicle/carTypes.ts';
+import { BIKE, BUS, CAR_TYPES, CONTAINER, GARBAGE, LORRY, LORRY_ALU, LORRY_BIG, MIXER, PICKUP, SCOOTER, VAN, carHeight, randomBikeType, randomCarType, randomDoubleParkerType, randomTrafficType } from '../src/vehicle/carTypes.ts';
+import { ParkedInstances, VEHICLE_NIGHT, buildCarMesh, setLights } from '../src/vehicle/carMesh.ts';
+import { hasModel, useVehiclePack, vehicleGeo } from '../src/vehicle/vehicleGeo.ts';
+import { NightLights } from '../src/world/nightLights.ts';
 import { overlapDepth } from '../src/ai/traffic.ts';
 import { DriveArea, addKerbWalls } from '../src/world/landscape.ts';
 import { startSpawn } from '../src/world/startPoints.ts';
@@ -1959,6 +1962,109 @@ if (MAP_DEF.land) {
     console.log(`      ${n0} double-parkers: ${gone} left, ${fresh} turned up; never fewer than ${low}, ${game.doubleParkers.length} now`);
     check(gone >= n0 * 0.6 && fresh >= gone * 0.8 && low >= n0 * 0.7 && game.doubleParkers.length >= n0 * 0.85, 'double-parkers come and go, and there are always about as many');
   }
+}
+
+// Vehicles: every one the game puts on the road is its Polyfork model (from the pack), the size of its
+// collider, with head and tail lamps at the right ends, indicators, and wheels on the ground. After dark
+// everything driving has its lights on (parked cars don't), and the far-off ones are drawn as box cars.
+{
+  const { readFileSync } = await import('node:fs');
+  const file = readFileSync(new URL('../public/models/vehicles.bin', import.meta.url));
+  useVehiclePack(file.buffer.slice(file.byteOffset, file.byteOffset + file.byteLength));
+  const all = [...Object.values(CAR_TYPES), PICKUP, VAN, BIKE, SCOOTER, LORRY, LORRY_ALU, GARBAGE, LORRY_BIG, MIXER, CONTAINER, BUS];
+  const bad: string[] = [];
+  let tris = 0;
+  for (const t of all) {
+    if (!hasModel(t)) { bad.push(`${t.key}: no model`); continue; }
+    const g = vehicleGeo(t);
+    const pos = g.geo.attributes.position, lamp = g.geo.attributes.lamp, hub = g.geo.attributes.hub;
+    tris += pos.count / 3;
+    let x = 0, y0 = Infinity, y1 = -Infinity, z0 = Infinity, z1 = -Infinity, wheelLow = Infinity;
+    const lamps = new Set<number>();
+    for (let i = 0; i < pos.count; i++) {
+      const py = pos.getY(i);
+      y0 = Math.min(y0, py); y1 = Math.max(y1, py);
+      z0 = Math.min(z0, pos.getZ(i)); z1 = Math.max(z1, pos.getZ(i));
+      if (hub.getW(i) !== 0) wheelLow = Math.min(wheelLow, py);
+      else if (py < 0.45 * carHeight(t) && !lamp.getX(i)) x = Math.max(x, Math.abs(pos.getX(i)));
+      lamps.add(lamp.getX(i));
+    }
+    const L = z1 - z0;
+    if (Math.abs(L - t.length) > 0.03 * t.length) bad.push(`${t.key}: ${L.toFixed(2)} m long, not ${t.length}`);
+    if (!t.bike && Math.abs(2 * x - t.width) > 0.12 * t.width) bad.push(`${t.key}: ${(2 * x).toFixed(2)} m wide, not ${t.width}`);
+    if (Math.abs(y0) > 0.02 || Math.abs(wheelLow) > 0.03) bad.push(`${t.key}: not on the ground (${y0.toFixed(2)}, wheels ${wheelLow.toFixed(2)})`);
+    if (Math.abs(y1 - carHeight(t)) > 0.7) bad.push(`${t.key}: ${y1.toFixed(2)} m tall, the collider ${carHeight(t).toFixed(2)}`);
+    if (!g.spots.head.length || !g.spots.tail.length) bad.push(`${t.key}: no head or tail lamps`);
+    const end = t.length * (t.bike ? 0.15 : 0.25); // (a bike's headlamp is up on its handlebars)
+    if (g.spots.head.some((p) => p.z < end) || g.spots.tail.some((p) => p.z > -end)) bad.push(`${t.key}: lamps not at the ends`);
+    for (const k of t.key === 'scooter' ? [1, 2] : [1, 2, 4, 5]) if (!lamps.has(k)) bad.push(`${t.key}: no ${['', 'head', 'tail', 'reversing', 'left', 'right'][k]} lamp`);
+  }
+  check(bad.length === 0 && file.length < 1024 * 1024, `every vehicle is its model: the size of its collider, lamps at the ends, indicators, wheels on the ground (${all.length} types, ${tris} triangles, the pack ${(file.length / 1024).toFixed(0)} KB${bad.length ? '; ' + bad.join('; ') : ''})`);
+
+  // What turns up where: every car in a bay fits a 5 m bay; a double-parker leaves room to squeeze by.
+  let longest = 0, widestDp = 0;
+  const kinds = new Set<string>();
+  for (let i = 0; i < 4000; i++) {
+    const t = randomCarType();
+    longest = Math.max(longest, t.length);
+    kinds.add(t.key);
+    widestDp = Math.max(widestDp, randomDoubleParkerType().width);
+    kinds.add(randomTrafficType().key);
+    kinds.add(randomBikeType().key);
+  }
+  check(longest <= 4.9 && widestDp <= 1.95 && kinds.size >= 12, `bays get cars up to ${longest} m long, double-parkers up to ${widestDp} m wide; ${kinds.size} kinds on the streets (${[...kinds].join(', ')})`);
+
+  // Lights: by day a running car has its dipped lights; after dark full head and tail lamps, but not a parked one.
+  const car = buildCarMesh(CAR_TYPES.sedan, 0xb3202a);
+  const lit = (st: Parameters<typeof setLights>[1]) => { setLights(car, st); const v = car.mat.u.uLampA.value; return [v.x, v.y]; };
+  VEHICLE_NIGHT.on = false;
+  const day = lit({}), dayParked = lit({ off: true });
+  VEHICLE_NIGHT.on = true;
+  const night = lit({}), braking = lit({ brake: true }), parked = lit({ off: true }), hazards = lit({ head: 0, left: true, right: true });
+  check(night[0] > day[0] * 4 && night[1] > day[1] && braking[1] > night[1] && parked[0] === 0 && parked[1] === 0 && dayParked[0] === 0 && hazards[0] === 0 && hazards[1] > 0,
+    `after dark: headlights ${day[0]} → ${night[0]}, tail lamps ${day[1]} → ${night[1]} (braking ${braking[1]}); parked ${parked.join('/')}; stopped with the hazards on: tail lamps ${hazards[1]}`);
+
+  // The glow of every lamp and the light the headlights throw: the game's vehicles after dark, nothing by day.
+  const { game } = makeGame();
+  game.loadLevel(LEVELS.length - 1, true);
+  run(game, 3, { throttle: 0.4, brake: 0, steer: 0, handbrake: false });
+  const nl = new NightLights();
+  const cam = new THREE.Vector3(game.player.x, 8, game.player.z);
+  VEHICLE_NIGHT.on = false;
+  nl.set(false);
+  game.syncVisuals(1, 0);
+  nl.begin(cam); game.lamps(nl); nl.end();
+  const off = nl.counts;
+  VEHICLE_NIGHT.on = true;
+  nl.set(true);
+  game.syncVisuals(1, 0);
+  nl.begin(cam); game.lamps(nl); nl.end();
+  const on = nl.counts;
+  VEHICLE_NIGHT.on = false;
+  check(off.heads + off.tails + off.pools === 0 && on.heads > 10 && on.tails > 10 && on.pools > 5,
+    `after dark the lamps glow and the headlights light the road (${on.heads} headlights, ${on.tails} tail lamps, ${on.pools} pools of light; by day none)`);
+
+  // Parked cars: models near you, the nearest with shadows, box cars further off; moving off swaps them over.
+  const pi = new ParkedInstances(60);
+  for (let i = 0; i < 60; i++) pi.add(CAR_TYPES.hatch, 0xf2f2f2, i * 5, 0, 0);
+  const tiers = () => {
+    const c = { model: 0, box: 0, shadow: 0 };
+    for (const o of pi.group.children) {
+      const im = o as THREE.InstancedMesh;
+      if (im.geometry.attributes.position.count / 3 > 600) c.model += im.count; else c.box += im.count;
+      if (im.castShadow) c.shadow += im.count;
+    }
+    return c;
+  };
+  pi.update(0, 0);
+  const atStart = tiers();
+  pi.update(2000, 0);
+  const away = tiers();
+  for (let i = 0; i < 60; i += 3) pi.remove(i);
+  pi.update(150, 0);
+  const back = tiers();
+  check(atStart.model === 22 && atStart.shadow === 10 && atStart.box === 38 && away.model === 0 && away.box === 60 && back.model + back.box === 40,
+    `parked cars: ${atStart.model} models (${atStart.shadow} casting shadows) and ${atStart.box} box cars around you; from 2 km away all ${away.box} are boxes; after 20 leave, ${back.model + back.box} are left`);
 }
 
 console.log('\nRecent popups:', log.slice(-6).join(' | '));

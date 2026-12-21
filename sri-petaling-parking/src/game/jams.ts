@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import type { Physics } from '../core/physics.ts';
 import { chance, pick, rand } from '../core/math.ts';
 import { buildCarMesh, disposeCarMesh, setLights, type CarMesh } from '../vehicle/carMesh.ts';
-import { CAR_COLORS, LORRY, carHeight, randomCarType, type CarType } from '../vehicle/carTypes.ts';
+import { carHeight, colorFor, randomCarType, randomLorryType, randomTrafficType, type CarType } from '../vehicle/carTypes.ts';
 import { EDGES, LEGAL_EDGES, isDeadEnd, lanePoint, type GEdge } from '../ai/roadGraph.ts';
 import { MAP } from '../world/mapData.ts';
 import { overlapDepth, type Obstacle, type Traffic } from '../ai/traffic.ts';
@@ -127,13 +127,18 @@ export class Jams {
       const q = lanePoint(e, sAt, lat);
       out.push({ type, color, s: sAt, x: q.x, z: q.z, h: Math.atan2(q.tx, q.tz) + twist });
     };
-    if (kind === 'lorry') put(LORRY, pick([0xf2f2f2, 0x1f4e9c, 0x2e6b46, 0xb3202a]), s, 0, 0);
-    else if (kind === 'breakdown') put(randomCarType(), pick(CAR_COLORS), s, 0, rand(-0.04, 0.04));
+    if (kind === 'lorry') {
+      const t = randomLorryType();
+      put(t, colorFor(t), s, 0, 0);
+    } else if (kind === 'breakdown') {
+      const t = randomCarType();
+      put(t, colorFor(t), s, 0, rand(-0.04, 0.04));
+    }
     else {
       // Rear-ended: the second car stopped right up against the first, a bit skewed.
       const a = randomCarType(), b = randomCarType();
-      put(a, pick(CAR_COLORS), s, rand(-0.2, 0.2), rand(-0.08, 0.08));
-      put(b, pick(CAR_COLORS), s - a.length / 2 - b.length / 2 - 0.25, rand(-0.45, 0.45), rand(-0.22, 0.22));
+      put(a, colorFor(a), s, rand(-0.2, 0.2), rand(-0.08, 0.08));
+      put(b, colorFor(b), s - a.length / 2 - b.length / 2 - 0.25, rand(-0.45, 0.45), rand(-0.22, 0.22));
     }
     return out;
   }
@@ -177,7 +182,7 @@ export class Jams {
     const placed: Obstacle[] = [];
     const sMin = Math.max(3, last.s - 45);
     for (let k = 0; k < queue && sq > sMin; ) {
-      const type = randomCarType();
+      const type = randomTrafficType();
       const sc = sq - type.length / 2;
       if (sc < sMin) break;
       const q = lanePoint(e, sc);
@@ -189,7 +194,7 @@ export class Jams {
       const spare = this.traffic.cars.find((c) => c.role === 'cruiser' && c.state === 'cruise' && c.respawn && c.path.currentTag !== e.id &&
         Math.hypot(c.x - px, c.z - pz) > 180 && Math.hypot(c.x - jam.x, c.z - jam.z) > 80);
       if (spare) this.traffic.remove(spare);
-      const car = this.traffic.spawnOnLane(e.id, sc, 'cruiser', { type, color: pick(CAR_COLORS) });
+      const car = this.traffic.spawnOnLane(e.id, sc, 'cruiser', { type, color: colorFor(type) });
       car.speed = 0;
       car.respawn = !!spare; // it took a far-off car's place, so it gets replaced like that one would have been
       placed.push({ id: car.id, x: q.x, z: q.z, heading: h, halfW: type.width / 2, halfL: type.length / 2, isPlayer: false });

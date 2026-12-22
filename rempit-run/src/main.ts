@@ -2,6 +2,7 @@ import './style.css';
 import * as THREE from 'three';
 import { Input } from './core/input.ts';
 import { CameraRig, type CamTarget } from './core/cameraRig.ts';
+import { Sharpness } from './core/sharpness.ts';
 import { createDebug } from './core/debug.ts';
 import { Environment } from './world/env.ts';
 import { setFacades } from './world/facades.ts';
@@ -38,7 +39,8 @@ async function boot() {
   await Promise.all([loadVehicleModels(`${models}vehicles.bin`), loadSceneryModels(`${models}scenery.bin`)]);
   app.innerHTML = '';
   const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  const sharp = new Sharpness(Math.min(window.devicePixelRatio, 2));
+  renderer.setPixelRatio(sharp.ratio);
   renderer.setSize(window.innerWidth, window.innerHeight);
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFShadowMap;
@@ -295,7 +297,7 @@ async function boot() {
 
   const frame = (now: number) => {
     requestAnimationFrame(frame);
-    const dt = Math.min(0.1, (now - last) / 1000);
+    const gone = (now - last) / 1000, dt = Math.min(0.1, gone);
     last = now;
     time += dt;
 
@@ -348,12 +350,13 @@ async function boot() {
     renderer.render(scene, rig.camera);
     input.endFrame();
 
-    fpsT += dt;
+    fpsT += gone;
     fpsN++;
     if (fpsT > 0.5) {
       stats.fps = Math.round(fpsN / fpsT);
       stats.vehicles = game.traffic.cars.length;
       stats.drawCalls = renderer.info.render.calls;
+      if (game.state === 'playing' && sharp.sample(fpsN / fpsT)) renderer.setPixelRatio(sharp.ratio);
       fpsT = 0;
       fpsN = 0;
     }

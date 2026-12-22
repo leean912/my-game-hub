@@ -11,6 +11,7 @@ import { ALL_TYPES, CAR_TYPES, LORRY_BIG, carHeight } from '../src/vehicle/carTy
 import { VEHICLE_NIGHT, buildCarMesh, setLights, setStreetLight } from '../src/vehicle/carMesh.ts';
 import { farGeo, hasModel, mirrorAt, useVehiclePack, vehicleGeo } from '../src/vehicle/vehicleGeo.ts';
 import { FAST_LANE } from '../src/ai/traffic.ts';
+import { Sharpness } from '../src/core/sharpness.ts';
 import { NO_CONTROLS, PlayerBike, bikeTuning, type BikeControls } from '../src/vehicle/playerBike.ts';
 import { FINISH_S, FLYOVERS, LANDMARKS, ROUTE_LEN, frameAt, laneOf, laneX, X_OUT } from '../src/route/route.ts';
 import { TALK } from '../src/game/lines.ts';
@@ -297,6 +298,16 @@ const cruise = { throttle: 0.6, brake: 0, steer: 0 };
   g2.playerKick(1);
   step(g2, 0.4, cruise);
   check(game.stats.mirrors >= 1 && uMirrors.value.x + uMirrors.value.y === 1 && k.mesh.mat.u.uDentN.value === 1, 'vehicles: a clipped mirror comes off the model, and a kick leaves a dent in it');
+}
+{ // a slow graphics card gets a coarser picture until it keeps up; a fast one, or one that coarser doesn't help, keeps the sharp one
+  const ride = (max: number, fps: (ratio: number, t: number) => number) => {
+    const q = new Sharpness(max);
+    for (let t = 0; t < 120; t++) q.sample(fps(q.ratio, t));
+    return q.ratio;
+  };
+  const fast = ride(2, () => 60), hiccup = ride(2, (_, t) => (t % 10 < 3 ? 20 : 60)), slow = ride(2, (r) => 100 / (r * r)), awful = ride(1, () => 9), capped = ride(2, () => 30), weak = ride(1.25, (r) => 28 / (r * r));
+  check(fast === 2 && hiccup === 2 && slow < 1.5 && 100 / (slow * slow) >= 45 && awful === 1 && capped === 2 && weak <= 0.8,
+    `picture: a graphics card that manages 25 frames a second at full sharpness gets ${slow.toFixed(2)} pixels per pixel instead of 2 (${(100 / (slow * slow)).toFixed(0)} a second); a fast one, a hiccup or a 30 Hz screen changes nothing`);
 }
 { // a lorry between the camera and you turns see-through; the car in front doesn't, and nor does the lorry once it's gone by
   const { game } = stage(1);

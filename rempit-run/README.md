@@ -117,7 +117,8 @@ signs, billboards and the electronic boards come on too.
 **The highway** is built in 100 m chunks as you ride, a piece at a time so that no frame has to wait: asphalt with
 wheel tracks, patches and skid marks, guardrails, gantries and signs, flyovers, power lines, the land rolling up into
 hills and cuttings, oil palm estates, bamboo and rain trees, bougainvillea on the median, terrace houses, shophouses,
-flats, factories, and the KL skyline. A busy view is 150-330 draw calls.
+flats, factories, and the KL skyline. A busy view is 150-330 draw calls. If a graphics card still can't keep up, the
+picture gets a little coarser rather than jerky (`src/core/sharpness.ts`).
 
 ### The model packs
 

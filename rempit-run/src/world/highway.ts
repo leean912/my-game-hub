@@ -813,8 +813,9 @@ export class Highway {
     for (const qx of [-4, 4]) for (const qz of [-7, 0, 7]) k.box(1.3, 0.2, 4, px + qx, 0.1, pz + qz, 0xc8c4b8).box(0.7, 1.7, 0.5, px + qx, 1.05, pz + qz, 0xe8e8e4).box(0.74, 0.5, 0.54, px + qx, 1.6, pz + qz, 0x12833f, { em: 0.5 }).solid(CYL, [0.36, 5.4, 0.36], [px + qx, 2.7, pz + qz + 1.4], 0xdedede);
     this.stand(c, k, s);
     if (typeof document === 'undefined') return;
-    const post2 = new Kit().box(0.35, 7, 0.35, base + 4, 3.5, -70, 0x8f9599).box(0.35, 7, 0.35, base + 9, 3.5, -70, 0x8f9599).box(0.3, 7.5, 0.3, base + 6, 3.7, 82, 0x8f9599);
-    this.stand(c, post2, s);
+    // (Each on posts of its own: the road may bend here, and 70 m along a straight line is somewhere else.)
+    this.stand(c, new Kit().box(0.35, 7, 0.35, base + 4, 3.5, 0, 0x8f9599).box(0.35, 7, 0.35, base + 9, 3.5, 0, 0x8f9599), s - 70);
+    this.stand(c, new Kit().box(0.3, 7.5, 0.3, base + 6, 3.7, 0, 0x8f9599), s + 82);
     this.picture(c, signFace([{ text: 'R&R', size: 1.1, box: true }, { text: 'SEREMBAN', size: 0.9 }], 7, 3.4, '#0b4f8a'), 7, 3.4, s - 70.3, base + 6.5, 6);
     this.picture(c, signFace([{ text: 'RON95  2.05', size: 0.62, color: '#ffe27a' }, { text: 'RON97  3.47', size: 0.62, color: '#ffe27a' }, { text: 'DIESEL', size: 0.62, color: '#ffe27a' }], 3.4, 2.3, '#0d5c2e'), 3.4, 2.3, s + 81.8, base + 6, 6.6);
   }

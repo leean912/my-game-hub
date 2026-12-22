@@ -102,6 +102,7 @@ export class PlayerBike {
   private scene: THREE.Object3D | null;
   private frame: Frame = { x: 0, y: 0, z: 0, h: 0, k: 0, grade: 0 };
   private p = { x: 0, y: 0, z: 0 };
+  private riderBox = new THREE.Box3();
 
   constructor(scene: THREE.Object3D | null, spec: BikeSpec = BIKES[0]) {
     this.scene = scene;
@@ -325,9 +326,18 @@ export class PlayerBike {
       // The rider is in the bike's frame (root), so convert road offsets to it.
       const ds = cr.rs - this.s, dx = cr.rx - this.x;
       const yaw = this.yaw;
-      r.rider.position.set(dx * Math.cos(yaw) - ds * Math.sin(yaw), cr.ry - r.seat.y, ds * Math.cos(yaw) + dx * Math.sin(yaw));
-      r.rider.rotation.copy(cr.rot);
       poseRider(r, 0.6, 0, 0, 0, 0, false);
+      // Tumble about the hips: the rider's own origin is down on the road, and turning about that swings the
+      // body under it.
+      r.rider.rotation.copy(cr.rot);
+      r.rider.position.copy(r.seat).applyEuler(r.rider.rotation).negate().add(r.seat);
+      r.rider.position.x += dx * Math.cos(yaw) - ds * Math.sin(yaw);
+      r.rider.position.y += cr.ry - r.seat.y;
+      r.rider.position.z += ds * Math.cos(yaw) + dx * Math.sin(yaw);
+      // However they land, no part of them goes under the road.
+      r.rider.updateWorldMatrix(true, false);
+      const road = worldAt(cr.rs, cr.rx, this.p).y;
+      r.rider.position.y += Math.max(0, road - this.riderBox.setFromObject(r.rider, true).min.y);
     }
   }
 

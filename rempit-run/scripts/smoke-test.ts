@@ -13,7 +13,7 @@ import { farGeo, hasModel, mirrorAt, useVehiclePack, vehicleGeo } from '../src/v
 import { FAST_LANE } from '../src/ai/traffic.ts';
 import { Sharpness } from '../src/core/sharpness.ts';
 import { NO_CONTROLS, PlayerBike, bikeTuning, type BikeControls } from '../src/vehicle/playerBike.ts';
-import { FINISH_S, FLYOVERS, LANDMARKS, ROUTE_LEN, frameAt, laneOf, laneX, X_OUT } from '../src/route/route.ts';
+import { FINISH_S, FLYOVERS, LANDMARKS, ROUTE_LEN, frameAt, laneOf, laneX, worldAt, X_OUT } from '../src/route/route.ts';
 import { TALK } from '../src/game/lines.ts';
 import { Highway } from '../src/world/highway.ts';
 import { NightLights } from '../src/world/nightLights.ts';
@@ -201,6 +201,29 @@ const cruise = { throttle: 0.6, brake: 0, steer: 0 };
   }
   check(game.stats.crashes === 3 && game.state === 'result' && !game.result?.win, `crashes: 3 falls, game over ("${game.result?.title}")`);
   check(popups.some((p) => p.startsWith('Bangun!')), 'crashes: back on the bike after the first fall');
+}
+{ // thrown off: the rider tumbles, lands and slides, and no part of them goes under the road
+  const box = new THREE.Box3();
+  let lowest = Infinity, moved = 0;
+  // A few ways of tumbling (the game picks one at random).
+  for (const [rx, ry, rz] of [[6, 0, 4], [9, 2, -5], [4, -3, 3], [8, 1, 6]]) {
+    const { game } = stage(1);
+    step(game, 1, cruise);
+    const p = game.player;
+    const hips = () => { p.sync(1, 0); p.rig.root.updateMatrixWorld(true); return p.rig.root.worldToLocal(p.rig.torso.getWorldPosition(new THREE.Vector3())); };
+    p.lean = 0;
+    const sat = hips();
+    game.crash('test');
+    moved = Math.max(moved, hips().distanceTo(sat));
+    p.crash!.spin.set(rx, ry, rz);
+    while (p.state === 'down') {
+      p.sync(1, 0);
+      const road = worldAt(p.crash!.rs, p.crash!.rx).y;
+      lowest = Math.min(lowest, box.setFromObject(p.rig.rider, true).min.y - road);
+      step(game, DT);
+    }
+  }
+  check(lowest > -0.01 && moved < 0.05, `thrown rider: stays above the road all the way through (lowest ${lowest.toFixed(2)} m), starting from where they sat (moved ${moved.toFixed(2)} m)`);
 }
 { // rear-end a lorry at speed = crash; scraping a guardrail = no crash
   const { game } = stage(1);

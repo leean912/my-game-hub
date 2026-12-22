@@ -271,13 +271,18 @@ const cruise = { throttle: 0.6, brake: 0, steer: 0 };
     if (Math.abs(y1 - carHeight(t)) > 0.7) bad.push(`${t.key}: ${y1.toFixed(2)} m tall, the collider ${carHeight(t).toFixed(2)}`);
     const end = t.length * (t.bike ? 0.15 : 0.25);
     if (!g.spots.head.length || !g.spots.tail.length || g.spots.head.some((p) => p.z < end) || g.spots.tail.some((p) => p.z > -end)) bad.push(`${t.key}: lamps not at the ends`);
+    if (lamps.get(1)!.min.z < 0 || lamps.get(2)!.max.z > 0 || (lamps.has(3) && lamps.get(3)!.max.z > 0)) bad.push(`${t.key}: a lamp at the wrong end`);
     // (A scooter's indicators are part of its bodywork; a bike has no mirrors to lose.)
     for (const k of t.key === 'scooter' ? [1, 2] : t.bike ? [1, 2, 4, 5] : [1, 2, 4, 5, 6, 7]) if (!lamps.has(k)) bad.push(`${t.key}: no ${['', 'head lamp', 'tail lamp', '', 'left indicator', 'right indicator', 'left mirror', 'right mirror'][k]}`);
     // Its indicators are on its corners, not sticking out of it; its mirrors where the game knocks them off.
     const wide = g.spots.tail.length > 1 ? Math.max(x, t.width / 2) + 0.02 : 1;
     for (const k of [4, 5]) { const q = lamps.get(k); if (q && Math.max(q.max.x, -q.min.x) > wide) bad.push(`${t.key}: an indicator sticks out`); }
     for (const k of t.bike ? [] : [6, 7]) { const q = lamps.get(k), at = new THREE.Vector3(...mirrorAt(t, k - 6)); if (q && !q.expandByScalar(0.01).containsPoint(at)) bad.push(`${t.key}: a mirror isn't where the game thinks`); }
-    if (farGeo(t).model || farGeo(t).geo.attributes.position.count / 3 > 400) bad.push(`${t.key}: its stand-in for far away isn't a simple box`);
+    // From far off: a few boxes about as big, that show its paint where the model does (all of it on a car, none on a rubbish truck).
+    const far = farGeo(t), box = far.geo.boundingBox!, own = g.geo.boundingBox!, painted = (q: THREE.BufferGeometry) => { const p = q.attributes.paint; let n = 0; for (let i = 0; i < p.count; i++) if (p.getX(i) === 1) n++; return n > 0; };
+    if (far.model || far.geo.attributes.position.count / 3 > 200) bad.push(`${t.key}: its stand-in for far away isn't simple`);
+    if (Math.abs(box.max.z - own.max.z) > 0.15 || Math.abs(box.min.z - own.min.z) > 0.15 || Math.abs(box.max.y - own.max.y) > 0.45) bad.push(`${t.key}: its stand-in is another size`);
+    if (painted(far.geo) !== painted(g.geo)) bad.push(`${t.key}: its stand-in is ${painted(g.geo) ? 'not in its paint' : 'painted'}`);
   }
   check(!boxes.some(Boolean) && bad.length === 0 && file.byteLength < 1024 * 1024,
     `vehicles: all ${ALL_TYPES.length} kinds are their models, sized like their colliders, with lamps, indicators, mirrors and wheels in place (${tris} triangles, ${(file.byteLength / 1024).toFixed(0)} KB)${bad.length ? `: ${bad.join('; ')}` : ''}`);
@@ -292,6 +297,20 @@ const cruise = { throttle: 0.6, brake: 0, steer: 0 };
   g2.playerKick(1);
   step(g2, 0.4, cruise);
   check(game.stats.mirrors >= 1 && uMirrors.value.x + uMirrors.value.y === 1 && k.mesh.mat.u.uDentN.value === 1, 'vehicles: a clipped mirror comes off the model, and a kick leaves a dent in it');
+}
+{ // a lorry between the camera and you turns see-through; the car in front doesn't, and nor does the lorry once it's gone by
+  const { game } = stage(1);
+  const lorry = game.traffic.spawn(LORRY_BIG, 1, 1493, 27), front = game.traffic.spawn(CAR_TYPES.sedan, 1, 1512, 27), beside = game.traffic.spawn(CAR_TYPES.mpv, 2, 1498, 27);
+  const look = (s: number) => {
+    lorry.s = lorry.ps = s;
+    game.syncVisuals(1, 0);
+    const at = game.player.rig.root, h = at.rotation.y;
+    const cam = new THREE.Vector3(at.position.x - Math.sin(h) * 6, at.position.y + 2.2, at.position.z - Math.cos(h) * 6);
+    for (let i = 0; i < 60; i++) game.traffic.clearView(cam, at.position, game.player.s, DT);
+    return [lorry, front, beside].map((c) => c.mesh.mat.fade);
+  };
+  const behind = look(1493), gone = look(1475);
+  check(behind[0] > 0.8 && behind[1] === 0 && behind[2] === 0 && gone.every((f) => f === 0), `view: a lorry right behind you turns see-through (${(behind[0] * 100).toFixed(0)}%), nothing else does`);
 }
 { // lamps: brighter after dark, brighter still when braking; and the street lights shine on what goes by underneath
   const car = buildCarMesh(CAR_TYPES.sedan, 0xb3202a), v = car.mat.u.uLampA.value;

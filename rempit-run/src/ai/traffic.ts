@@ -210,6 +210,8 @@ export class Traffic {
   private e = new THREE.Euler(0, 0, 0, 'YXZ');
   private q = new THREE.Quaternion();
   private v3 = new THREE.Vector3();
+  private v4 = new THREE.Vector3();
+  private inv = new THREE.Matrix4();
   private one = new THREE.Vector3(1, 1, 1);
 
   constructor(scene: THREE.Object3D | null, hooks: TrafficHooks) {
@@ -795,6 +797,27 @@ export class Traffic {
   }
 
   /** Positions, lean, lights and wheels for drawing (alpha = interpolation between physics steps), as seen from `atS`. `you`: your bike. */
+  /** Whatever stands between the camera and you turns see-through (a lorry right behind you hides everything). */
+  clearView(cam: THREE.Vector3, you: THREE.Vector3, atS: number, dt: number) {
+    for (const c of this.cars) {
+      const m = c.mesh.mat;
+      if (c.isBike || (Math.abs(c.s - atS) > 30 && !m.fade)) continue;
+      // The line from the camera to your bike, as the vehicle sees it: does it go through the box around it?
+      this.inv.copy(c.mesh.root.matrix).invert();
+      const a = this.v3.copy(cam).applyMatrix4(this.inv), b = this.v4.set(you.x, you.y + 0.5, you.z).applyMatrix4(this.inv).sub(a);
+      const w = c.type.width / 2 + 0.1, l = c.type.length / 2 + 0.3, h = carHeight(c.type) + 0.1;
+      let t0 = 0, t1 = 1;
+      for (const [o, d, lo, hi] of [[a.x, b.x, -w, w], [a.y, b.y, 0, h], [a.z, b.z, -l, l]]) {
+        if (Math.abs(d) < 1e-6) { if (o < lo || o > hi) t1 = -1; continue; }
+        const p = (lo - o) / d, q = (hi - o) / d;
+        t0 = Math.max(t0, Math.min(p, q));
+        t1 = Math.min(t1, Math.max(p, q));
+      }
+      const want = t1 > t0 ? 0.86 : 0, k = m.fade + (want - m.fade) * Math.min(1, dt * 9);
+      m.fade = k < 0.02 && !want ? 0 : k;
+    }
+  }
+
   sync(alpha: number, time: number, atS: number, you: THREE.Object3D | null = null) {
     const blink = (this.blink = Math.floor(time * 2.6) % 2 === 0);
     this.shadows.begin();

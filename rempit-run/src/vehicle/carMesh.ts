@@ -255,12 +255,12 @@ function blobTexture() {
   return t;
 }
 
+let blobMat: THREE.MeshBasicMaterial | null = null;
+
 /**
  * The dark patch between a vehicle and the road, where the light doesn't get: under every vehicle, however
  * far off (the sun's shadow map only covers what's near you) and whatever the weather. begin(), put(), end() each frame.
  */
-let blobMat: THREE.MeshBasicMaterial | null = null;
-
 export class ContactShadows {
   readonly mesh: THREE.InstancedMesh;
   private n = 0;

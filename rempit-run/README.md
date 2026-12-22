@@ -21,7 +21,7 @@ npm run dev        # then open the URL it prints (usually http://localhost:5173)
 | Command | What it does |
 |---|---|
 | `npm run dev` | Dev server with hot reload |
-| `npm test` | Headless smoke test (runs in Node, no browser): the route, every bike on every level ridden to the finish by a bot, each scoring rule, crashes, rage, road works, the streamed world |
+| `npm test` | Headless smoke test (runs in Node, no browser): the route, every bike on every level ridden to the finish by a bot, each scoring rule, crashes, rage, road works, every vehicle model and its lamps, the lights after dark, the streamed world |
 | `npm run typecheck` | TypeScript check |
 | `npm run build` | Production build into `dist/` |
 | `npm run preview` | Serve the production build locally |
@@ -94,6 +94,81 @@ the flyovers (they'll tell you what they think), and the R&R across the median.
 | 1 2 3 4 / Enter | Pick a ride (Esc goes back to the bikes) |
 | R / N / M | On the result: ride again / next ride / menu |
 
+## How it looks
+
+**Vehicles** are [Polyfork](https://polyfork.dev) models, the same ones as in Parking Rush plus a fuel tanker and an
+express coach: 21 kinds (credits below). Each is one mesh and one draw call: a single shader (`VehicleMaterial` in
+`src/vehicle/vehicleGeo.ts`) paints it, lights its lamps, turns its wheels, leans it on its springs, dents its doors
+where you kick them and takes its mirrors off when you clip them. Within 230 m of you they're the models (casting
+shadows within 78 m), further off a few boxes in the same colours. The other carriageway is instanced. If the pack
+doesn't load, every vehicle is a box car. A lorry or car that gets between the camera and you turns see-through.
+Your two bikes, your rider and everyone else on the road are the game's own (`bikeParts.ts`, `bikeMesh.ts`,
+`people.ts`). `/tools/vehicle-viewer.html` on the dev server shows the lot, by day and by night, braking, dented and
+from far off.
+
+**After dark** (and in the storm) everyone drives with their lights on: head lamps that throw a beam on the road, tail
+lamps that brighten when they brake, and a glow over each lamp that you only see from the side it faces. On a wet road
+they all leave long streaks on the asphalt. Your headlight is a real light, and the studs in the road and the marker
+posts shine back at it. Sodium lamps light the interchanges and the run in from UPM to Sungai Besi, white floodlights
+the toll plazas and the R&R: how much light falls where is worked out when a stretch of road is built and stored in
+its geometry, so hundreds of street lights cost nothing, and vehicles light up as they pass under them. Windows, shop
+signs, billboards and the electronic boards come on too.
+
+**The highway** is built in 100 m chunks as you ride, a piece at a time so that no frame has to wait: asphalt with
+wheel tracks, patches and skid marks, guardrails, gantries and signs, flyovers, power lines, the land rolling up into
+hills and cuttings, oil palm estates, bamboo and rain trees, bougainvillea on the median, terrace houses, shophouses,
+flats, factories, and the KL skyline. A busy view is 150-330 draw calls.
+
+### The model packs
+
+Both packs are committed. They're made from files already in this repo (Parking Rush's pack and scenery models, and
+Racing Fun Run's GLBs), so only run these after changing one of those or a size in `src/vehicle/carTypes.ts`:
+
+```bash
+node scripts/pack-vehicles.ts   # public/models/vehicles.bin (667 KB) and src/vehicle/vehicles.json
+node scripts/pack-scenery.ts    # public/models/scenery.bin (57 KB) and src/world/scenery.json
+```
+
+`pack-vehicles.ts` takes the side mirrors off into parts of their own, fits every body to the size the collisions go
+by, sets indicators and reversing lamps into the lamp clusters of models that have none, and notes what each one looks
+like from far off.
+
+### Credits
+
+The models are by [Polyfork](https://polyfork.dev), each
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), resized and repainted for the game:
+
+| Model | In the game |
+|---|---|
+| [Compact Hatchback](https://polyfork.dev/asset/compact-hatchback-386417) | kompak (a Kancil / Axia) |
+| [Small Hatchback Car](https://polyfork.dev/asset/small-hatchback-car-7e8ab3) | hatchback (a Myvi) |
+| [Saloon Car](https://polyfork.dev/asset/saloon-car-06e7d9) | sedan |
+| [Family Minivan](https://polyfork.dev/asset/family-minivan-924de0) | MPV |
+| [Family Crossover SUV](https://polyfork.dev/asset/family-crossover-suv-42027f) | SUV |
+| [Black Hire Minivan](https://polyfork.dev/asset/black-hire-minivan-7994f2) | the big black luxury MPV (an Alphard / Vellfire) |
+| [City Taxi](https://polyfork.dev/asset/city-taxi-eefa91) | red budget taxi |
+| [Suburban Pickup Truck](https://polyfork.dev/asset/suburban-pickup-truck-d15ea2) | double-cab pickup |
+| [Kei Van](https://polyfork.dev/asset/kei-van-211ed5) | small box van (a Gran Max) |
+| [Delivery Van](https://polyfork.dev/asset/delivery-van-84f155) | high-roof delivery van |
+| [Delivery Moped](https://polyfork.dev/asset/delivery-moped-1aa2ce) | kapcai in the traffic, with or without its food box |
+| [Rental Scooter](https://polyfork.dev/asset/rental-scooter-031ee2) | scooter |
+| [Delivery Truck](https://polyfork.dev/asset/delivery-truck-a9537e) | small lorry |
+| [Box Delivery Truck](https://polyfork.dev/asset/box-delivery-truck-4b4d0a) | aluminium-box lorry |
+| [Garbage Truck](https://polyfork.dev/asset/garbage-truck-a7ffbf) | rubbish truck |
+| [Box Truck](https://polyfork.dev/asset/box-truck-7ac56a) | big box lorry |
+| [Concrete Mixer Truck](https://polyfork.dev/asset/concrete-mixer-truck-4a8d94) | cement mixer |
+| [Container Truck](https://polyfork.dev/asset/container-truck-c88f08) | container lorry |
+| [Aviation Fuel Tanker Truck](https://polyfork.dev/asset/aviation-fuel-tanker-truck-37ed29) | fuel tanker |
+| [Low-Floor City Bus](https://polyfork.dev/asset/low-floor-city-bus-c64301) | city bus |
+| [Single-Deck City Bus](https://polyfork.dev/asset/single-deck-city-bus-397d79) | express coach |
+| [Sycamore Fig Tree](https://polyfork.dev/asset/sycamore-fig-tree-f57765) | rain trees |
+| [Plane Tree](https://polyfork.dev/asset/plane-tree-01be2e) | round broadleaf trees |
+| [Palm Tree](https://polyfork.dev/asset/palm-tree-a307da) | coconut palms |
+| [Round Bush](https://polyfork.dev/asset/round-bush-cd2ac0) | bushes |
+| [Bamboo Grove Clump](https://polyfork.dev/asset/bamboo-grove-clump-7c747d) | bamboo |
+| [Banana Plant](https://polyfork.dev/asset/banana-plant-978d7f) | wild bananas |
+| [Cobra-Head Street Light](https://polyfork.dev/asset/cobra-head-street-light-3e25b8) | the street lights on the median |
+
 ## Voices
 
 Every line people say (all in `src/game/lines.ts`, in Manglish) is spoken with a recorded voice made by Kokoro TTS,
@@ -115,11 +190,15 @@ node make-voices.ts --dry    # print how every line will be pronounced, without 
 | Path | What's in it |
 |---|---|
 | `src/route/route.ts` | The road: km markers, landmarks, the hand-drawn curve and gradients, the lanes, toll plazas, flyovers |
-| `src/world/highway.ts` | The streamed world: 100 m chunks of road, rails, land, plantations, towns, signs, flyovers, plazas, KL skyline |
-| `src/world/env.ts` | Sky, sun, fog, rain and lightning per time of day |
-| `src/world/nightLights.ts` | Every vehicle's lights at night: lamp glows and headlight beams on the road (three draw calls for all of them) |
-| `src/vehicle/` | The two bikes (specs, models, riding physics) and the cars, lorries, tankers and buses |
+| `src/world/highway.ts` | The streamed world: 100 m chunks of road, rails, signs, flyovers, plazas, the R&R and what stands beside it |
+| `src/world/land.ts`, `flora.ts`, `facades.ts`, `signs.ts` | What the chunks are made of: the ground, everything that grows, the buildings' fronts, signs and billboards |
+| `src/world/env.ts`, `sky.ts` | Sky, sun, fog, rain and lightning per time of day |
+| `src/world/nightLights.ts`, `glow.ts`, `wetLights.ts` | Every vehicle's lights after dark: lamp glows, headlight beams on the road, streaks in the wet (three draw calls for all of them) |
+| `src/world/streetLights.ts`, `roadKit.ts` | Where the street lights are and how much light falls where |
+| `src/vehicle/` | The two bikes (specs, models, riding physics), the cars, lorries, tankers and buses (`vehicleGeo.ts`, `carMesh.ts`; sizes and colours in `carTypes.ts`), and the people |
 | `src/ai/traffic.ts` | Highway traffic: car-following, the fast lane (cruisers, speeders, lane hoggers), signalled and unsignalled lane changes, road rage |
 | `src/game/` | The rules and scoring, levels, hazards and road works, everything people say |
 | `src/ui/` | Menus, HUD, speech bubbles |
 | `scripts/smoke-test.ts` | The headless test |
+| `scripts/pack-vehicles.ts`, `pack-scenery.ts` | Make the model packs (see above) |
+| `tools/vehicle-viewer.html` | Every vehicle in rows, on the dev server |

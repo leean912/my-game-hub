@@ -43,8 +43,10 @@ interface ModelMeta {
   /** Where the mirrors are: left (+X), right. */
   mir?: number[][];
   palette: string[]; paint: number[]; glass: number[]; extra?: number[]; extraColors?: number[]; parts: PartMeta[];
+  /** What it looks like from far off (not for bikes): boxes `b` = width, y from, to, z from, to; `s` = its front, back, sides and top: [colour ('' = its paint), and where its glass is]. */
+  far?: { b: number[]; round?: boolean; s: (string | number)[][] }[];
 }
-const MODELS = PACK.models as Record<string, ModelMeta>;
+const MODELS = PACK.models as unknown as Record<string, ModelMeta>;
 
 let packBuf: ArrayBuffer | null = null;
 const CACHE = new Map<string, VehicleGeo>();
@@ -67,6 +69,7 @@ export function useVehiclePack(buf: ArrayBuffer | null) {
   if (buf && buf.byteLength !== PACK.bytes) throw new Error(`vehicles.bin is ${buf.byteLength} bytes, vehicles.json expects ${PACK.bytes}: re-run scripts/pack-vehicles.ts`);
   packBuf = buf;
   CACHE.clear();
+  FAR_CACHE.clear();
   MIRROR_CACHE.clear();
 }
 
@@ -83,11 +86,11 @@ export function vehicleGeo(t: CarType): VehicleGeo {
   return g;
 }
 
-/** The cheap box version, for vehicles far away. */
+/** The cheap version, for vehicles far away: a few boxes. */
 export function farGeo(t: CarType): VehicleGeo {
   let g = FAR_CACHE.get(t.key);
   if (!g) {
-    g = boxGeo(t, true);
+    g = hasModel(t) && MODELS[t.key].far ? farModel(t, MODELS[t.key], vehicleGeo(t)) : boxGeo(t, true);
     FAR_CACHE.set(t.key, g);
   }
   return g;
@@ -289,6 +292,50 @@ function boxGeo(t: CarType, far: boolean): VehicleGeo {
   return { geo, bare: null, model: false, spots: { head, tail }, extraColors: null, size: geo.boundingBox!.getSize(new THREE.Vector3()), hubY: t.wheelR };
 }
 
+/** A model from far off: the few boxes the pack notes for it, each side in the colour (and with the glass) the model shows there. */
+function farModel(t: CarType, m: ModelMeta, near: VehicleGeo): VehicleGeo {
+  const pos: number[] = [], col: number[] = [], paint: number[] = [], parts: THREE.BufferGeometry[] = [], c = new THREE.Color();
+  const look = (hex: string): [THREE.Color, number] => (hex ? [c.set(hex), isShiny(c) ? 4 : 0] : [WHITE, 1]);
+  for (const { b: [w, y0, y1, z0, z1], round, s } of m.far!) {
+    if (round) {
+      const [color, kind] = look(s[2][0] as string), h = y1 - y0;
+      parts.push(tagged(new THREE.CylinderGeometry(1, 1, 1, 8).rotateX(Math.PI / 2).scale(w * 0.48, h / 2, z1 - z0).translate(0, (y0 + y1) / 2 - 0.05, (z0 + z1) / 2), color, kind));
+      continue;
+    }
+    const x = w / 2;
+    // Each side: which of `s` it is, and its corner, way across, way up and way out.
+    const sides: [number, number[], number[], number[], number[]][] = [
+      [0, [-x, y0, z1], [w, 0, 0], [0, y1 - y0, 0], [0, 0, 1]], [1, [x, y0, z0], [-w, 0, 0], [0, y1 - y0, 0], [0, 0, -1]],
+      [2, [x, y0, z1], [0, 0, z0 - z1], [0, y1 - y0, 0], [1, 0, 0]], [2, [-x, y0, z0], [0, 0, z1 - z0], [0, y1 - y0, 0], [-1, 0, 0]],
+      [3, [-x, y1, z1], [w, 0, 0], [0, 0, z0 - z1], [0, 1, 0]],
+    ];
+    for (const [k, o, U, V, n] of sides) {
+      const quad = (u0: number, v0: number, u1: number, v1: number, out: number, color: THREE.Color, kind: number) => {
+        for (const [u, v] of [[u0, v0], [u1, v0], [u1, v1], [u0, v0], [u1, v1], [u0, v1]]) {
+          for (let a = 0; a < 3; a++) pos.push(o[a] + U[a] * u + V[a] * v + n[a] * out);
+          col.push(color.r, color.g, color.b);
+          paint.push(kind);
+        }
+      };
+      const [hex, ...pane] = s[k] as [string, ...number[]];
+      quad(0, 0, 1, 1, 0, ...look(hex));
+      // (The sides are noted from front to back: the other way round on its right.)
+      if (pane.length) quad(n[0] < 0 ? 1 - pane[2] : pane[0], pane[1], n[0] < 0 ? 1 - pane[0] : pane[2], pane[3], 0.02, GLASS, 3);
+    }
+  }
+  const n = paint.length;
+  parts.push(withAttributes(new Float32Array(pos), new Float32Array(col), new Float32Array(paint), new Float32Array(n), new Float32Array(n * 4)));
+  for (const [x, z] of [[1, 1], [-1, 1], [1, -1], [-1, -1]]) {
+    const at = [x * (t.width / 2 - 0.12), t.wheelR, z * (t.length / 2 - 0.72)];
+    parts.push(tagged(new THREE.CylinderGeometry(t.wheelR, t.wheelR, 0.22, 6).rotateZ(Math.PI / 2).translate(at[0], at[1], at[2]), TYRE, 0, 0, [...at, -z]));
+  }
+  const geo = mergeGeometries(parts, false)!;
+  for (const g of parts) g.dispose();
+  geo.computeBoundingBox();
+  geo.computeBoundingSphere();
+  return { ...near, geo, bare: null, model: false };
+}
+
 // ---------------------------------------------------------------- the material
 
 const VERT_PARS = /* glsl */ `
@@ -325,6 +372,7 @@ uniform mat3 normalMatrix;
 uniform vec4 uDents[MAX_DENTS];
 uniform int uDentN;
 uniform float uWet;
+uniform float uFade;
 varying vec3 vGlow;
 varying vec2 vGloss;
 varying vec3 vSpot;
@@ -358,6 +406,7 @@ export class VehicleMaterial extends THREE.MeshStandardMaterial {
     uWet: WET,
     /** The street light falling on it from above (linear rgb). */
     uLit: { value: new THREE.Vector3() },
+    uFade: { value: 0 },
     uStreet: STREET.uStreet,
   };
   private nextDent = 0;
@@ -406,6 +455,8 @@ export class VehicleMaterial extends THREE.MeshStandardMaterial {
       s.fragmentShader = s.fragmentShader
         .replace('#include <color_pars_fragment>', '#include <color_pars_fragment>\n' + FRAG_PARS)
         .replace('#include <color_fragment>', /* glsl */ `#include <color_fragment>
+          // See-through: this share of its pixels left out, evenly spread.
+          if (uFade > 0.0 && fract(52.9829189 * fract(dot(floor(gl_FragCoord.xy), vec2(0.06711056, 0.00583715)))) < uFade) discard;
           // Dents where you kicked it: a crumpled hollow, its walls catching the light, scuffed in the middle.
           vec3 vehTilt = vec3(0.0);
           float vehScuff = 0.0;
@@ -440,6 +491,10 @@ export class VehicleMaterial extends THREE.MeshStandardMaterial {
 
   /** The street light on it right now (streetLight() at its place on the road). */
   lit(rgb: readonly number[]) { this.u.uLit.value.set(rgb[0], rgb[1], rgb[2]); }
+
+  /** How see-through it is (0 solid .. 1 gone). */
+  set fade(k: number) { this.u.uFade.value = k; }
+  get fade() { return this.u.uFade.value; }
 
   wheels(spin: number, steer = 0) { this.u.uWheel.value.set(spin, steer); }
 

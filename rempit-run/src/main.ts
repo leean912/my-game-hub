@@ -331,6 +331,7 @@ async function boot() {
     p.rig.head.visible = !(rig.mode === 'helmet' && !rig.rear && p.state === 'riding');
     const t = camTarget();
     rig.update(dt, t);
+    game.traffic.clearView(rig.camera.position, p.rig.root.position, p.s, dt);
     nightLights.update(rig.camera.position, game.traffic, game.player, game.playerBraking, wet, street);
     env.update(dt, rig.camera, t.x, t.y, t.z, game.rain);
     setWind(time, env.wind * (1 + game.rain));

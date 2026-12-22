@@ -82,6 +82,11 @@ interface AreaDef {
    */
   parallelLeft?: { from: [number, number]; to: [number, number] }[];
   /**
+   * Car-park lanes (left out of the traffic otherwise) that are the only way out of somewhere: every piece
+   * of road lying along the line `from` -> `to` (lat, lng) is open to traffic after all (but gets no bays).
+   */
+  wayOut?: { from: [number, number]; to: [number, number] }[];
+  /**
    * Plain service roads (not driveways, alleys or car-park aisles, not private)
    * are real shop streets here: drive on them like any other street.
    */
@@ -125,6 +130,9 @@ const AREAS: Record<string, () => AreaDef> = {
       around: corners, bounds: (proj) => boxOf(corners.map((n) => proj(n.lat, n.lon)), 12), noBaysAtHouses: true, fiveFootWays: true, serviceStreets: true,
       // Jalan 27/70A (the user's two points): straight and narrow, side parking on the left only.
       parallelLeft: [{ from: [3.161902, 101.649021], to: [3.163634, 101.650658] }],
+      // The car park off Jalan 23/70A: two one-way roads lead into its far corner, and this one-way lane out of it, to
+      // Jalan 22A/70A. (Without it, traffic that turns in there never gets out again.)
+      wayOut: [{ from: [3.163264, 101.651661], to: [3.162857, 101.652105] }],
     };
   },
 };
@@ -515,6 +523,13 @@ for (const s of segs) {
 }
 
 // ---------------------------------------------------------------- write
+
+for (const rule of area.wayOut ?? []) {
+  const A = proj(...rule.from), B = proj(...rule.to), len = Math.hypot(B[0] - A[0], B[1] - A[1]), ux = (B[0] - A[0]) / len, uz = (B[1] - A[1]) / len;
+  for (const s of segs) {
+    if (s.pts.every(([x, z]) => Math.abs((x - A[0]) * uz - (z - A[1]) * ux) < 2 && Math.abs((x - A[0]) * ux + (z - A[1]) * uz - len / 2) < len / 2 + 2)) s.ai = true;
+  }
+}
 
 const out = {
   meta: {

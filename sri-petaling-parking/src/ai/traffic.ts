@@ -8,6 +8,7 @@ import {
   EDGES, LEGAL_EDGES, NODES, TERMINAL_STARTS, alongLane, distToLaneSpot, edgeToward, incoming, isDeadEnd, isGapLane, lanePoint, nextEdge, type GEdge,
 } from './roadGraph.ts';
 import { PathFollower, type TrackResult } from './pathFollower.ts';
+import { bendAt, inJunction, laneRoad, laneStart, lineBeside, linePoint, noFolds, onLine, roadLine, stretchAt, type OnLine } from './roadLine.ts';
 import { inBay, noseInHeading, type Bay } from '../world/bays.ts';
 import { TALK, CUT_IN_LINES, DP_LINES, DP_RUDE_LINES, DP_SORRY_LINES, DP_STOP_LINES, BIKE_SIGNAL_LINES, BIKE_WRONGWAY_LINES, FLASH_WRONGWAY, FLASH_AHEAD, FLASH_THANKS, SLOW_PEER, SLOW_RUDE, SLOW_SORRY } from '../game/lines.ts';
 
@@ -100,24 +101,40 @@ interface Steered { x: number; z: number; heading: number; speed: number; revers
  * turns, and turns no tighter than a real car can (a bit tighter at a crawl). Returns the speed it was
  * aiming for. Doesn't move it.
  */
-function steerStep(c: Steered, tx: number, tz: number, vTarget: number, radius: number, dt: number) {
+function steerStep(c: Steered, tx: number, tz: number, vTarget: number, radius: number, dt: number, tightest = 2.6) {
   const desired = Math.atan2(tx - c.x, tz - c.z);
   const motion = c.reverse ? c.heading + Math.PI : c.heading;
   const diff = wrapAngle(desired - motion);
-  // Slow right down for sharp turns, so tight real-world corners are taken at walking pace.
+  // Slow right down for sharp turns, so tight real-world corners are taken at walking pace. (No slower than
+  // that, on a motorbike.)
   let target = vTarget * clamp(1 - Math.abs(diff) / 1.2, 0.15, 1);
-  if (vTarget > 2) target = Math.max(target, Math.min(vTarget, 2));
+  if (vTarget > 2 || tightest < 2) target = Math.max(target, Math.min(vTarget, 2));
   const acc = target > c.speed ? 3.5 : 8;
   c.speed = Math.max(0, c.speed + clamp(target - c.speed, -acc * dt, acc * dt));
   // Like a real car: no turning on the spot. Crawling cars may turn a bit tighter.
-  const r = c.speed < 3 ? Math.max(2.6, radius * Math.max(c.speed, 0.1) / 3) : radius;
+  const r = c.speed < 3 ? Math.max(tightest, radius * Math.max(c.speed, 0.1) / 3) : radius;
   const maxRate = c.speed / r;
   c.heading = wrapAngle(c.heading + clamp(diff, -maxRate * dt, maxRate * dt));
   return { target, diff };
 }
 
+/** A motorbike riding along turns about its back wheel, this far behind its middle (m), so its tail hardly swings out; and how tight it can turn (m) at walking pace. */
+const BIKE_PIVOT = 0.6;
+const BIKE_TURN = 1.7;
 /** Pulling out round you from behind, it creeps (m/s) till its nose is alongside you: a tighter turn, so it needs less run-up. */
 const PASS_CREEP = 2;
+/** The least room (m) a motorbike leaves between itself and another vehicle riding past it. (It only does that slowly: see filterV.) */
+const BIKE_ROOM = 0.06;
+/**
+ * How far up its path (m) a car cruising along steers for: further the faster it goes, but close by ducking out of
+ * a tight spot. (The same for a motorbike at any walking pace, so the way out it sees standing still is the one it rides.)
+ */
+const lookAhead = (car: AICar) =>
+  car.tight > 0 ? 1.3 : car.type.bike ? 3 + Math.max(0, car.speed - 2) * 0.55 : 3 + car.speed * 0.45;
+/** (Scratch, for rideAhead: the point it's steering for, and how far off that it's heading, in radians.) */
+const AIM = { x: 0, z: 0, off: 0 };
+/** How fast (m/s) a motorbike dares to ride past something with `gap` m between them: walking pace past mirrors, faster with more room. */
+const squeezeSpeed = (gap: number) => Math.max(1.8, 2.2 + 11 * (gap - 0.1));
 /** The room (m) a motorbike keeps from other vehicles at `speed` (m/s): 6 cm at walking pace, up to 20 cm. */
 const bikeMargin = (speed: number) => clamp(0.04 + 0.025 * speed, 0.06, 0.2);
 
@@ -198,6 +215,8 @@ export class AICar {
   speed = 0;
   reverse = false;
   readonly path = new PathFollower();
+  /** The last few junctions on its route (see nextEdge). */
+  been: string[] = [];
   cruise = 7;
   stateT = 0;
   waitT = 0;
@@ -238,12 +257,30 @@ export class AICar {
   /** Motorbikes: the line it's picked through the traffic on lane `bikeLane` (sideways, + = left; NaN = its usual line), when it looks again, and how fast it dares filter there (m/s). */
   bikeL = NaN;
   bikeLane = -1;
-  /** ...and how far along the lane that line runs before it goes back to its usual line. */
-  bikeEnd = 0;
+  /** ...the lane it came from, and how much further (m) that line runs before it goes back to its usual line. */
+  bikeFrom = -1;
+  bikeRun = 0;
   planT = 0;
   filterV = Infinity;
+  /** ...and how long it's been standing with its line clear, by the look of it (s). */
+  clearT = 0;
+  /** (A motorbike.) Squeezing past another one between two queues, or got stuck a moment ago (`slimT` s to go): every centimetre counts (see updateBikeLine). */
+  slim = false;
+  slimT = 0;
+  /** ...and squeezing along right by the kerb. */
+  byKerb = false;
+  /** Motorbikes: ducking out from close behind something to its line, slowly and as tight as it can turn, for this much further (m). */
+  tight = 0;
   /** Motorbikes: walking the bike sideways to this line (stopped too close behind something to ride over to it), NaN = not. */
   paddleL = NaN;
+  paddleX = 0;
+  paddleZ = 0;
+  paddleH = 0;
+  paddleT = 0;
+  /** ...how far it may still roll back doing it (m); and the side that didn't work (1 = left, -1 = right), and for how long it won't try that again. */
+  paddleBack = 0;
+  paddleNo = 0;
+  paddleNoT = 0;
   /** Motorbikes: leaning into the turn (radians). */
   lean = 0;
   /** Getting round you: seconds before it tries again, and how long it's waited behind you before trying at all. */
@@ -334,9 +371,11 @@ export class AICar {
   onWrong = false;
   announced = false;
   retreatNode = '';
-  /** Lane it reverses into while retreating, then drives out along. */
+  /** Lane it reverses into while retreating, then drives out along... */
   retreatLane = -1;
-  /** Retreat: false while waiting (hazards on) for the junction behind to clear. */
+  /** ...and the side roads at that junction it could pick from. */
+  retreatRoads: number[] = [];
+  /** Retreat: false until the junction behind is clear, and it's this one's turn to back into it. */
   retreatGo = false;
   /** Seconds spent turning hard without reaching the target (circling a corner it can't make). */
   orbitT = 0;
@@ -457,6 +496,51 @@ const gapSpeed = (gap: number, pref = QUEUE_GAP) => {
   return free <= 0 ? 0 : Math.min(Math.sqrt(2 * 4 * free), free * 2);
 };
 
+/** Something on the road a motorbike's about to ride (see updateBikeLine). */
+interface OnRoad {
+  /** From..to along the road, right..left across it. */
+  a: number;
+  b: number;
+  r: number;
+  l: number;
+  /** How fast it's going the bike's way (m/s). */
+  u: number;
+  /** How far over the bike can ride there. */
+  lo: number;
+  hi: number;
+  /** A motorbike, facing the other way (`far`: a good way off yet); something coming the other way. */
+  bike: boolean;
+  far?: boolean;
+  coming: boolean;
+  /** Right beside the bike now, and the room between them. */
+  beside: boolean;
+  gap: number;
+  /** (Another motorbike, meeting it along the middle: see updateBikeLine.) How far over that'll be by then, and the room the two leave. */
+  over?: number;
+  room?: number;
+}
+
+/** On a two-way road: something in one of the lanes, from..to along the road, and how far it reaches toward the middle. */
+interface Side { a: number; b: number; x: number; mine: boolean }
+/** Motorbike `c` coming the other way along the middle of it at `u` m/s, from..to along the road. (`waits`: for this one to come through first.) */
+interface Mate { a: number; b: number; u: number; c: AICar; ob?: OnRoad; waits?: boolean }
+/** Two motorbikes meeting along the middle of the road start to make room for each other this far apart (m). */
+const MEET = 22;
+
+/** Something a motorbike might touch riding on (see bikeAhead). */
+interface Near {
+  o: Obstacle;
+  /** The room it keeps from it; within `r` of it they might touch. */
+  m: number;
+  r: number;
+  /** How far inside that room it is already, and how deep the two really overlap. */
+  now: number;
+  real: number;
+}
+
+/** What a motorbike riding on would touch, after how far (m), which way it's heading there, and how fast (m/s) it could ride on into it: as fast as that gets out of its way. */
+interface Hit { d: number; o: Obstacle; h: number; u: number }
+
 interface Blocked {
   gap: number;
   isPlayer: boolean;
@@ -464,6 +548,8 @@ interface Blocked {
   id: number;
   /** True if the obstacle is NOT in our lane: we're just off-line and would clip it. */
   offLine: boolean;
+  /** (A motorbike.) How fast the obstacle gets out of its way: see Hit. */
+  u?: number;
 }
 
 export class Traffic {
@@ -512,7 +598,7 @@ export class Traffic {
    * it now, the lane (direction) it's taking, and since when. Traffic the other
    * way waits outside, and the first car that had to wait goes next.
    */
-  private gapHold = new Map<number, { cars: Set<number>; lane: number; from: number; t: number }>();
+  private gapHold = new Map<number, { cars: Map<number, number>; lane: number; from: number; t: number }>();
   /** Gap (segment id) -> who goes next: the first car that had to wait, its lane through the gap and the road it comes from. */
   private gapNext = new Map<number, { car: number; lane: number; from: number }>();
 
@@ -617,6 +703,7 @@ export class Traffic {
    * How far over a motorbike rides `s` m along lane `e`: fully out to its side
    * mid-block, easing back into the lane over the last 12 m before the junction
    * (and the first 6 m after one), where cars turn across and swing their tails.
+   * (On a street too short for that, only as far out as it gets.)
    */
   private bikeLat(car: AICar, e: GEdge, s: number) {
     return this.sideLat(e, s, car.splitSide);
@@ -624,12 +711,11 @@ export class Traffic {
 
   /** bikeLat, for a bike riding on `side`. */
   private sideLat(e: GEdge, s: number, side: 1 | -1) {
-    const L = e.len, a = Math.min(6, L / 3), b = Math.min(12, L / 3);
-    return this.splitLat(e, side) * clamp(Math.min(s / a, (L - s) / b), 0, 1);
+    return this.splitLat(e, side) * clamp(Math.min(s / 6, (e.len - s) / 12), 0, 1);
   }
 
   /** The line a car follows along lane `e` from `from` m on: the lane itself, or a motorbike's line beside it. */
-  private laneLine(car: AICar, e: GEdge, from = -1): [number, number][] {
+  private laneLine(car: AICar, e: GEdge, from = -1): (readonly [number, number, number?])[] {
     if (!car.type.bike) {
       const out: [number, number][] = [];
       let acc = 0;
@@ -639,21 +725,9 @@ export class Traffic {
       }
       return out;
     }
-    const L = e.len, a = Math.min(6, L / 3), b = Math.min(12, L / 3);
-    const ss = [0, a, L - b, L];
-    for (let x = a + 8; x < L - b; x += 8) ss.push(x);
-    let acc = 0;
-    for (let k = 1; k < e.pts.length; k++) { acc += Math.hypot(e.pts[k][0] - e.pts[k - 1][0], e.pts[k][1] - e.pts[k - 1][1]); ss.push(acc); }
-    ss.sort((x, y) => x - y);
-    const out: [number, number][] = [];
-    let last = -Infinity;
-    for (const x of ss) {
-      if ((x <= from + 0.5 && x < L) || x - last < 0.5 || x > L) continue;
-      last = x;
-      const p = lanePoint(e, x, this.bikeLat(car, e, x));
-      out.push([p.x, p.z]);
-    }
-    return out;
+    const R = laneRoad(e), L = R.s[R.s.length - 1], s1 = Math.max(0, from + 0.5);
+    if (s1 >= L - 0.5) return [e.pts[e.pts.length - 1]];
+    return noFolds(lineBeside(R, s1, L, (s) => this.bikeLat(car, e, s), [Math.min(6, L / 3), Math.max(L - 12, L / 3)]));
   }
 
   private add(role: AIRole, type: CarType, color: number, x: number, z: number, heading: number) {
@@ -1036,13 +1110,13 @@ export class Traffic {
     // Gaps between junctions: free once every car crossing it this way is
     // through (or they've been at it so long something's wrong: let the other side go).
     for (const [seg, h] of this.gapHold) {
-      for (const id of h.cars) {
+      for (const [id, lane] of h.cars) {
         const c = this.byId.get(id);
-        if (!c || c.state !== 'cruise' || c.path.tags.indexOf(h.lane, c.path.seg) < 0) h.cars.delete(id);
+        if (!c || c.state !== 'cruise' || c.path.tags.indexOf(lane, c.path.seg) < 0) h.cars.delete(id);
       }
       if (h.cars.size && this.time - h.t < 20) continue;
       this.gapHold.delete(seg);
-      for (const id of h.cars) { const c = this.byId.get(id); if (c) c.gapCd = 6; }
+      for (const id of h.cars.keys()) { const c = this.byId.get(id); if (c) c.gapCd = 6; }
     }
     for (const [seg, w] of this.gapNext) {
       const c = this.byId.get(w.car);
@@ -1189,6 +1263,17 @@ export class Traffic {
         if (fixed(b) || (!fixed(a) && (a.type.bike && !b.type.bike || (a.type.bike === b.type.bike && a.speed > b.speed)))) { mover = a; dir = -1; }
         if (fixed(mover)) continue;
         const push = sep.depth - 0.02;
+        // (Not out of the one and into another: then the other of the two makes room, or nobody.)
+        const into = (c: AICar, way: number) => {
+          const x = c.x + sep.nx * push * way, z = c.z + sep.nz * push * way;
+          return this.obstacles.some((o) => o.id !== a.id && o.id !== b.id && Math.abs(o.x - x) < 14 && Math.abs(o.z - z) < 14 &&
+            overlapDepth(x, z, c.heading, c.halfW, c.halfL, o.x, o.z, o.heading, o.halfW, o.halfL) > Math.max(0.01, overlapDepth(c.x, c.z, c.heading, c.halfW, c.halfL, o.x, o.z, o.heading, o.halfW, o.halfL)));
+        };
+        if (into(mover, dir)) {
+          mover = mover === a ? b : a;
+          dir = -dir;
+          if (fixed(mover) || into(mover, dir)) continue;
+        }
         mover.x += sep.nx * push * dir;
         mover.z += sep.nz * push * dir;
         mover.body.setNextKinematicTranslation({ x: mover.x, y: 0, z: mover.z });
@@ -1198,8 +1283,9 @@ export class Traffic {
 
   // ---------- motion ----------
 
-  private move(car: AICar, dt: number, tr: TrackResult, vTarget: number, radius: number) {
-    const { target, diff } = steerStep(car, tr.tx, tr.tz, vTarget, radius, dt);
+  private move(car: AICar, dt: number, tr: TrackResult, vTarget: number, radius: number, pivot = 0) {
+    const h = car.heading;
+    const { target, diff } = steerStep(car, tr.tx, tr.tz, vTarget, radius, dt, pivot ? BIKE_TURN : undefined);
     // Watchdog: circling around a corner too tight to make? Move on to the next waypoint.
     if (Math.abs(diff) > 1.2 && car.speed > 0.5) car.orbitT += dt;
     else car.orbitT = Math.max(0, car.orbitT - dt);
@@ -1208,8 +1294,8 @@ export class Traffic {
       car.path.seg = Math.min(car.path.seg + 1, Math.max(0, car.path.length - 2));
     }
     const mh = car.reverse ? car.heading + Math.PI : car.heading;
-    car.x += Math.sin(mh) * car.speed * dt;
-    car.z += Math.cos(mh) * car.speed * dt;
+    car.x += Math.sin(mh) * car.speed * dt + pivot * (Math.sin(car.heading) - Math.sin(h));
+    car.z += Math.cos(mh) * car.speed * dt + pivot * (Math.cos(car.heading) - Math.cos(h));
     car.braking = target < car.speed - 0.4 || car.speed < 0.15;
   }
 
@@ -1238,21 +1324,7 @@ export class Traffic {
       [car.x + fx * 0.05, car.z + fz * 0.05, car.heading + turn * 0.25],
     ];
     const reach = car.halfL + 3.5;
-    // A car is reversing out into a junction on our route: wait outside it.
-    const myEdge = EDGES[car.path.currentTag];
-    for (const [nodeId, holder] of this.junctionHold) {
-      if (holder === car.id) continue;
-      const n = NODES[nodeId];
-      // Cars on the street the reversing car is backing out of are heading out
-      // through the junction, away from it: let them clear it.
-      if (myEdge && myEdge.seg === this.byId.get(holder)?.wrongStreet) continue;
-      if (Math.hypot(n.x - car.x, n.z - car.z) < JUNCTION_BOX) continue; // already inside: clear out
-      const pr = car.path.probe(car.x, car.z, n.x, n.z, 30);
-      if (pr && pr.lat < 6) {
-        const g = pr.along - car.halfL - JUNCTION_BOX;
-        if (g < res.gap) { res.gap = g; res.isPlayer = false; res.id = holder; res.offLine = false; }
-      }
-    }
+    this.junctionWait(car, res);
     this.gapWait(car, res);
     const M = 0.1; // personal space margin
     // A motorbike squeezing past keeps a bit more space from other vehicles (their back ends swing out in a
@@ -1306,6 +1378,182 @@ export class Traffic {
     return res;
   }
 
+  /** A car is reversing out into a junction on our route: wait outside it. */
+  private junctionWait(car: AICar, res: Blocked) {
+    const myEdge = EDGES[car.path.currentTag];
+    for (const [nodeId, holder] of this.junctionHold) {
+      if (holder === car.id) continue;
+      const n = NODES[nodeId];
+      // Cars on the street the reversing car is backing out of are heading out
+      // through the junction, away from it: let them clear it.
+      if (myEdge && myEdge.seg === this.byId.get(holder)?.wrongStreet) continue;
+      if (Math.hypot(n.x - car.x, n.z - car.z) < JUNCTION_BOX) continue; // already inside: clear out
+      const pr = car.path.probe(car.x, car.z, n.x, n.z, 30);
+      if (pr && pr.lat < 6) {
+        const g = pr.along - car.halfL - JUNCTION_BOX;
+        if (g < res.gap) { res.gap = g; res.isPlayer = false; res.id = holder; res.offLine = false; }
+      }
+    }
+  }
+
+  /**
+   * gapAhead for a motorbike riding along. A bike is narrow and spends its life with something right
+   * beside it, so instead of asking "is it near my path?" it rides its path ahead in its head, in small
+   * steps, and looks where its own outline would really touch something. Something beside it can only
+   * stop it from turning that way, never from riding straight on: it turns as far as there's room for,
+   * and carries on past. Returns what's in its way, and where to steer. (It doesn't wait outside a junction
+   * for a car reversing out, as cars do: it rides round it if there's room.)
+   */
+  private bikeAhead(car: AICar, tr: TrackResult): { blocked: Blocked; tr: TrackResult } {
+    const res: Blocked = { gap: Infinity, isPlayer: false, id: -1, offLine: false };
+    this.gapWait(car, res);
+    const h = car.heading, hw = car.halfW, hl = car.halfL;
+    const see = clamp((car.speed * car.speed) / 8 + 4, 5, 26); // (as far as it takes to stop)
+    const near = this.nearBike(car, see);
+    if (!near.length) return { blocked: res, tr };
+    let hit = this.rideAhead(car, near, see), to = tr;
+    // Something right beside it is in the way of its turn? Then it turns less, straight on if it must
+    // (or a touch away from it, if that's leaning in), as long as that takes it no further off the road.
+    const beside = (o: Obstacle) => overlapDepth(car.x, car.z, h, hw + 2.5, hl + 0.15, o.x, o.z, o.heading, o.halfW, o.halfL) > 0;
+    if (hit && hit.d < 2.5 + car.speed * 0.5 && beside(hit.o)) {
+      const turn = clamp(wrapAngle(Math.atan2(tr.tx - car.x, tr.tz - car.z) - h), -0.8, 0.8);
+      const away = turn > 0 ? -1 : 1;
+      const far = Math.max(2, car.speed * 0.4), off = this.offRoad(car, car.x, car.z);
+      let best = hit.d, next: Hit | null = hit;
+      for (const [course, run] of [[turn * 0.6, far], [turn * 0.3, far], [0, far], [0, 0.7], [0, 0.35], [away * 0.12, far], [away * 0.3, far], [away * 0.55, far]]) {
+        const try1 = this.rideAhead(car, near, see, h + course, run, hit.o.id);
+        const d = try1 ? try1.d : Infinity;
+        if (d < best + 0.3 || this.offRoad(car, car.x + Math.sin(h + course) * run, car.z + Math.cos(h + course) * run) > off + 0.02) continue;
+        best = d;
+        next = try1;
+        to = { tx: car.x + Math.sin(h + course) * 3, tz: car.z + Math.cos(h + course) * 3, remaining: tr.remaining };
+        if (d > run) break;
+      }
+      // Nowhere to go but into it: it waits, and eases itself straight (see handleBlocked).
+      if (to === tr) res.offLine = true;
+      hit = next;
+    }
+    if (hit) {
+      const o = hit.o;
+      // Anticipate things moving toward us, and leave a parallel parker the room it wants.
+      const closing = Math.max(0, -((o.vx ?? 0) * Math.sin(hit.h) + (o.vz ?? 0) * Math.cos(hit.h)));
+      Object.assign(res, { gap: hit.d - closing * 0.9 - (o.room ?? 0), isPlayer: o.isPlayer, id: o.id, u: hit.u });
+    }
+    return { blocked: res, tr: to };
+  }
+
+  /** Everything motorbike `car` might touch in the next `see` m. */
+  private nearBike(car: AICar, see: number) {
+    const near: Near[] = [];
+    const h = car.heading, hw = car.halfW, hl = car.halfL, fx = Math.sin(h), fz = Math.cos(h);
+    const obs = this.obstacles, far = see + 10; // (the longest thing on the road, a container lorry, is 16.3 m)
+    for (let i = 0; i < obs.length; i++) {
+      const o = obs[i], rx = o.x - car.x, rz = o.z - car.z;
+      if (rx > far || rx < -far || rz > far || rz < -far) continue;
+      if (o.id === car.id || (car.squeezeT > 0 && o.id === car.squeezeId)) continue;
+      const size = Math.hypot(o.halfW, o.halfL);
+      if (rx * rx + rz * rz > (see + size + 1.5) ** 2 || rx * fx + rz * fz < -(hl + size + 0.5)) continue;
+      // (Riders shoulder to shoulder hardly mind, going the same way or turning.)
+      const mate = o.id > 0 && !!this.byId.get(o.id)?.type.bike;
+      const m = o.id <= PED_ID_BASE ? 0.1 : BIKE_ROOM * (car.slim ? (mate ? 0.25 : 0.33) : mate ? 0.5 : 1);
+      const n: Near = { o, m, r: hl + hw + size + m, now: 0, real: mate && Math.cos(o.heading - h) > -0.5 ? 0.015 : 0 };
+      if (rx * rx + rz * rz < n.r * n.r) {
+        n.now = overlapDepth(car.x, car.z, h, hw + m, hl + m, o.x, o.z, o.heading, o.halfW, o.halfL);
+        n.real = Math.max(n.real, overlapDepth(car.x, car.z, h, hw, hl, o.x, o.z, o.heading, o.halfW, o.halfL));
+      }
+      near.push(n);
+    }
+    return near;
+  }
+
+  /**
+   * Motorbike `car` rides on from where it is for up to `dist` m, turning no tighter than it can: along its
+   * path, or first `run` m on heading `course`. How far until its outline touches one of `near` (or comes any
+   * closer to something it's already squeezed up against), what that is and which way it's heading there; null
+   * if nothing. `skip`: something beside it that only counts for that first bit (it's past it after that).
+   */
+  private rideAhead(car: AICar, near: readonly Near[], dist: number, course?: number, run = 0, skip = NaN): Hit | null {
+    const P = car.path, seg = P.seg, hw = car.halfW, hl = car.halfL;
+    const look = lookAhead(car), curl = 1 / clamp(car.speed, BIKE_TURN, 3);
+    let x = car.x, z = car.z, h = car.heading, d = 0;
+    let hit: Hit | null = null;
+    AIM.off = 0;
+    while (d < dist && !hit) {
+      const ds = car.tight > 0 ? 0.08 : d < 0.1 ? 0.15 : d < 3 ? 0.35 : 0.6; // (ducking out of a tight spot, centimetres count)
+      let want = course ?? 0;
+      if (course === undefined || d >= run) {
+        if (!P.aim(x, z, look, AIM, h, 1 / curl)) break; // (the end of the road)
+        want = Math.atan2(AIM.x - x, AIM.z - z);
+      }
+      const h0 = h;
+      h += clamp(wrapAngle(want - h), -ds * curl, ds * curl);
+      AIM.off = Math.abs(wrapAngle(want - h));
+      x += Math.sin(h) * ds + BIKE_PIVOT * (Math.sin(h) - Math.sin(h0));
+      z += Math.cos(h) * ds + BIKE_PIVOT * (Math.cos(h) - Math.cos(h0));
+      for (const n of near) {
+        const o = n.o, dx = o.x - x, dz = o.z - z;
+        if (dx * dx + dz * dz > n.r * n.r || (o.id === skip && d > run)) continue;
+        if (car.ignoreT > 0 && o.id === car.ignoreId && d > 0.6) continue; // (its turn in a gridlock: only not right into it)
+        const dep = overlapDepth(x, z, h, hw + n.m, hl + n.m, o.x, o.z, o.heading, o.halfW, o.halfL);
+        if (dep <= 0) continue;
+        // Inside its personal space already, moves that don't go deeper are fine, but the bodies themselves must never touch more.
+        const real = overlapDepth(x, z, h, hw, hl, o.x, o.z, o.heading, o.halfW, o.halfL);
+        if (dep <= Math.max(n.now, n.real > 0 ? n.m + n.real : 0) + 1e-3 && (real <= 1e-3 || real <= n.real + 1e-4)) continue;
+        // How fast it gets out of the way, there: something in front as fast as it goes on, something beside
+        // it that it's turning into only as fast as that moves over.
+        const c = separation(x, z, h, hw + n.m, hl + n.m, o.x, o.z, o.heading, o.halfW, o.halfL), vx = o.vx ?? 0, vz = o.vz ?? 0;
+        const to = c ? Math.sin(h) * c.nx + Math.cos(h) * c.nz : 0;
+        const u = c && to > 0.02 ? (vx * c.nx + vz * c.nz) / to : vx * Math.sin(h) + vz * Math.cos(h);
+        hit = { d, o, h, u: Math.max(0, u) };
+        break;
+      }
+      d += ds;
+    }
+    P.seg = seg;
+    return hit;
+  }
+
+  /**
+   * Could motorbike `car` ride its path for the next `dist` m, touching none of `near`, and be heading along it by
+   * then (not still turning towards a point it can't get round to)?
+   */
+  private canRide(car: AICar, near: readonly Near[], dist: number) {
+    return !this.rideAhead(car, near, dist) && AIM.off < 1;
+  }
+
+  /**
+   * How far (m) off the road motorbike `car` is riding (x, z) is: outside the kerbs of its lane (on a two-way road:
+   * its own side, or as far over as the line it's picked), and not in the junction at either end of it. 0 on it.
+   */
+  private offRoad(car: AICar, x: number, z: number) {
+    const e = EDGES[car.path.currentTag];
+    if (!e) return Infinity;
+    const f = this.laneFrame(e, x, z), n = NODES[f.s < e.len / 2 ? e.from : e.to];
+    const out = Math.max(0, Math.hypot(x - n.x, z - n.z) - n.r - 0.5);
+    if (Math.abs(f.over) > 2) return out;
+    const room = car.halfW + 0.15, hi = (e.oneway ? e.width / 2 : e.offset) - room;
+    const lo = e.oneway ? -e.width / 2 + room : Math.min(-e.offset, Number.isNaN(car.bikeL) ? 0 : car.bikeL) - 0.4;
+    return Math.min(out, Math.max(0, f.lat - hi, lo - f.lat));
+  }
+
+  /**
+   * How fast motorbike `car` can ride with that in front of it (see limitForGap, which is for cars). Behind
+   * something that's moving it matches its speed, and eases off if it's a bit close: it only stops for
+   * something that has stopped.
+   */
+  private bikeLimit(car: AICar, blocked: Blocked, dt: number) {
+    car.stopGap = car.gapPref;
+    if (blocked.gap === Infinity) return Infinity;
+    // The car in front asked for room to get out round you: keep back.
+    if (blocked.id > 0 && (this.byId.get(blocked.id)?.roomT ?? 0) > 0) car.stopGap = car.gapPref + 3.5;
+    const u = blocked.u ?? 0;
+    // About to run into it (something cut in very close): slam the brakes.
+    if (blocked.gap < 0.1 + Math.max(0, car.speed - u) * dt * 2) car.speed = Math.min(car.speed, u);
+    const free = blocked.gap - car.stopGap;
+    if (free <= 0) return u > 0.4 ? u * (1 + (0.35 * Math.max(free, -car.stopGap)) / car.stopGap) : 0;
+    return Math.max(gapSpeed(blocked.gap, car.stopGap), u > 0.4 ? Math.sqrt(u * u + 8 * free) : 0);
+  }
+
   /** Speed limit for the gap ahead; also slams the brakes if something cut in very close. */
   private limitForGap(car: AICar, blocked: Blocked) {
     if (blocked.gap < car.gapPref * 0.5) car.speed = 0;
@@ -1316,11 +1564,15 @@ export class Traffic {
     return gapSpeed(blocked.gap, car.stopGap);
   }
 
-  /** Where (x, z) is on lane `e`: distance along it, sideways (+ = left), and the lane's direction there. */
+  /**
+   * Where (x, z) is on lane `e`: distance along it, sideways (+ = left), and the lane's direction there.
+   * `over`: how far past the end of the lane it is (or, < 0, short of where it starts); 0 on it.
+   */
   private laneFrame(e: GEdge, x: number, z: number) {
     const s = alongLane(e, x, z);
     const p = lanePoint(e, s);
-    return { s, lat: (x - p.x) * p.tz - (z - p.z) * p.tx, tx: p.tx, tz: p.tz };
+    const along = s < 0.01 || s > e.len - 0.01 ? (x - p.x) * p.tx + (z - p.z) * p.tz : 0;
+    return { s, lat: (x - p.x) * p.tz - (z - p.z) * p.tx, tx: p.tx, tz: p.tz, over: s < 0.01 ? Math.min(0, along) : Math.max(0, along) };
   }
 
   /**
@@ -1358,7 +1610,8 @@ export class Traffic {
    * A short two-way gap between two junctions coming up on our route (a
    * break in a central divider): one direction at a time. Claim it when we're
    * close; if a car is crossing it the other way, wait outside the junction
-   * (and go next).
+   * (and go next). Motorbikes don't wait: there's room for one beside whoever's
+   * coming the other way.
    */
   private gapWait(car: AICar, res: Blocked) {
     if (car.state !== 'cruise') return;
@@ -1383,21 +1636,25 @@ export class Traffic {
       if (g > 3) return; // not there yet
       const next = this.gapNext.get(e.seg);
       const sameWay = (w: { lane: number; from: number }) => w.lane === id && w.from === from;
+      const bike = car.type.bike;
+      if (bike && hold && !sameWay(hold) && [...hold.cars.keys()].some((k) => !this.byId.get(k)?.type.bike)) return; // (a car's: it stays that car's)
       // Our turn: nobody crossing and we're next (or nobody's waiting), or
       // cars from our road are crossing our way and nobody else is waiting yet.
       const ourTurn = !hold ? !next || sameWay(next) : sameWay(hold) && !next;
       // Already past the stop line (we'd only block the junction by stopping now): go.
       const committed = g < -1.5;
       if (committed && hold && !sameWay(hold)) return;
-      if ((ourTurn && car.gapCd <= 0) || committed) {
-        if (hold) hold.cars.add(car.id);
-        else this.gapHold.set(e.seg, { cars: new Set([car.id]), lane: id, from, t: this.time });
+      if (bike || (ourTurn && car.gapCd <= 0) || committed) {
+        if (hold) {
+          hold.cars.set(car.id, id);
+          if (!sameWay(hold)) hold.lane = -1; // (bikes going both ways: cars wait)
+        } else this.gapHold.set(e.seg, { cars: new Map([[car.id, id]]), lane: id, from, t: this.time });
         if (next?.car === car.id) this.gapNext.delete(e.seg);
         return;
       }
       // Wait at the stop line (and be next, if nobody is yet).
       if (!next && hold && !sameWay(hold)) this.gapNext.set(e.seg, { car: car.id, lane: id, from });
-      const blocker = hold ? [...hold.cars][0] : next ? next.car : -1;
+      const blocker = hold ? [...hold.cars.keys()][0] : next ? next.car : -1;
       const gg = Math.max(g, 0);
       if (gg < res.gap) { res.gap = gg; res.isPlayer = false; res.id = blocker; res.offLine = false; }
       return;
@@ -1458,6 +1715,10 @@ export class Traffic {
           this.globalHonkCd = 0.8;
           this.hooks.honkedAt(blocked.id, car);
         }
+      }
+      if (car.type.bike && (blocked.offLine || car.clearT > 1) && car.waitT > 0.8 && (car.paddleT -= dt) <= 0) {
+        car.paddleT = 0.4;
+        if (this.stepAside(car, blocked.id)) return;
       }
       if (blocked.offLine && car.waitT > 0.8 && car.waitT < 8) {
         // Our lane is clear; we just came out of a turn off-line next to
@@ -1607,7 +1868,9 @@ export class Traffic {
       if (!last || NODES[last.to].terminal) return;
       const target = car.role !== 'hunter' ? null : car.chopFor >= 0 ? this.bays[car.chopFor] : this.huntTarget(last.to, car);
       if (car.role === 'hunter') car.targetBay = target?.id ?? -1;
-      const ne = (target && edgeToward(last, EDGES[target.lane], target.s)) || nextEdge(last);
+      car.been.push(last.from);
+      if (car.been.length > 6) car.been.shift();
+      const ne = (target && edgeToward(last, EDGES[target.lane], target.s)) || nextEdge(last, car.been);
       if (!ne) return;
       const lp = car.path.last!;
       for (const p of this.laneLine(car, ne)) car.path.push(p[0], p[1], ne.id);
@@ -1616,20 +1879,30 @@ export class Traffic {
   }
 
   private updateCruise(car: AICar, dt: number, player: PlayerInfo) {
-    if (car.type.bike && car.role !== 'wrongway') {
+    if (car.type.bike) {
       this.updateBikeLine(car, dt);
       if (!Number.isNaN(car.paddleL) && this.paddle(car, dt)) return;
     }
-    const tr = car.path.track(car.x, car.z, 3 + car.speed * 0.45);
+    let tr = car.path.track(car.x, car.z, lookAhead(car));
+    // (Where it's steering for; past a corner it cut or overshot, the next bit of its path it can turn to: see aim.)
+    const turn = car.type.bike ? clamp(car.speed, BIKE_TURN, 3) : clamp(car.speed * 1.5, 2.6, 4.5);
+    if (car.path.aim(car.x, car.z, lookAhead(car), AIM, car.heading, turn)) {
+      tr.tx = AIM.x;
+      tr.tz = AIM.z;
+    }
     this.extendRoute(car, tr.remaining);
     car.path.compact();
     const e = EDGES[car.path.currentTag];
     if (e) car.cruise = e.speed * (e.wrongWay ? 1 : car.slow && car.hurryT > 0 ? 0.75 : car.speedMul);
-    const blocked = this.gapAhead(car, tr);
-    let v = Math.min(car.cruise, this.limitForGap(car, blocked), car.filterV);
+    let blocked: Blocked;
+    if (car.type.bike) ({ blocked, tr } = this.bikeAhead(car, tr));
+    else blocked = this.gapAhead(car, tr);
+    let v = Math.min(car.cruise, car.type.bike ? this.bikeLimit(car, blocked, dt) : this.limitForGap(car, blocked), car.filterV);
     if (car.slow && this.updateSlow(car, dt, e)) v = 0;
     if (car.passing && e && this.player && alongLane(e, car.x, car.z) < this.laneFrame(e, this.player.x, this.player.z).s - this.player.halfL) v = Math.min(v, PASS_CREEP);
-    this.move(car, dt, tr, v, car.type.bike ? 3 : 4.5);
+    if (car.tight > 0) v = Math.min(v, BIKE_TURN);
+    if (car.type.bike) this.move(car, dt, tr, v, 3, BIKE_PIVOT);
+    else this.move(car, dt, tr, v, 4.5);
     this.handleBlocked(car, dt, blocked);
     car.signal = null;
     if (car.type.bike) this.updateBike(car, dt, player);
@@ -1767,10 +2040,11 @@ export class Traffic {
     return false;
   }
 
-  /** The points of the car's route after the stretch along lane `laneId` it's on now: [x, z, lane]. */
+  /** The points of the car's route after the stretch along lane `laneId` (the one it's on now, or one further on): [x, z, lane]. */
   private routeAfter(car: AICar, laneId: number): [number, number, number][] {
     const P = car.path.pts, tags = car.path.tags;
     let i = Math.min(car.path.seg + 1, P.length);
+    while (i < P.length && tags[i] !== laneId) i++;
     while (i < P.length && tags[i] === laneId) i++;
     const out: [number, number, number][] = [];
     for (; i < P.length; i++) out.push([P[i].x, P[i].z, tags[i]]);
@@ -1877,120 +2151,272 @@ export class Traffic {
   }
 
   /**
-   * A motorbike picks its line through the traffic, about four times a second. It looks at what's
-   * on its street from just behind it to 44 m ahead (queued and stopped cars, you, double-parkers,
-   * jams; traffic going its way at a fair lick is just traffic, and something coming the other way
-   * counts all the way from where it is to the bike), and tries lines 20 cm apart: kerb to kerb on a
-   * one-way street; its own lane, the centre line or (only with nothing coming for as far as it
-   * needs, and a gap to duck back into) the other lane on a two-way road. Each line scores how far it
-   * could ride along it, less how far it is from its usual line and from where it is now; it can
-   * only reach a line if the sidestep there is clear too, and it only changes line for a clearly
-   * better one. It filters at walking pace past mirrors, faster with more room.
+   * A motorbike picks its line through the traffic, about four times a second. It looks at the road it's
+   * about to ride (its lane, across the junction, the next lane: see roadLine) and what's on it, from just
+   * behind it to 44 m ahead: queued and stopped cars, you, double-parkers, jams, and whatever's right beside
+   * it, moving or not. (Traffic going its way at a fair lick is just traffic, and something coming the other
+   * way counts all the way from where it is to the bike.) It tries lines 20 cm apart: kerb to kerb on a one-way
+   * street; its own lane, the centre line or (only with nothing coming for as far as it needs, and a gap to
+   * duck back into) the other lane on a two-way road. Each line scores how far it could ride along it, less how
+   * far it is from its usual line and from where it is now, and less for squeezing right past things when there's
+   * room not to; it can only reach a line if the sidestep there is clear too, and it only changes line for a
+   * clearly better one. It filters at walking pace past mirrors, faster with more room. (Riding the wrong way
+   * too: its usual line is along the edge, and it goes round whoever's double-parked there.)
    */
   private updateBikeLine(car: AICar, dt: number) {
+    car.bikeRun -= car.speed * dt;
+    car.tight -= car.speed * dt;
+    car.paddleNoT -= dt;
+    car.slimT -= dt;
     car.planT -= dt;
     if (car.planT > 0) return;
     car.planT = 0.25;
-    const e = EDGES[car.path.currentTag];
     car.filterV = Infinity;
-    if (!e || e.wrongWay) return;
-    if (car.bikeLane !== e.id) { car.bikeLane = e.id; car.bikeL = NaN; }
-    const me = this.laneFrame(e, car.x, car.z);
-    const s0 = me.s, lat0 = me.lat, hw = car.halfW, hl = car.halfL;
+    const e = EDGES[car.path.currentTag];
+    if (!e) return;
+    if (car.bikeLane !== e.id) {
+      const was = EDGES[car.bikeLane];
+      car.bikeFrom = was && was.to === e.from ? was.id : -1;
+      car.bikeLane = e.id;
+    }
+    const hw = car.halfW, hl = car.halfL;
+    const R = this.roadAhead(car, e);
+    const me = onLine(R, car.x, car.z);
+    const s0 = me.s, lat0 = me.lat;
+    // How far over it can ride on a lane: kerb to kerb on a one-way street, its own side of a two-way road (`all`: and
+    // the other one). Not right along the kerb, unless it's over there already and stuck, or squeezing along there.
+    const [kr, kl] = e.oneway ? [-e.width / 2, e.width / 2] : [e.offset - e.width, e.offset];
+    const kerb = (car.slimT > 0 || car.byKerb) && Math.min(lat0 - kr, kl - lat0) < hw + 0.6 ? 0.1 : 0.35;
+    const across = (l: GEdge, all = false): [number, number] => l.oneway
+      ? [-l.width / 2 + hw + kerb, l.width / 2 - hw - kerb]
+      : [all ? -(l.width - l.offset) + hw + kerb : -l.offset + hw + 0.05, l.offset - hw - kerb];
+    const [lo, hi] = across(e, true);
+    if (hi < lo) return;
     const two = !e.oneway;
     const c = -e.offset; // (the centre line of a two-way road)
-    const lo = two ? -(e.width - e.offset) + hw + 0.35 : -e.width / 2 + hw + 0.35;
-    const hi = two ? e.offset - hw - 0.35 : e.width / 2 - hw - 0.35;
-    if (hi < lo) return;
-    // What's on the street: [from, to] along it, [right, left] across it (and whether it's a motorbike
-    // coming the other way: see `meeting`).
-    const obs: { a: number; b: number; l: number; r: number; bike: boolean; fixed: boolean; coming: boolean }[] = [];
+    // ...and on each stretch of the road ahead. In a junction: as far over as either road goes, but not over the inside corner of a turn.
+    const ranges: [number, number][] = [];
+    const range = (i: number) => ranges[i] ??= (() => {
+      const l = R.lane[i], p = R.lane[i - 1];
+      const [a, b] = across(l, l === e);
+      if (!inJunction(R, i)) return [Math.min(a, b), b];
+      const [a2, b2] = across(p), turn = bendAt(R, i - 1) + bendAt(R, i);
+      return [Math.max(Math.min(a, a2), turn < -0.5 ? -0.8 : -Infinity), Math.min(Math.max(b, b2), turn > 0.5 ? 0.8 : Infinity)];
+    })() as [number, number];
+    // What's on the road.
+    const obs: OnRoad[] = [];
     const pl = this.player;
-    let you: { s: number; lat: number } | null = null;
+    let you: OnLine | null = null;
     // Meeting something coming the other way down the middle of a two-way road (another bike
-    // filtering, a car going round something): both keep to their own side of the centre line.
+    // filtering, a car going round something): both keep to their own side of it (see below).
     let meeting = false;
+    const sides: Side[] = [], mates: Mate[] = [];
+    let mate: Mate | undefined;
+    const put = (o: OnRoad) => { obs.push(o); if (mate) mate.ob = o; };
     for (const o of this.obstacles) {
+      mate = undefined;
       if (o.id === car.id || o.id <= PED_ID_BASE || Math.abs(o.x - car.x) > 72 || Math.abs(o.z - car.z) > 72) continue;
-      const f = this.laneFrame(e, o.x, o.z);
-      const u = (o.vx ?? 0) * f.tx + (o.vz ?? 0) * f.tz;
-      if (u > 2.5) continue; // (moving along with the traffic)
-      // (Further for things coming the other way: they close in fast.)
-      if (f.s < s0 - 8 || f.s > s0 + (u < -1 ? 70 : 46) || f.lat < lo - 6 || f.lat > hi + 6) continue;
+      const vx = o.vx ?? 0, vz = o.vz ?? 0;
+      // (Straight on down its own street, junction or not: that's where things come at it from.)
+      const own = two ? this.laneFrame(e, o.x, o.z) : null;
+      const uo = own ? vx * own.tx + vz * own.tz : 0;
+      if (own && !own.over) {
+        const w = this.byId.get(o.id), turned = o.heading - Math.atan2(own.tx, own.tz);
+        const c1 = Math.abs(Math.cos(turned)), s1 = Math.abs(Math.sin(turned));
+        const along = c1 * o.halfL + s1 * o.halfW, wide = s1 * o.halfL + c1 * o.halfW, a = own.s - along, b = own.s + along;
+        if (b > s0 - hl - 3 && a < s0 + hl + 70) {
+          if (!w?.type.bike) {
+            const mine = own.lat > c;
+            if (own.lat + wide > lo - hw && own.lat - wide < hi + hw) sides.push({ a, b, x: mine ? own.lat - wide : own.lat + wide, mine });
+          } else if (Math.cos(turned) < -0.5 && own.lat + wide > c - 0.6) mates.push(mate = { a, b, u: -uo, c: w });
+        }
+      }
+      const f = onLine(R, o.x, o.z);
+      const u = vx * f.tx + vz * f.tz;
       const dh = o.heading - Math.atan2(f.tx, f.tz);
       const cs = Math.abs(Math.cos(dh)), sn = Math.abs(Math.sin(dh));
       const ea = cs * o.halfL + sn * o.halfW, el = sn * o.halfL + cs * o.halfW;
-      if (f.lat - el > hi + hw + 0.3 || f.lat + el < lo - hw - 0.3) continue; // (off the road: in a bay)
-      // (Another bike coming the other way, even one stopped, squeezing through; a car only on the move.)
+      // Another bike coming the other way, even one stopped, squeezing through; a car only on the move.
       const bike = o.id > 0 && Math.cos(dh) < -0.5 && !!this.byId.get(o.id)?.type.bike;
       const coming = u < -1 || (bike && u < -0.2);
-      if (two && (bike || u < -0.2) && Math.cos(dh) < -0.5 && f.s + ea > s0 - 2 && f.lat + el > c - 0.6) meeting = true;
-      obs.push({ a: coming ? Math.min(f.s - ea, s0 - 2) : f.s - ea, b: f.s + ea, r: f.lat - el, l: f.lat + el, bike, fixed: o.id <= -100, coming });
+      if (coming || (own && uo < -1)) {
+        const g = coming ? f : own!, s = coming ? f.s : own!.s + own!.over;
+        if (s + ea > s0 - hl && s < s0 + 70 && g.lat + el > lo - 0.9 && g.lat - el < hi + 0.9) {
+          const [a, b] = coming ? range(f.i) : [lo, hi];
+          put({ a: s - ea, b: s + ea, r: g.lat - el, l: g.lat + el, u: Math.min(u, uo), lo: a, hi: b, bike, far: s - ea > s0 + hl + MEET, coming: true, beside: false, gap: 0 });
+          if (two && !bike && f.s + ea > s0 - 2 && f.lat + el > c - 0.6 && Math.cos(dh) < -0.5) meeting = true;
+          continue;
+        }
+      }
+      if (f.s < s0 - 8 || f.s > s0 + 46) continue;
+      const [a, b] = range(f.i);
+      const ob: OnRoad = { a: f.s - ea, b: f.s + ea, r: f.lat - el, l: f.lat + el, u, lo: a, hi: b, bike, far: f.s - ea > s0 + hl + MEET, coming: false, beside: false, gap: 0 };
+      // (Behind it, and a bumper just about level with its tail is too, if it isn't coming past; or off the road, in a bay.)
+      if (ob.b < s0 - hl + (u < car.speed + 1 ? 0.3 : 0) || ob.r > b + hw + 0.3 || ob.l < a - hw - 0.3) continue;
+      if (two && !bike && u < -0.2 && Math.cos(dh) < -0.5 && ob.b > s0 - 2 && ob.l > c - 0.6) meeting = true;
+      ob.beside = ob.a < s0 + hl + 0.1;
+      ob.gap = Math.max(lat0 - hw - ob.l, ob.r - lat0 - hw);
+      if (u > 2.5 && ob.a > s0 + hl + 1) continue; // (moving along with the traffic)
+      // Crossing the road up ahead: gone by the time the bike's there?
+      const w = vx * f.tz - vz * f.tx;
+      if (Math.abs(w) > 1.5 && !ob.beside) {
+        const by = Math.min(3, (ob.a - s0 - hl) / Math.max(car.speed, 3)) * w;
+        if (ob.r + by > b + hw + 0.3 || ob.l + by < a - hw - 0.3) continue;
+      }
+      put(ob);
       if (o.isPlayer) you = f;
     }
-    const M = 0.12;
-    // (Two bikes meeting pass mirror to mirror, each on its own side: see `meeting`.)
-    const Mb = 0.05;
-    // How far it can ride along line L (from its front), and the room beside it there. (`still`:
-    // counting only what's standing or going its way, not what's coming the other way.)
-    const free = (L: number, still = false) => {
+    // The room it wants beside it. (More if it's got stuck: see below.)
+    let M = 0.12;
+    // Another motorbike coming the other way along the middle: they share what room there is between what's standing
+    // on either side, each keeping to its own half of that (`edge`: how far over its side of the bike may be), mirror
+    // to mirror (`Ms`: what it leaves on the other side). Somewhere the two of them don't fit past each other, one
+    // goes first and the other waits just short of it.
+    let edge = meeting ? c + 0.05 : -Infinity, Ms = M, waitAt = Infinity;
+    if (mates.length) {
+      const front = s0 + hl, back = s0 - hl;
+      // (With a couple of metres before and after it, for the one coming out to get back to its own side. One right after the other? Then that's one long one.)
+      const narrow: [number, number][] = [];
+      for (const p of sides) for (const q of sides) {
+        const z1 = Math.max(p.a, q.a) - 2.5, z2 = Math.min(p.b, q.b) + 2.5;
+        if (p.mine && !q.mine && z2 >= z1 + 4.4 && p.x - q.x <= 4 * hw + 0.11) narrow.push([z1, z2]);
+      }
+      narrow.sort((a, b) => a[0] - b[0]);
+      for (let i = 0; i < narrow.length; i++) {
+        const z1 = narrow[i][0];
+        let z2 = narrow[i][1];
+        while (i + 1 < narrow.length && narrow[i + 1][0] < z2) z2 = Math.max(z2, narrow[++i][1]);
+        if (z2 < back) continue;
+        // In there already? On it goes, with all the room there is: whoever's coming waits at the far end.
+        if (z1 < front) {
+          if (z2 - 2.5 > s0) for (const m of mates) if (m.a > z2 - 0.5) { m.waits = true; if (m.ob) Object.assign(m.ob, { coming: false, u: 0 }); }
+          continue;
+        }
+        for (const m of mates) {
+          if (m.b < z1) continue;
+          const stuck = m.c.speed < 0.3 && m.c.waitT > 1.5;
+          const first = m.c.path.currentTag < e.id && !stuck && (m.a - z2) / Math.max(m.u, 3) < (z2 - back) / Math.max(car.speed, 3) + 1;
+          if (m.a < z2 || first) waitAt = Math.min(waitAt, z1 - front);
+        }
+      }
+      for (const m of mates) {
+        if (m.waits || m.b < s0 - 0.5 || m.a > front + MEET) continue; // (or it's past it, but for its tail; or it's a good way off yet)
+        // Where do they pass each other? Where the other one's standing, or where it's standing itself (both of
+        // them? One goes first, or else the other one, once that's been standing there a while); both riding, about
+        // halfway, at the speed they're going. What's there, on either side?
+        const still = car.speed < 0.3, goes = m.c.speed < 0.3 && (!still || e.id < m.c.path.currentTag || m.c.waitT > 3);
+        const v = Math.max(car.speed, 0.3), gap = Math.max(0, m.a - front);
+        const at = m.a > front ? front + Math.min((gap * v) / (v + Math.max(m.u, 0.3)), waitAt) : (Math.max(back, m.a) + Math.min(front, m.b)) / 2;
+        const [r1, r2, l1, l2] = goes ? [m.a - 2, m.b + 2, m.a, m.b] : still ? [back, front, back - 2, front + 2] : [at - 2.2, at + 2.2, at - 2.2, at + 2.2];
+        let r = Infinity, l = -Infinity;
+        for (const q of sides) { if (q.mine) { if (q.b > r1 && q.a < r2) r = Math.min(r, q.x); } else if (q.b > l1 && q.a < l2) l = Math.max(l, q.x); }
+        const each = 2 * hw + 0.15, half = clamp(r - l < 2 * each ? (r + l) / 2 : clamp(c, l + each, r - each), c - 0.35, c + 0.35);
+        const spare = r - half - 2 * hw, room = clamp(spare / 3, 0.01, 0.05);
+        if (spare < 0.17) Ms = Math.min(Ms, Math.max((spare * 2) / 3 - 0.004, 0.025));
+        // (Standing there? Then a hand's breadth will do. One a few metres off yet: roughly its own side will do for now.)
+        const over = Math.min(goes && m.ob ? m.ob.l : Infinity, half - room) - (m.a > front + 4 ? 0.12 : 0), between = goes ? Math.min(2 * room, 0.035) : 2 * room;
+        edge = Math.max(edge, over + between);
+        if (m.ob) {
+          m.ob.over = over;
+          m.ob.room = between - 0.01;
+        }
+        meeting = true;
+      }
+    }
+    // (Got stuck for a second? Then for the next few it makes do with less too.)
+    if (car.speed < 0.3 && car.waitT > 1) car.slimT = 3;
+    car.slim = Ms < M || car.slimT > 0;
+    // Its usual line (NaN, below) as it really runs: out to its side, and back to the middle of the lane at each junction.
+    const usualAt = (s: number) => { const i = stretchAt(R, s), l = R.lane[i]; return clamp(this.bikeLat(car, l, s - laneStart(R, l)), ...range(i)); };
+    // The room between it and `o` if it rides along line L (less than none: `o` is in its way).
+    const gapAt = (o: OnRoad, x: number) => Math.max(x - hw - (o.over ?? o.l), o.r - x - hw);
+    const gapTo = (o: OnRoad, L: number) => Number.isNaN(L)
+      ? Math.min(...[Math.max(o.a, s0), Math.max((o.a + o.b) / 2, s0), Math.max(o.b, s0)].map((s) => gapAt(o, usualAt(s))))
+      : gapAt(o, clamp(L, o.lo, o.hi));
+    // How far it can ride along line L (from its front) before it's held up: behind something on the move it
+    // gets along too, so up to where that'll be in `secs`. (`still`: counting only what's standing or going its
+    // way, not what's coming the other way.)
+    const free = (L: number, still = false, secs = 4) => {
       let d = 44;
       for (const o of obs) {
         if (still && o.coming) continue;
-        const l = meeting && o.bike ? Math.min(o.l, c - Mb) : o.l, m = meeting && o.bike ? Mb : M;
-        if (o.b < s0 - hl || l < L - hw - m || o.r > L + hw + m) continue;
-        d = Math.min(d, Math.max(0, o.a - s0 - hl));
+        // (Another bike coming along the middle, a good way off yet: they'll get out of each other's way. Not out in the other lane.)
+        if (two && o.bike && o.far && !(L + hw * 0.2 < c)) continue;
+        if (o.b < s0 - 0.5 && !o.coming) continue; // (beside just its tail: it's past that in no time)
+        const m = o.room ?? (Math.abs(o.u) < 1 ? Math.min(M, Ms) : M);
+        // (Right beside it and closer than that already: just no closer. Unless its nose is up against it.)
+        if (gapTo(o, L) >= (o.beside && o.room === undefined ? Math.min(m, Math.max(o.gap - 0.01, o.b < s0 + hl ? -1 : 0.03)) : m)) continue;
+        if (o.coming || o.beside) return 0;
+        d = Math.min(d, Math.max(0, o.a - s0 - hl) + Math.max(0, o.u) * secs);
       }
       return d;
+    };
+    const cur = Number.isNaN(car.bikeL) ? NaN : clamp(car.bikeL, lo, hi);
+    // (Standing there a while with its line clear, by the look of it? Too close to some corner, then.)
+    car.clearT = car.speed < 0.6 && Number.isNaN(car.paddleL) && free(cur) > 2 ? car.clearT + 0.25 : 0;
+    if (car.clearT > 1) { M = 0.24; Ms = Math.max(Ms, 0.06); }
+    // The room it'd have on line L, over the first `d` m (or 20) of it.
+    const roomOn = (L: number, d: number) => {
+      let g = 1;
+      for (const o of obs) if (!(o.coming && o.a > s0 + 25) && o.a < s0 + hl + Math.min(d, 20)) { const q = gapTo(o, L); if (q > -0.02) g = Math.min(g, Math.max(q, 0)); }
+      return g;
     };
     const lines: number[] = [];
     for (let L = lo; L <= hi + 1e-6; L += 0.2) lines.push(L);
     if (lat0 > lo && lat0 < hi) lines.push(lat0);
     // (And the lines that just clear each thing, for the tight squeezes; meeting, its own side of the centre line.)
     for (const o of obs) {
-      if (o.b < s0 - hl || o.a > s0 + 30) continue;
-      for (const L of [o.r - hw - M - 0.01, o.l + hw + M + 0.01]) if (L > lo && L < hi) lines.push(L);
+      if (o.a > s0 + 30) continue;
+      const m = Math.abs(o.u) < 1 ? Math.min(M, Ms) : M;
+      for (const L of [o.r - hw - m - 0.001, o.l + hw + m + 0.001]) if (L > lo && L < hi) lines.push(L);
     }
-    if (meeting && c + hw + Mb > lo && c + hw + Mb < hi) lines.push(c + hw + Mb);
+    if (meeting && edge + hw > lo && edge + hw < hi) lines.push(edge + hw);
     const fr = new Map<number, number>();
     for (const L of lines) fr.set(L, free(L));
-    // Into the other lane only past something short, with a gap to duck back into after it, and
-    // only with nothing coming in that lane (not even something that would just miss it).
+    // Into the other lane only past something short, with a gap to duck back into after it (before the
+    // junction), and only with nothing coming in that lane (not even something that would just miss it).
     let backIn = Infinity;
     if (two) {
       let end = s0;
-      for (const o of obs.filter((o) => o.l > c && o.b > s0).sort((x, y) => x.a - y.a)) {
+      for (const o of obs.filter((o) => !o.coming && o.u < 2.5 && o.l > c).sort((x, y) => x.a - y.a)) {
         if (o.a > end + 8) break;
         end = Math.max(end, o.b);
       }
-      backIn = end - s0;
+      backIn = end > e.len - 6 ? Infinity : end - s0;
     }
-    const oncoming = (L: number) => obs.some((o) => o.coming && o.b > s0 - hl && o.l > L - hw - 0.6 && o.r < L + hw + 0.6);
+    const oncoming = (L: number) => obs.some((o) => o.coming && o.l > L - hw - 0.6 && o.r < L + hw + 0.6);
+    // (Out there already, and the queue it was passing has closed up beside it? Then on along it, rather than stand there.)
+    const outThere = two && lat0 + hw * 0.2 < c;
     // Its own side blocked up ahead, and kept out of the other lane only by what's coming in it: it
     // waits by the centre line, ready to go once that's gone by.
-    const base = clamp(this.bikeLat(car, e, s0), lo, hi);
+    const base = clamp(this.usualLat(car, e, s0), lo, hi);
     const held = two && backIn <= 28 && free(base, true) < 30 && lines.some((L) => L + hw * 0.2 < c && oncoming(L) && free(L, true) >= backIn + 8);
-    const usual = held ? clamp(c + hw + 0.05, lo, hi) : base;
-    const cur = Number.isNaN(car.bikeL) ? base : car.bikeL;
+    const usual = held ? clamp(Math.max(edge, c + 0.05) + hw, lo, hi) : base;
+    fr.set(NaN, free(NaN));
+    // (Where line L is, here and now.)
+    const now = (L: number) => (Number.isNaN(L) ? base : L);
     // (You signalling: it goes round you on the other side.)
     const sig = pl?.signal && you && you.s > s0 ? pl.signal : null;
-    const score = (L: number) => {
-      const d = fr.get(L) ?? free(L);
+    const score = (line: number) => {
+      const d = free(line, false, 8), L = now(line);
       let pen = 0;
-      if (meeting && L - hw < c + Mb - 1e-6) return -Infinity;
+      if (L - hw < edge - 0.01) return -Infinity;
       if (two && L - hw < c) {
         if (L + hw * 0.2 < c) {
-          if (backIn > 28 || d < backIn + 8 || oncoming(L)) return -Infinity;
+          if (!outThere && (backIn > 28 || d < backIn + 8 || oncoming(L))) return -Infinity;
           pen = 6;
         } else pen = 1;
       }
       if (sig && you && ((sig === 'L' && L > you.lat) || (sig === 'R' && L < you.lat))) pen += 4;
-      return Math.min(d, 40) - (held ? 3 : 2) * Math.abs(L - usual) - 0.5 * Math.abs(L - lat0) - pen;
+      return Math.min(d, 40) - (held ? 3 : 2) * Math.abs(L - usual) - 0.5 * Math.abs(L - lat0) - 10 * Math.max(0, 0.5 - roomOn(line, d)) - pen;
     };
     // Reachable: every line on the way over is clear for the sidestep to it. Stopped close behind
-    // something, it can walk the bike a metre or two sideways instead, if nothing's beside it there.
+    // something, it can walk the bike sideways instead (3 m at most), if nothing's beside it there.
     const stopped = car.speed < 0.6;
-    const reachRide = (L: number) => {
+    // (Standing in another bike's way? Then it walks over to its own side just for that.)
+    const inWay = lat0 - hw < edge - 0.02;
+    const reachRide = (line: number) => {
+      const L = now(line);
       for (const L2 of lines) {
         if ((L2 - lat0) * (L2 - L) > 0) continue; // (not between here and there)
         const dl = Math.abs(L2 - lat0);
@@ -1998,92 +2424,222 @@ export class Traffic {
       }
       return true;
     };
-    const reachWalk = (L: number) => {
-      if (!stopped || Math.abs(L - lat0) > 1.8) return false;
-      for (const L2 of lines) if ((L2 - lat0) * (L2 - L) <= 0 && (fr.get(L2) ?? 0) < 0.2) return false;
-      return (fr.get(L) ?? 0) > 2;
+    const reachWalk = (line: number) => {
+      const L = now(line);
+      if (!stopped || Math.abs(L - lat0) > 3.2 || (fr.get(line) ?? free(line)) < (inWay ? 0.01 : 2)) return false;
+      if (car.paddleNoT > 0 && Math.sign(L - lat0) === car.paddleNo) return false; // (just tried that side)
+      return obs.every((o) => !o.beside || o.a > s0 + hl - 0.1 || (o.r + o.l > 2 * lat0 ? L < Math.max(lat0, o.r - hw) + 0.01 : L > Math.min(lat0, o.l + hw) - 0.01));
     };
     const reach = (L: number) => reachRide(L) || reachWalk(L);
-    let best = cur, bestU = reach(cur) ? score(cur) : -Infinity;
-    const merging = s0 > e.len - 9 || s0 < 0;
-    if (!merging) {
-      for (const L of lines) {
-        const u = score(L);
-        if (u > bestU + 2.5 && reach(L)) { best = L; bestU = u; }
-      }
+    // (Ducking out of a tight spot? It's done once it's there, and straight again, or can ride on from here like it
+    // normally does.)
+    const off = Math.abs(lat0 - now(cur)), skew = Math.abs(wrapAngle(car.heading - Math.atan2(me.tx, me.tz)));
+    if (off < 0.05 && skew < 0.2) car.tight = 0;
+    const ducking = car.tight > 0, clear = () => this.canRide(car, this.nearBike(car, 6), 6);
+    if (ducking) {
+      const left = car.tight;
+      car.tight = 0;
+      if (!clear()) car.tight = left;
     }
-    // How close it passes things on that line, over the next few metres: that's how fast it filters.
-    let room = Infinity;
+    // (On its way over to its line, with nothing in the way there? Then it's still the line it wants. Or nearly
+    // there, and only just short of something.)
+    const keep = ducking || reach(cur) || (off < 0.3 && (fr.get(cur) ?? free(cur)) > 2) || clear();
+    let best = cur, bestU = keep ? score(cur) : -Infinity;
+    for (const L of [NaN, ...lines]) {
+      const u = score(L);
+      if (u > bestU + 2.5 && reach(L)) { best = L; bestU = u; }
+    }
+    car.byKerb = best < lo + 0.34 - kerb || best > hi - 0.34 + kerb;
+    // How close it passes things: that's how fast it filters. (Past something that's moving too, only the
+    // difference counts.) It slows down for a squeeze by the time it gets there.
     for (const o of obs) {
-      if (o.b < s0 - hl || o.a > s0 + hl + 10) continue;
-      const gap = o.r >= best ? o.r - (best + hw) : best - hw - o.l;
-      if (gap > -0.05) room = Math.min(room, Math.max(0, gap));
+      const ahead = o.a - s0 - hl;
+      if (o.coming && ahead > (car.speed - o.u) * 1.2) continue;
+      const gap = o.beside && !o.coming ? Math.max(o.gap, 0) : gapTo(o, best);
+      if (gap < -0.05 || gap > 1) continue;
+      const v = Math.max(0, o.u) + squeezeSpeed(gap);
+      car.filterV = Math.min(car.filterV, ahead > 0 ? Math.sqrt(v * v + 6 * ahead) : v);
     }
-    // (At walking pace past mirrors: slow enough that its own margin, see gapAhead, still fits the gap.)
-    if (room < 1.2) car.filterV = Math.min(clamp(2 + 9 * (room - 0.1), 2, 40), Math.max(0.4, (room - 0.045) / 0.025));
-    // Something standing in the lane near the junction (a jam, a double-parker), just where it would
-    // ease back into the lane: it keeps to its line right up to the junction, and turns from there.
-    const left = e.len - s0;
-    const toEnd = left < 44 && (fr.get(best) ?? free(best)) >= left - hl - 0.5 &&
-      obs.some((o) => o.fixed && o.b > e.len - 12 && o.a < e.len && o.r < Math.max(best, 0) + hw + M && o.l > Math.min(best, 0) - hw - M);
+    if (waitAt < Infinity) car.filterV = Math.min(car.filterV, Math.sqrt(6 * Math.max(0, waitAt - 0.3)));
     // (The same line as before: just keep it going further along, when it's close to running out.
-    // Unless it's got stuck short of it, its nose to some car's corner: then it walks the bike over.)
-    const wedged = stopped && car.waitT > 1 && Math.abs(lat0 - best) > 0.15 && reachWalk(best);
-    const planned = car.bikeEnd >= (toEnd ? e.len - 0.5 : e.len - 9.5);
-    if (merging || (Math.abs(best - cur) < 0.05 && !wedged && (Number.isNaN(car.bikeL) || car.bikeEnd - s0 > 25 || planned))) return;
-    // Over to the new line (riding, or walking the bike there first), along it, then its usual line
-    // again for the rest of the street.
-    const walk = wedged || !reachRide(best);
-    const from = walk ? best : lat0;
-    const dl = Math.abs(best - from);
+    // Unless it's got stuck short of it, its nose to some car's corner: then it walks the bike over.
+    // Stopped between two queues with another bike to get past, a centimetre or two off its line? Then those count.)
+    const wedged = stopped && car.waitT > 0.6 && Math.abs(lat0 - now(best)) > (car.slim ? 0.008 : 0.05) && reachWalk(best);
+    const home = Number.isNaN(best);
+    if ((home ? Number.isNaN(cur) : Math.abs(best - cur) < 0.05 && car.bikeRun > 15) && !wedged) return;
+    // Over to the new line, along it, then its usual line again for the rest of the way.
+    const to = now(best), end = R.s[R.s.length - 1];
+    const old = { pts: car.path.pts, tags: car.path.tags, seg: car.path.seg };
+    const lay = (from: number, side: number, ks: readonly number[]) => {
+      const sEnd = home ? s0 + side : Math.min(s0 + 45, end), last = R.lane[stretchAt(R, sEnd)];
+      Object.assign(car.path, old);
+      const pts: [number, number, number][] = [[car.x, car.z, e.id]];
+      for (const k of ks) {
+        const s = s0 + side * k, i = stretchAt(R, s), over = home ? usualAt(s) : best;
+        const q = linePoint(R, s, clamp(from + ((over - from) * (1 - Math.cos(Math.PI * k))) / 2, ...range(i)), i);
+        pts.push([q.x, q.z, R.lane[i].id]);
+      }
+      if (!home) pts.push(...lineBeside(R, s0 + side + 1, sEnd, (_, i) => clamp(best, ...range(i)), junctions));
+      if (sEnd < end) for (const [x, z] of this.laneLine(car, last, sEnd - laneStart(R, last) + (home ? 1 : 3))) pts.push([x, z, last.id]);
+      pts.push(...this.routeAfter(car, last.id));
+      car.path.clear();
+      for (const [x, z, id] of noFolds(pts)) car.path.push(x, z, id);
+      car.bikeRun = sEnd - s0;
+    };
+    const junctions = R.s.map((s, i) => (inJunction(R, i) ? (s + R.s[i - 1]) / 2 : NaN));
+    const dl = Math.abs(to - lat0);
     const side = Math.max(1.5, 0.5 + 2 * Math.sqrt(Math.max(0, 2.6 * dl - dl * dl / 4)), car.speed * 0.8);
-    const sEnd = toEnd ? e.len : Math.min(e.len - 9, s0 + 45);
-    if (sEnd - s0 < side + 1) return;
+    if (s0 + side > end) return;
     car.bikeL = best;
-    car.bikeEnd = sEnd;
-    car.paddleL = walk ? best : NaN;
-    const tail = this.routeAfter(car, e.id);
-    car.path.clear();
-    car.path.push(car.x, car.z, e.id);
-    for (const k of [0.35, 0.7, 1]) {
-      const q = lanePoint(e, s0 + side * k, from + (best - from) * (1 - Math.cos(Math.PI * k)) / 2);
-      car.path.push(q.x, q.z, e.id);
+    car.paddleL = NaN;
+    car.tight = 0;
+    const near = this.nearBike(car, side + 3), smooth = !wedged && reachRide(best);
+    if (smooth) {
+      lay(lat0, side, [0.35, 0.7, 1]);
+      if (skew < 0.3 || this.canRide(car, near, side + 2.5)) return;
     }
-    for (let ss = s0 + side + 6; ss < sEnd; ss += 6) {
-      const q = lanePoint(e, ss, best);
-      car.path.push(q.x, q.z, e.id);
+    // Too close behind something for that (or still at an angle from the last time): it ducks out round it,
+    // slowly and as tight as it can turn.
+    car.tight = side + 2.5;
+    for (const k of [0.8, 0.55, 0.35, 0.15]) {
+      lay(lat0, Math.max(side * k, 0.3), [1]);
+      if (this.canRide(car, near, side + 2.5)) return;
     }
-    const q = lanePoint(e, sEnd, best);
-    car.path.push(q.x, q.z, e.id);
-    if (!toEnd) for (const [x, z] of this.laneLine(car, e, sEnd + 3)) car.path.push(x, z, e.id);
-    for (const [x, z, tag] of tail) car.path.push(x, z, tag);
+    // Not even that? Then it walks the bike over.
+    car.tight = 0;
+    if (smooth) return lay(lat0, side, [0.35, 0.7, 1]);
+    lay(to, 1.5, [1]);
+    car.paddleL = to;
+    car.paddleX = car.x + me.tz * (to - lat0);
+    car.paddleZ = car.z - me.tx * (to - lat0);
+    car.paddleH = Math.atan2(me.tx, me.tz);
+    car.paddleBack = 0.8;
+  }
+
+  /** The road motorbike `car` is about to ride, from the lane it's on (`e`): see roadLine. (Up to where it turns back down the same street, if it does.) */
+  private roadAhead(car: AICar, e: GEdge) {
+    const lanes = [e], tags = car.path.tags;
+    let far = e.len - alongLane(e, car.x, car.z);
+    for (let i = car.path.seg + 1; i < tags.length && far < 75; i++) {
+      const last = lanes[lanes.length - 1];
+      if (tags[i] < 0 || tags[i] === last.id) continue;
+      const l = EDGES[tags[i]];
+      if (l.from !== last.to || l.seg === last.seg) break;
+      lanes.push(l);
+      far += l.len;
+    }
+    const from = EDGES[car.bikeFrom];
+    return from && from.seg !== e.seg ? roadLine([from, ...lanes], 1) : roadLine(lanes);
+  }
+
+  /** Where a motorbike likes to ride by now: its usual line (see bikeLat), but out to its side as soon as it's coming out of a junction. */
+  private usualLat(car: AICar, e: GEdge, s: number) {
+    return this.bikeLat(car, e, Math.min(s + 6, Math.max(s, e.len / 2)));
   }
 
   /**
-   * A stopped motorbike walking its bike sideways (feet down, about half a metre a second) to the
-   * line it's picked. True while it's doing that (it doesn't ride meanwhile).
+   * A stopped motorbike walking its bike sideways (feet down, not quite a metre a second) to the line it's
+   * picked, straightening up as it goes, until it can ride on from there. No room to straighten up, its nose
+   * against something? Then it rolls back a little first. True while it's doing that (it doesn't ride meanwhile).
    */
   private paddle(car: AICar, dt: number) {
-    const e = EDGES[car.path.currentTag];
-    if (!e) { car.paddleL = NaN; return false; }
-    const f = this.laneFrame(e, car.x, car.z);
-    const d = car.paddleL - f.lat;
-    if (Math.abs(d) < 0.03) { car.paddleL = NaN; return false; }
-    const step = Math.sign(d) * Math.min(Math.abs(d), 0.55 * dt);
-    const x = car.x + f.tz * step, z = car.z - f.tx * step;
-    const h = wrapAngle(car.heading + clamp(wrapAngle(Math.atan2(f.tx, f.tz) - car.heading), -0.6 * dt, 0.6 * dt));
-    if (!this.poseClear(car, x, z, h)) {
-      // Something's moved in beside it: forget it, and look again.
-      car.paddleL = NaN;
-      car.bikeL = NaN;
-      return false;
+    const dx = car.paddleX - car.x, dz = car.paddleZ - car.z, d = Math.hypot(dx, dz);
+    const h = car.heading, turn = wrapAngle(car.paddleH - h), there = d < (car.slim ? 0.004 : 0.03);
+    if ((there && Math.abs(turn) < 0.05) || this.canRideOff(car, dt)) { car.paddleL = NaN; return false; }
+    const over = d > 0 ? Math.min(1, (0.85 * dt) / d) : 0, straighter = wrapAngle(h + clamp(turn, -0.6 * dt, 0.6 * dt));
+    const back = car.paddleBack > 0 ? 0.4 * dt : 0, bx = -Math.sin(car.paddleH) * back, bz = -Math.cos(car.paddleH) * back;
+    const go = (mx: number, mz: number, to: number) => {
+      if (!this.noCloser(car, car.x + mx, car.z + mz, to)) return false;
+      car.x += mx;
+      car.z += mz;
+      car.heading = to;
+      car.speed = 0;
+      car.braking = true;
+      return true;
+    };
+    if (go(dx * over, dz * over, straighter)) return true;
+    if (back > 0 && (go(bx, bz, straighter) || go(bx, bz, h))) {
+      car.paddleBack -= back;
+      car.paddleX += bx;
+      car.paddleZ += bz;
+      return true;
     }
-    car.x = x;
-    car.z = z;
-    car.heading = h;
-    car.speed = 0;
-    car.braking = true;
-    return true;
+    if (!there && go(dx * over, dz * over, h)) return true;
+    // Something's in the way that side: it forgets it, and has a look at the other side.
+    car.paddleL = NaN;
+    car.bikeL = NaN;
+    car.paddleNo = Math.sign(dx * Math.cos(car.paddleH) - dz * Math.sin(car.paddleH));
+    car.paddleNoT = 2;
+    return false;
+  }
+
+  /**
+   * A motorbike right up against `from`, with no way to ride out: could it ride on if it turned the bike on the
+   * spot, or from a step back or to one side? Then it walks it round, or there. Two of them stuck against each
+   * other (side by side in a junction, one going left and one going right): the one that's behind makes room for
+   * the other to go first.
+   */
+  private stepAside(car: AICar, from: number) {
+    const { x, z, heading: h } = car, off = this.offRoad(car, x, z) + 0.3;
+    const mate = this.byId.get(from), both = !!mate && mate.type.bike && mate.blockedBy === car.id;
+    if (both && car.waitT < 4) {
+      const ahead = (x - mate.x) * (Math.sin(h) + Math.sin(mate.heading)) + (z - mate.z) * (Math.cos(h) + Math.cos(mate.heading));
+      if (ahead > 0.1 || (ahead > -0.1 && car.id > mate.id)) return false;
+    }
+    const walk = (nx: number, nz: number, to: number) => {
+      car.paddleL = 0;
+      car.paddleX = nx;
+      car.paddleZ = nz;
+      car.paddleH = to;
+      car.paddleBack = 0;
+      car.waitT = 0;
+      return true;
+    };
+    if (car.path.aim(x, z, 3, AIM)) {
+      const to = Math.atan2(AIM.x - x, AIM.z - z);
+      if (Math.abs(wrapAngle(to - h)) > 0.3 && this.noCloser(car, x, z, to)) {
+        car.heading = to;
+        const clear = this.canRide(car, this.nearBike(car, 5), 4);
+        car.heading = h;
+        if (clear) return walk(x, z, to);
+      }
+    }
+    const me = this.obstacles.find((o) => o.id === car.id);
+    for (const d of [0.35, 0.7, 1.05, 1.5]) {
+      for (const a of [Math.PI, Math.PI / 2, -Math.PI / 2, Math.PI * 0.75, -Math.PI * 0.75]) {
+        const dx = Math.sin(h + a), dz = Math.cos(h + a), nx = x + dx * d, nz = z + dz * d;
+        if (this.offRoad(car, nx, nz) > off) continue;
+        let clear = true;
+        for (let s = d; s > 0.05 && clear; s -= 0.175) clear = this.noCloser(car, x + dx * s, z + dz * s, h);
+        if (!clear) continue;
+        if (both && me) {
+          me.x = nx;
+          me.z = nz;
+          clear = this.canRide(mate, this.nearBike(mate, 5), 4);
+          me.x = x;
+          me.z = z;
+        } else {
+          car.x = nx;
+          car.z = nz;
+          clear = this.canRide(car, this.nearBike(car, 5), 4);
+          car.x = x;
+          car.z = z;
+        }
+        if (clear) return walk(nx, nz, h);
+      }
+    }
+    return false;
+  }
+
+  /** Walking its bike sideways: far enough over by now to ride on to its line, steering as tight as it can? (It looks ten times a second.) */
+  private canRideOff(car: AICar, dt: number) {
+    car.paddleT -= dt;
+    if (car.paddleT > 0) return false;
+    car.paddleT = 0.1;
+    car.tight = 5;
+    if (this.canRide(car, this.nearBike(car, 6), 5)) return true;
+    car.tight = 0;
+    return false;
   }
 
   /** A motorbike in traffic honks at anyone up ahead with their indicator or hazards on. (Its line: see updateBikeLine.) */
@@ -2226,57 +2782,99 @@ export class Traffic {
       const end = lanePoint(l, l.len);
       return Math.abs(end.tx * s0.tx + end.tz * s0.tz) < 0.8;
     });
-    const L = pick(sideways.length ? sideways : arms);
+    const roads = sideways.length ? sideways : arms;
+    const L = pick(roads);
     car.path.clear();
     car.path.push(car.x, car.z);
     for (const e of back) {
       const st = lanePoint(e, 0);
       if (Math.hypot(st.x - car.x, st.z - car.z) > 3) car.path.push(st.x, st.z);
     }
-    const lEnd = lanePoint(L, L.len), lIn = lanePoint(L, Math.max(0, L.len - 7.5));
-    car.path.push(lEnd.x, lEnd.z);
-    car.path.push(lIn.x, lIn.z);
+    this.pushBackInto(car, L);
+    car.bikeL = car.paddleL = NaN;
+    car.bikeRun = car.tight = 0;
     car.reverse = true;
     car.state = 'retreat';
     car.stateT = 0;
     car.retreatNode = node.id;
-    car.retreatLane = L.id;
+    car.retreatRoads = roads.map((l) => l.id);
     car.retreatGo = false;
     car.hazard = true;
     car.speed = 0;
     car.onWrong = false;
-    if (!this.junctionHold.has(node.id)) this.junctionHold.set(node.id, car.id);
     this.hooks.wrongWayRetreat(car, car.shameFromPlayer >= 1);
   }
 
+  /** The end of a retreating car's path: backing into side road `L`, off the junction at the end of it. */
+  private pushBackInto(car: AICar, L: GEdge) {
+    const end = lanePoint(L, L.len), inside = lanePoint(L, Math.max(0, L.len - 7.5));
+    car.path.push(end.x, end.z);
+    car.path.push(inside.x, inside.z);
+    car.retreatLane = L.id;
+  }
+
+  /** Is the end of side road `l` empty (no queue there, nor you), so `car` can back into it? */
+  private roomToBackInto(l: GEdge, car: AICar) {
+    const n = NODES[l.to];
+    return !this.obstacles.some((o) => {
+      if (o.id === car.id || o.id <= PED_ID_BASE || Math.hypot(o.x - n.x, o.z - n.z) > n.r + 18) return false;
+      const f = this.laneFrame(l, o.x, o.z);
+      return f.s > l.len - 12 && Math.abs(f.over) < 1 && Math.abs(f.lat) < o.halfW + car.halfW + 0.2;
+    });
+  }
+
   private updateRetreat(car: AICar, dt: number) {
+    let wait = Infinity;
     if (!car.retreatGo) {
-      // Hazards on; wait (up to 8 s) for the junction behind us to empty, and
-      // until it's ours if someone else is already reversing into it.
+      // Hazards on, it backs up to the junction. Once it's nearly there (not from all the way up the street,
+      // with everyone waiting for it) it claims it, and waits just outside (up to 8 s) for it to empty, and
+      // until it's its turn if someone else is already reversing into it. (Riders don't wait for it.)
       const n = NODES[car.retreatNode];
-      const mine = this.junctionHold.get(n.id) === car.id || (!this.junctionHold.has(n.id) && (this.junctionHold.set(n.id, car.id), true));
-      const clear = mine && this.cars.every((c) => c === car || c.state === 'parked' || Math.hypot(c.x - n.x, c.z - n.z) > 9);
-      car.speed = 0;
-      car.braking = true;
-      if (!mine || (!clear && car.stateT < 8)) return;
-      car.retreatGo = true;
+      wait = Math.max(0, Math.hypot(n.x - car.x, n.z - car.z) - JUNCTION_BOX - car.halfL);
+      if (wait > 5) car.stateT = 0;
+      else {
+        // Into whichever side road has room. (A queue in every one of them? That has to get out first.)
+        const road = [car.retreatLane, ...car.retreatRoads].find((id) => this.roomToBackInto(EDGES[id], car));
+        if (road !== undefined && road !== car.retreatLane) {
+          car.path.pop();
+          car.path.pop();
+          this.pushBackInto(car, EDGES[road]);
+        }
+        const late = car.stateT > 8;
+        if (road !== undefined || late) {
+          if (!this.junctionHold.has(n.id)) this.junctionHold.set(n.id, car.id);
+          const clear = this.cars.every((c) => c === car || c.state === 'parked' || (c.type.bike && c.state === 'cruise') || Math.hypot(c.x - n.x, c.z - n.z) > 9);
+          if (this.junctionHold.get(n.id) === car.id && (clear || late)) {
+            car.retreatGo = true;
+            car.stateT = 0;
+            wait = Infinity;
+          }
+        }
+      }
+      if (wait < 0.1) {
+        car.speed = 0;
+        car.braking = true;
+        return;
+      }
     }
     const tr = car.path.track(car.x, car.z, 2.4);
     const blocked = this.gapAhead(car, tr);
-    const v = Math.min(3, Math.sqrt(2 * 2.5 * Math.max(0, tr.remaining - 0.05)) + 0.3, this.limitForGap(car, blocked));
+    const v = Math.min(3, Math.sqrt(2 * 2.5 * Math.max(0, tr.remaining - 0.05)) + 0.3, Math.sqrt(2 * 2.5 * wait), this.limitForGap(car, blocked));
     this.move(car, dt, tr, v, 3.0);
     this.handleBlocked(car, dt, blocked);
-    if (tr.remaining > 0.8 && car.stateT < 30) return;
+    // In the side road, but it can't back up any further (a queue's come up behind it, or you have)? That'll do.
+    const L = EDGES[car.retreatLane], f = this.laneFrame(L, car.x, car.z);
+    const enough = car.retreatGo && car.waitT > 1 && f.over === 0 && Math.sin(car.heading) * f.tx + Math.cos(car.heading) * f.tz > 0.85;
+    if (tr.remaining > 0.8 && !enough && (!car.retreatGo || car.stateT < 30)) return;
     // Backed into the side road: now drive out of it legally.
     if (this.junctionHold.get(car.retreatNode) === car.id) this.junctionHold.delete(car.retreatNode);
     car.hazard = false;
     car.reverse = false;
     car.role = 'cruiser';
     car.state = 'cruise';
-    const L = EDGES[car.retreatLane];
     car.path.clear();
     car.path.push(car.x, car.z, L.id);
-    this.pushLaneRest(car, L, alongLane(L, car.x, car.z));
+    this.pushLaneRest(car, L, f.s);
     car.cruise = L.speed;
   }
 
@@ -2699,6 +3297,16 @@ export class Traffic {
     return true;
   }
 
+  /** Would standing there put `car` into anything, or further into something it's already touching? */
+  private noCloser(car: AICar, x: number, z: number, h: number) {
+    for (const o of this.obstacles) {
+      if (o.id === car.id || Math.abs(o.x - x) > 12 || Math.abs(o.z - z) > 12) continue;
+      const d = overlapDepth(x, z, h, car.halfW, car.halfL, o.x, o.z, o.heading, o.halfW, o.halfL);
+      if (d > 0 && d > overlapDepth(car.x, car.z, car.heading, car.halfW, car.halfL, o.x, o.z, o.heading, o.halfW, o.halfL)) return false;
+    }
+    return true;
+  }
+
   private poseClear(car: AICar, x: number, z: number, h: number, skipPlayer = false) {
     for (const o of this.obstacles) {
       if (o.id === car.id || (skipPlayer && o.isPlayer)) continue;
@@ -3117,6 +3725,9 @@ export class Traffic {
 
   /** Re-join traffic along lane `laneId` from wherever the car is now. */
   private resumeCruise(car: AICar, laneId: number) {
+    car.bikeL = car.paddleL = NaN;
+    car.bikeRun = 0;
+    car.tight = 0;
     let e = EDGES[laneId];
     if (!e || e.wrongWay) e = EDGES.find((x) => !x.wrongWay && x.seg === e?.seg) ?? LEGAL_EDGES[0];
     car.reverse = false;
@@ -3126,7 +3737,7 @@ export class Traffic {
     car.path.push(car.x, car.z, e.id);
     const s = alongLane(e, car.x, car.z);
     if (e.len - s < 4) {
-      const ne = nextEdge(e);
+      const ne = nextEdge(e, car.been);
       if (ne) for (const p of this.laneLine(car, ne)) car.path.push(p[0], p[1], ne.id);
       else this.pushLaneRest(car, e, s);
     } else {

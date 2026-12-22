@@ -5,9 +5,9 @@
 import * as THREE from 'three';
 import { initRapier, Physics, FIXED_DT } from '../src/core/physics.ts';
 import { Game, type GameEvents } from '../src/game/game.ts';
-import { quatFromHeading } from '../src/core/math.ts';
+import { quatFromHeading, wrapAngle } from '../src/core/math.ts';
 import { BOUNDS, MAP, MAP_DEF, ROADS, bayDims, frameAt, polylineLength, projectOnPolyline, setMap } from '../src/world/mapData.ts';
-import { EDGES, LEGAL_EDGES, NODES, alongLane, isDeadEnd, lanePoint, nextEdge, outgoing } from '../src/ai/roadGraph.ts';
+import { EDGES, LEGAL_EDGES, NODES, TERMINAL_STARTS, alongLane, incoming, isDeadEnd, isGapLane, lanePoint, nextEdge, outgoing } from '../src/ai/roadGraph.ts';
 import { noseInHeading, type Bay } from '../src/world/bays.ts';
 import { NO_CONTROLS, type CarControls } from '../src/vehicle/playerCar.ts';
 import type { AICar, AIRole, Obstacle } from '../src/ai/traffic.ts';
@@ -274,12 +274,14 @@ const JUNCTIONS = Object.values(NODES).filter((n) => !n.terminal);
   const { game } = makeGame();
   game.loadLevel(1, true);
   run(game, 3.2);
-  const lane = LEGAL_EDGES.filter((e) => e.oneway && e.len > 70).sort((a, b) => b.len - a.len)[0];
+  // (A narrow street: where there's room they drive round you, see 27.)
+  const lane = LEGAL_EDGES.filter((e) => e.oneway && e.len > 70 && e.width < 6).sort((a, b) => b.len - a.len)[0];
   const p = lanePoint(lane, lane.len - 8);
   teleport(game, p.x, p.z, Math.atan2(p.tx, p.tz));
   // Clear the street first (we're about to put six cars on it ourselves).
   const back = lanePoint(lane, lane.len - 45);
   for (const c of game.traffic.cars.slice()) if (Math.hypot(c.x - back.x, c.z - back.z) < 60) game.traffic.remove(c);
+  game.traffic.setBikes(0, 0, 0); // (cars: riders squeeze past, see 26 and 30)
   for (let k = 0; k < 6; k++) game.traffic.spawnOnLane(lane.id, lane.len - 22 - k * 9);
   let stacked = 0, maxQueue = 0;
   for (let t = 0; t < 30; t += 0.25) {
@@ -330,9 +332,16 @@ const JUNCTIONS = Object.values(NODES).filter((n) => !n.terminal);
     for (let i = 0; i < 3; i++) { game.playerHonk(); run(game, 0.4); }
     check(ww.state === 'retreat', `three honks make it give up (state ${ww.state}, frustration ${ww.shame.toFixed(1)})`);
     check(game.stats.sentBack === 1, 'player gets the +100 credit');
-    for (t = 0; t < 40 && ww.state === 'retreat'; t += 0.25) run(game, 0.25);
+    const claims = (game.traffic as unknown as { junctionHold: Map<string, number> }).junctionHold, n = NODES[ww.retreatNode];
+    const away = () => Math.hypot(n.x - ww!.x, n.z - ww!.z), from = away();
+    let claimed = -1;
+    for (t = 0; t < 40 && ww.state === 'retreat'; t += 0.25) {
+      run(game, 0.25);
+      if (claimed < 0 && claims.get(n.id) === ww.id) claimed = away();
+    }
     const e = EDGES[ww.path.currentTag];
     check(ww.state === 'cruise' && ww.role === 'cruiser' && !!e && !e.wrongWay, `reversed out and leaves legally (${ww.state}, lane ${e?.name || '?'})`);
+    check(claimed < 21, `the junction it backs into is kept clear for it only once it gets there (it had ${from.toFixed(0)} m to go; claimed it from ${claimed.toFixed(0)} m)`);
     check(game.stats.scratches === 0, 'no contact with the player');
   }
 }
@@ -1211,7 +1220,7 @@ for (let li = 0; li < 3; li++) {
   // Lane splitting: you're stopped near the end of the street with a queue behind you; a bike comes up and filters past.
   {
     const { game } = setup();
-    const sMe = Math.min(lane.len - 30, lane.len * 0.7); // (mid-block: at junctions bikes queue in the lane like everyone)
+    const sMe = Math.min(lane.len - 30, lane.len * 0.7); // (mid-block; by a junction: see 30)
     const q = at(sMe);
     teleport(game, q.x, q.z, Math.atan2(q.tx, q.tz));
     run(game, FIXED_DT);
@@ -1962,6 +1971,340 @@ if (MAP_DEF.land) {
     console.log(`      ${n0} double-parkers: ${gone} left, ${fresh} turned up; never fewer than ${low}, ${game.doubleParkers.length} now`);
     check(gone >= n0 * 0.6 && fresh >= gone * 0.8 && low >= n0 * 0.7 && game.doubleParkers.length >= n0 * 0.85, 'double-parkers come and go, and there are always about as many');
   }
+}
+
+// 30. Motorbikes ride on whenever there's room in front of them. Stop in the road with three of them
+//     bunched up round you (mid-street, at a junction, just across one), or two leaning on each other,
+//     and they sort themselves out and go: none of them stands there with a clear road ahead. Nor do
+//     they wait outside an empty junction because someone's reversing up another street, or at a short gap
+//     for a car that isn't in their way. Meeting between two queues they share the gap, riding the wrong
+//     way they get round whoever's double-parked, and they ride through the tightest turns in town without
+//     circling. And traffic never drives into a street it can't get out of, to stand at the end of that for good.
+{
+  // Wherever traffic starts, it finds its way out of town.
+  const starts = new Set([...TERMINAL_STARTS, ...LEGAL_EDGES.filter((e) => !isDeadEnd(e.id)), ...MAP.bays.flatMap((b) => LEGAL_EDGES.filter((e) => e.seg === b.seg))]);
+  const lost: string[] = [];
+  for (const s of starts) {
+    let e: typeof s | null = s;
+    for (let k = 0; k < 4000 && e && !NODES[e.to].terminal; k++) e = nextEdge(e);
+    if (!e || !NODES[e.to].terminal) lost.push(`${s.name || 'a service road'} (lane ${s.id})`);
+  }
+  check(lost.length === 0, `traffic gets out again from every street it can turn up in (${starts.size} lanes${lost.length ? `; stuck in: ${lost.slice(0, 6).join(', ')}` : ''})`);
+
+  // The same "random" situations every time: this can't pass or fail by luck.
+  const random = Math.random;
+  let seed = 30;
+  Math.random = () => {
+    seed = (seed + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(seed ^ (seed >>> 15), seed | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  const rnd = (a: number, b: number) => a + Math.random() * (b - a), pickOf = <X,>(a: X[]) => a[Math.floor(Math.random() * a.length)];
+  type Edge = (typeof EDGES)[number];
+  const { game } = makeGame();
+  game.loadLevel(2, true);
+  run(game, 3.2);
+  const T = game.traffic, inside = T as unknown as { obstacles: Obstacle[]; queue: unknown[]; recycleT: number; junctionHold: Map<string, number>; startRetreat(c: AICar): void;
+    time: number; gapHold: Map<number, { cars: Map<number, number>; lane: number; from: number; t: number }>; laneLine(c: AICar, e: Edge, from?: number): (readonly number[])[] };
+  const clearRoads = () => {
+    const g = game as unknown as { jamT: number; leaverT: number; lawanArusT: number; dpDue: unknown[]; level: Game['level']; removeDoubleParker(id: number): void };
+    g.jamT = g.leaverT = g.lawanArusT = Infinity;
+    g.level = { ...g.level, doubleParkers: 0, bikeDoubleParkers: 0 };
+    game.savers.clear();
+    game.jams.clear();
+    for (const c of T.cars.slice()) T.remove(c);
+    for (const d of game.doubleParkers.slice()) g.removeDoubleParker(d.obstacle.id);
+    inside.queue.length = g.dpDue.length = 0;
+    inside.recycleT = Infinity;
+    game.peds.clear();
+    game.peds.target = 0;
+  };
+  const straight = (e: Edge, a: number, b: number) => {
+    const p = lanePoint(e, a);
+    for (let s = a; s <= b; s += 4) { const q = lanePoint(e, Math.min(s, e.len)); if (p.tx * q.tx + p.tz * q.tz < 0.99) return false; }
+    return true;
+  };
+  const you = { halfL: CAR_TYPES.hatch.length / 2, halfW: CAR_TYPES.hatch.width / 2 };
+  const stopAt = (e: Edge, s: number, lat = 0) => { const q = lanePoint(e, s, lat); teleport(game, q.x, q.z, Math.atan2(q.tx, q.tz)); };
+  /** A motorbike on lane `e` at s, `lat` m left of the middle, turned `turn` (rad, + = left). */
+  const bikeAt = (e: Edge, s: number, lat: number, speed = 0, turn = 0) => {
+    const c = T.spawnOnLane(e.id, s, 'cruiser', { type: BIKE, color: 0xb3202a }), q = lanePoint(e, s, lat);
+    c.x = c.px = q.x;
+    c.z = c.pz = q.z;
+    c.heading = c.ph = Math.atan2(q.tx, q.tz) + turn;
+    c.speed = speed;
+    c.body.setTranslation({ x: q.x, y: 0, z: q.z }, true);
+    return c;
+  };
+  /** Three of them anywhere between s0 and s1 on our side of the road, in nobody's way yet. */
+  const bunch = (e: Edge, s0: number, s1: number, me?: { s: number; lat: number }) => {
+    const lo = e.oneway ? -e.width / 2 : -e.offset, hi = e.width / 2 - e.offset, speed = pickOf([0, 4]);
+    const taken = me ? [{ ...me, ...you }] : [], out: AICar[] = [];
+    for (let tries = 0; out.length < 3 && tries < 200; tries++) {
+      const s = rnd(s0, s1), lat = rnd(lo + 0.45, hi - 0.45);
+      if (taken.some((o) => Math.abs(o.s - s) < o.halfL + 1.1 && Math.abs(o.lat - lat) < o.halfW + 0.38)) continue;
+      taken.push({ s, lat, halfL: 0.95, halfW: 0.3 });
+      out.push(bikeAt(e, s, lat, speed));
+    }
+    return out;
+  };
+  /** Nothing at all in the 5 m in front of it (a strip as wide as the bike)? */
+  const clearAhead = (c: AICar) => {
+    const d = c.halfL + 2.5, x = c.x + Math.sin(c.heading) * d, z = c.z + Math.cos(c.heading) * d;
+    return !inside.obstacles.some((o) => o.id !== c.id && Math.hypot(o.x - x, o.z - z) < 14 && overlapDepth(x, z, c.heading, 0.36, 2.5, o.x, o.z, o.heading, o.halfW, o.halfL) > 0);
+  };
+  const streets = LEGAL_EDGES.filter((e) => !isDeadEnd(e.id) && !NODES[e.to].terminal);
+  const past = (c: AICar, e: Edge, s: number) => c.path.currentTag !== e.id || alongLane(e, c.x, c.z) > s;
+  type Case = { bikes: AICar[]; gone: (c: AICar) => boolean } | null;
+  const kinds: Record<string, () => Case> = {
+    'mid-street': () => {
+      const e = pickOf(streets.filter((x) => x.len >= 70)), s = rnd(14, e.len - 50), lat = rnd(-0.6, 0.6);
+      if (!straight(e, s - 8, s + 40)) return null;
+      stopAt(e, s, lat);
+      return { bikes: bunch(e, s - 8, s + 6, { s, lat }), gone: (c) => past(c, e, s + 28) };
+    },
+    'at a junction': () => {
+      const e = pickOf(streets.filter((x) => x.len >= 40)), s = e.len - rnd(2.2, 9), lat = rnd(-0.4, 0.4);
+      if (!straight(e, e.len - 25, e.len)) return null;
+      stopAt(e, s, lat);
+      return { bikes: bunch(e, s - 9, Math.min(s + 6, e.len - 1), { s, lat }), gone: (c) => c.path.currentTag !== e.id && past(c, EDGES[c.path.currentTag], Math.min(8, EDGES[c.path.currentTag].len / 2)) };
+    },
+    'just across one': () => {
+      const e = pickOf(streets.filter((x) => x.len >= 50)), from = pickOf(incoming(e.from).filter((x) => x.seg !== e.seg && x.len > 8));
+      if (!from || !straight(e, 0, 35)) return null;
+      stopAt(from, from.len - rnd(0.5, 6));
+      return { bikes: bunch(e, 0.5, 6), gone: (c) => past(c, e, 32) };
+    },
+    // Side by side, each turned in on the other, front wheels together.
+    'leaning on each other': () => {
+      const e = pickOf(streets.filter((x) => x.len >= 70 && x.oneway && x.width >= 5)), s = rnd(10, e.len - 45), turn = rnd(0.3, 0.7);
+      if (!e || !straight(e, s - 5, s + 35)) return null;
+      stopAt(e, s - 4);
+      const lat = 0.95 * Math.sin(turn) + 0.3 * Math.cos(turn) + 0.02;
+      return { bikes: [bikeAt(e, s, lat, 0, -turn), bikeAt(e, s + rnd(-0.1, 0.1), -lat, 0, turn)], gone: (c) => past(c, e, s + 25) };
+    },
+  };
+  for (const [kind, make] of Object.entries(kinds)) {
+    let bikes = 0, stood = 0, longest = 0, never = 0, overlaps = 0;
+    for (let k = 0; k < 6; k++) {
+      let c: Case = null;
+      for (let tries = 0; !c && tries < 300; tries++) { clearRoads(); c = make(); }
+      if (!c) continue;
+      const list = c.bikes.map((bike) => ({ bike, idle: 0, gone: false }));
+      const at = { ...game.player.body.translation() }, rot = { ...game.player.body.rotation() };
+      for (let t = 0; t < 20 && list.some((b) => !b.gone); t += 0.1) {
+        game.player.body.setTranslation(at, true);
+        game.player.body.setRotation(rot, true);
+        game.player.body.setLinvel({ x: 0, y: 0, z: 0 }, true);
+        run(game, 0.1);
+        overlaps += countOverlaps(T.cars);
+        for (const b of list) {
+          b.gone ||= !T.cars.includes(b.bike) || c.gone(b.bike);
+          if (!b.gone && t > 1.2 && b.bike.speed < 1.2 && clearAhead(b.bike)) b.idle += 0.1;
+        }
+      }
+      bikes += list.length;
+      stood += list.filter((b) => b.idle > 1).length;
+      longest = Math.max(longest, ...list.map((b) => b.idle));
+      never += list.filter((b) => !b.gone).length;
+    }
+    check(bikes >= 12 && stood <= 1 && never === 0 && overlaps === 0,
+      `motorbikes round you ${kind}: ${bikes - never} of ${bikes} ride off, ${stood} stood for a second with 5 m of clear road in front (longest ${longest.toFixed(1)} s), ${overlaps} overlaps`);
+  }
+
+  // A standing queue in each lane of a narrow two-way street, and two motorbikes from each end down the middle.
+  // There's just about room for them to pass each other: they share it, or one waits where they don't fit.
+  {
+    const back = (e: Edge) => EDGES.find((q) => q.from === e.to && q.to === e.from && q.seg === e.seg && q.id !== e.id && !q.wrongWay);
+    const roads = LEGAL_EDGES.filter((e) => !e.oneway && e.width <= 7 && e.len >= 60 && back(e) && straight(e, 0, e.len));
+    const o = openGround();
+    let bikes = 0, through = 0, longest = 0, overlaps = 0;
+    for (let k = 0; k < 4; k++) {
+      clearRoads();
+      teleport(game, o.x, o.z, 0);
+      const e = pickOf(roads), len = Math.min(e.len, back(e)!.len), mid = rnd(0.45, 0.55) * len;
+      const list = [{ l: e, mid }, { l: back(e)!, mid: len - mid }].flatMap(({ l, mid }) => {
+        const head = Math.min(len - 6, mid + rnd(12, 20));
+        let s = head;
+        for (let n = 0; n < 5 && s > 16; n++) {
+          const type = pickOf([CAR_TYPES.kompak, CAR_TYPES.hatch, CAR_TYPES.sedan, CAR_TYPES.mpv, CAR_TYPES.suv]);
+          const c = T.spawnOnLane(l.id, s - type.length / 2, 'cruiser', { type, color: 0x888888 });
+          c.slow = true; // (a driver looking at the shops, for as long as this takes)
+          c.peerT = Infinity;
+          s -= type.length + rnd(1.2, 2.6);
+        }
+        return [bikeAt(l, Math.max(4, s - 3), 0, 4), bikeAt(l, Math.max(1, s - 9), 0, 4)].map((bike) => ({ bike, l, head, stood: 0, gone: false }));
+      });
+      for (let t = 0; t < 45 && list.some((b) => !b.gone); t += 0.1) {
+        run(game, 0.1);
+        overlaps += countOverlaps(T.cars);
+        for (const b of list) {
+          b.gone ||= !T.cars.includes(b.bike) || past(b.bike, b.l, b.head + 3);
+          b.stood = b.gone || b.bike.speed > 0.3 ? 0 : b.stood + 0.1;
+          longest = Math.max(longest, b.stood);
+        }
+      }
+      bikes += list.length;
+      through += list.filter((b) => b.gone).length;
+    }
+    check(bikes === 16 && through === bikes && overlaps === 0,
+      `motorbikes meeting between two standing queues on a narrow two-way street: ${through} of ${bikes} get through (longest anyone waited ${longest.toFixed(0)} s), ${overlaps} overlaps`);
+  }
+
+  // Riding the wrong way up a one-way street, hugging the edge: that's where people double-park. Nothing coming?
+  // Then it rides round them, rather than stand there till it gives up and backs out.
+  {
+    const ways = EDGES.filter((e) => e.wrongWay && e.width >= 4.5 && e.len >= 50 && straight(e, 0, e.len));
+    const g = game as unknown as { addDoubleParker(lane: Edge, s: number, side: 1 | -1, type: typeof BIKE, color: number, x: number, z: number, heading: number, stay?: number): unknown };
+    const o = openGround(), type = CAR_TYPES.sedan;
+    game.traffic.setBikes(0, 0, 1);
+    let riders = 0, through = 0, longest = 0, overlaps = 0;
+    for (let k = 0; k < 40 && riders < 5; k++) {
+      clearRoads();
+      teleport(game, o.x, o.z, 0);
+      const w = pickOf(ways), legal = LEGAL_EDGES.find((e) => e.seg === w.seg)!, c = T.spawnWrongWay(game.player, w.seg);
+      if (!c) continue;
+      riders++;
+      for (let s = rnd(16, 24); s < w.len - 10; s += rnd(18, 30)) {
+        const p = lanePoint(w, s, w.width / 2 - type.width / 2 + 0.45);
+        g.addDoubleParker(legal, legal.len - s, -1, type, 0xcc3333, p.x, p.z, Math.atan2(p.tx, p.tz), 100);
+      }
+      let stood = 0, on = false, gone = false;
+      for (let t = 0; t < 15 + w.len / 3 && !gone && c.state === 'cruise'; t += 0.1) {
+        run(game, 0.1);
+        overlaps += countOverlaps(T.cars) + game.doubleParkers.filter((d) => overlapDepth(c.x, c.z, c.heading, c.halfW, c.halfL, d.obstacle.x, d.obstacle.z, d.obstacle.heading, d.obstacle.halfW, d.obstacle.halfL) > 0.05).length;
+        on ||= c.path.currentTag === w.id;
+        gone = on && c.state === 'cruise' && c.path.currentTag !== w.id; // (out the far end, not backing out)
+        if (on && !gone && c.speed < 0.3) longest = Math.max(longest, stood += 0.1);
+      }
+      through += Number(gone);
+    }
+    check(riders === 5 && through === riders && longest < 2 && overlaps === 0,
+      `wrong-way riders get round double-parked cars with nothing coming: ${through} of ${riders} (longest stood ${longest.toFixed(1)} s), ${overlaps} overlaps`);
+  }
+
+  // Someone's reversing up a one-way street, and the junction's being kept clear for them. A bike coming
+  // to that junction from another street just rides through: nobody's in it.
+  {
+    clearRoads();
+    game.traffic.setBikes(0, 0, 0);
+    const o = openGround();
+    teleport(game, o.x, o.z, 0);
+    let ww: AICar | null = null, way: Edge | undefined;
+    for (let k = 0; k < 60 && !way; k++) {
+      if (ww) T.remove(ww);
+      ww = T.spawnWrongWay(game.player);
+      if (!ww) break;
+      for (let t = 0; t < 20 && !ww.onWrong; t += 0.25) run(game, 0.25);
+      const w = EDGES[ww.path.currentTag];
+      if (!ww.onWrong || w.len < 30) continue;
+      const p = lanePoint(w, 20);
+      ww.x = p.x;
+      ww.z = p.z;
+      inside.startRetreat(ww);
+      way = incoming(ww.retreatNode).find((l) => l.seg !== w.seg && l.id !== ww!.retreatLane && l.len > 20);
+    }
+    if (ww && way) {
+      const { x, z } = ww, bike = bikeAt(way, Math.max(1, way.len - 28), 0, 6), n = NODES[ww.retreatNode];
+      let t = 0, stood = 0;
+      for (; t < 12 && T.cars.includes(bike) && bike.path.currentTag === way.id; t += 0.1) {
+        inside.junctionHold.set(n.id, ww.id);
+        ww.x = x;
+        ww.z = z;
+        ww.speed = 0;
+        run(game, 0.1);
+        if (bike.speed < 0.6) stood += 0.1;
+      }
+      check(t < 10 && stood < 0.5, `a motorbike doesn't wait outside an empty junction for someone still reversing up another street (through in ${t.toFixed(1)} s, stood ${stood.toFixed(1)} s)`);
+    } else console.log('      (no junction on this map to try that at)');
+  }
+
+  /** Sends it on along these lanes: the first is the one it's on, `at` m along. */
+  const follow = (c: AICar, lanes: Edge[], at: number) => {
+    c.path.clear();
+    c.path.push(c.x, c.z, lanes[0].id);
+    lanes.forEach((e, i) => { for (const p of inside.laneLine(c, e, i ? undefined : at + 3)) c.path.push(p[0], p[1], e.id); });
+  };
+
+  // A short gap between two junctions, that cars cross one direction at a time: it's one's turn, but that's stuck
+  // behind you up the road. A bike coming the other way doesn't stop for it, out in the junction: it has the room.
+  {
+    game.traffic.setBikes(0, 0, 0);
+    let tries = 0, through = 0, longest = 0;
+    for (const g of LEGAL_EDGES.filter((e) => isGapLane(e.id))) {
+      const road = (l: Edge, len: number) => !l.wrongWay && l.seg !== g.seg && l.len > len;
+      const back = LEGAL_EDGES.find((e) => e.seg === g.seg && e !== g), from = incoming(g.from).find((l) => road(l, 30)), on = outgoing(g.to).find((l) => road(l, 10));
+      const there = back && incoming(back.from).find((l) => road(l, 40) && l.seg !== from?.seg);
+      if (!back || !from || !on || !there) continue;
+      clearRoads();
+      tries++;
+      stopAt(there, there.len - 22);
+      const car = T.spawnOnLane(there.id, there.len - 28, 'cruiser', { type: CAR_TYPES.sedan, color: 0xcc3333 }), bike = bikeAt(from, from.len - 26, 0, 6);
+      follow(car, [there, back], there.len - 28);
+      follow(bike, [from, g, on], from.len - 26);
+      inside.gapHold.set(g.seg, { cars: new Map([[car.id, back.id]]), lane: back.id, from: there.id, t: inside.time });
+      let t = 0, stood = 0;
+      for (; t < 10 && T.cars.includes(bike) && bike.path.currentTag !== on.id; t += 0.1) {
+        run(game, 0.1);
+        if (bike.speed < 0.6) stood += 0.1;
+      }
+      through += Number(t < 10);
+      longest = Math.max(longest, stood);
+    }
+    if (tries) check(through === tries && longest < 0.5, `a motorbike doesn't wait at a short gap for a car that's still up the other road: ${through} of ${tries} ride through (longest stood ${longest.toFixed(1)} s)`);
+    else console.log('      (no short gaps on this map)');
+  }
+
+  // The tightest turns in town (round the end of a divider, say), at speed: round they go and on their way,
+  // not round and round, looking for the bit of road they cut off.
+  {
+    const way = (a: readonly number[], b: readonly number[]) => Math.atan2(b[0] - a[0], b[1] - a[1]);
+    const enters = (e: Edge) => way(e.pts[0], e.pts[1]), leaves = (e: Edge) => way(e.pts[e.pts.length - 2], e.pts[e.pts.length - 1]);
+    const routes: { lanes: Edge[]; turn: number }[] = [];
+    const explore = (lanes: Edge[], turn: number, len: number) => {
+      const e = lanes[lanes.length - 1];
+      if (len >= 12) { if (Math.abs(turn) > 2) routes.push({ lanes, turn }); return; }
+      const out = outgoing(e.to).filter((o) => !o.wrongWay && !lanes.includes(o)), on = out.filter((o) => o.seg !== e.seg);
+      for (const o of on.length ? on : out) explore([...lanes, o], turn + (len ? wrapAngle(leaves(e) - enters(e)) : 0) + wrapAngle(enters(o) - leaves(e)), len + o.len);
+    };
+    for (const e of LEGAL_EDGES) if (e.len > 36 && straight(e, e.len - 32, e.len) && !NODES[e.to].terminal) explore([e], 0, 0);
+    routes.sort((a, b) => Math.abs(b.turn) - Math.abs(a.turn));
+    let left = routes.slice(0, 48), done = 0, slowest = 0;
+    const n = left.length, bad: string[] = [];
+    while (left.length) {
+      // (A few at a time, well apart.)
+      clearRoads();
+      const o = openGround();
+      teleport(game, o.x, o.z, 0);
+      const now: typeof left = [];
+      for (const r of left) if (now.length < 10 && now.every((q) => Math.hypot(NODES[q.lanes[0].to].x - NODES[r.lanes[0].to].x, NODES[q.lanes[0].to].z - NODES[r.lanes[0].to].z) > 90)) now.push(r);
+      left = left.filter((r) => !now.includes(r));
+      const riders = now.map((r) => {
+        const e = r.lanes[0], c = bikeAt(e, e.len - 30, 0, e.speed);
+        follow(c, r.lanes, e.len - 30);
+        return { ...r, c, h: c.heading, turned: 0, most: 0, gone: false };
+      });
+      for (let t = 0; t < 15 && riders.some((r) => !r.gone); t += 0.1) {
+        run(game, 0.1);
+        for (const r of riders) {
+          if (r.gone) continue;
+          r.turned += wrapAngle(r.c.heading - r.h);
+          r.h = r.c.heading;
+          r.most = Math.max(r.most, Math.abs(r.turned));
+          const end = r.lanes[r.lanes.length - 1];
+          r.gone = !T.cars.includes(r.c) || (r.c.path.currentTag === end.id && alongLane(end, r.c.x, r.c.z) > 8) || !r.lanes.some((l) => l.id === r.c.path.currentTag);
+          if (r.gone) slowest = Math.max(slowest, t);
+        }
+      }
+      for (const r of riders) {
+        if (r.gone && r.most < Math.abs(r.turn) + 2.6) done++;
+        else bad.push(`${r.lanes.map((l) => l.id).join('>')} turned ${(r.most * 57.3).toFixed(0)}° for ${(Math.abs(r.turn) * 57.3).toFixed(0)}°${r.gone ? '' : ', not round yet'}`);
+      }
+    }
+    check(done === n, `motorbikes take the tightest turns in town without going round in circles: ${done} of ${n} (the slowest in ${slowest.toFixed(1)} s)${bad.length ? `; not: ${bad.slice(0, 8).join(', ')}` : ''}`);
+  }
+  Math.random = random;
 }
 
 // Vehicles: every one the game puts on the road is its Polyfork model (from the pack), the size of its

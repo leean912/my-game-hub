@@ -37,8 +37,10 @@ export let NODES: Record<string, GNode> = {};
 export let EDGES: GEdge[] = [];
 export let LEGAL_EDGES: GEdge[] = [];
 export let TERMINAL_STARTS: GEdge[] = [];
-/** Lanes that lead (without any choice of turn) into a dead end, where the only way out is turning round. */
+/** Lanes that lead (without any choice of turn) into a dead end, where the only way out is turning round, if there is one at all. */
 let DEAD_END = new Set<number>();
+/** Lanes you can legally drive on from, all the way to the map edge. */
+let WAY_OUT = new Set<number>();
 /**
  * Two-way stubs under 3 m long joining two junctions: a gap in a central
  * divider, or two junctions almost on top of each other. Traffic crosses them
@@ -118,14 +120,21 @@ function build() {
   }
 
   LEGAL_EDGES = EDGES.filter((e) => !e.wrongWay);
-  TERMINAL_STARTS = LEGAL_EDGES.filter((e) => NODES[e.from].terminal);
   OUT = new Map<string, GEdge[]>();
   for (const e of LEGAL_EDGES) {
     if (!OUT.has(e.from)) OUT.set(e.from, []);
     OUT.get(e.from)!.push(e);
   }
+  // Lanes that legally lead on to the map edge in the end. (A few don't: a one-way stub whose next street isn't on the
+  // map. Whoever drove in there would just stand at the end of it, with a clear road in front, for good.)
+  WAY_OUT = new Set(LEGAL_EDGES.filter((e) => NODES[e.to].terminal).map((e) => e.id));
+  for (let n = 0; n < WAY_OUT.size;) {
+    n = WAY_OUT.size;
+    for (const e of LEGAL_EDGES) if ((OUT.get(e.to) ?? []).some((o) => WAY_OUT.has(o.id))) WAY_OUT.add(e.id);
+  }
+  TERMINAL_STARTS = LEGAL_EDGES.filter((e) => NODES[e.from].terminal && WAY_OUT.has(e.id));
   GAP = new Set(LEGAL_EDGES.filter((e) => !e.oneway && e.len < 3 && !NODES[e.from].terminal && !NODES[e.to].terminal).map((e) => e.id));
-  DEAD_END = new Set();
+  DEAD_END = new Set(LEGAL_EDGES.filter((e) => !WAY_OUT.has(e.id)).map((e) => e.id));
   for (const e of LEGAL_EDGES) {
     let cur = e;
     for (let k = 0; k < 12 && !NODES[cur.to].terminal; k++) {
@@ -171,12 +180,15 @@ export const incoming = (node: string) => LEGAL_EDGES.filter((e) => e.to === nod
  * Next lane at the end of `edge`. Never breaks one-way rules; U-turns only at
  * dead ends. Like real through traffic, it doesn't turn into a dead-end street
  * if there's anywhere else to go (on a busy level, cars driving in and cars
- * turning round at the end meet nose to nose and lock up).
+ * turning round at the end meet nose to nose and lock up), nor back to a
+ * junction it's just come from (`been`), round and round a traffic island.
  */
-export function nextEdge(edge: GEdge): GEdge | null {
+export function nextEdge(edge: GEdge, been: readonly string[] = []): GEdge | null {
   const all = outgoing(edge.to);
   const options = all.filter((e) => !isUTurn(edge, e));
   const through = options.filter((e) => !DEAD_END.has(e.id) && !gapUTurn(edge, e));
+  const onward = through.filter((e) => !been.includes(e.to));
+  if (onward.length) return pick(onward);
   if (through.length) return pick(through);
   if (options.length) return pick(options);
   return all.length ? all[0] : null;

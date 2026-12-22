@@ -92,7 +92,9 @@ the repo. `npm run build` here still builds the game on its own (served from `/`
 
 **Lawan arus (wrong-way drivers):** cars with flashing headlights (pink on the minimap) drive down the one-way streets
 the wrong way. Block one head-on and honk (H) about three times: it gives up, reverses out with hazards on, and you get +100.
-Other drivers honk at it too, so even if you ignore it, it eventually backs out.
+Other drivers honk at it too, so even if you ignore it, it eventually backs out. Traffic keeps the junction behind it clear
+only once it gets there (the last few metres), not while it's still reversing up the street. If there's no room in the
+side road it means to back into, it takes another one there.
 
 **Pedestrians:** people walk the five-foot ways in front of the shops, browse, go in and out of shops, and squeeze out
 between the parked cars to cross to the shop opposite. Brisk walkers take small gaps in traffic, slow aunties and uncles
@@ -119,10 +121,13 @@ The level screen describes each level in words only: no counts of bays, double-p
 more than 250 m away is quietly brought back onto a road 130-210 m from you, out of view, and drives in from there.
 Most of the traffic also starts near you. Snatchers that have taken a bay turn into ordinary parked cars once they've
 settled (and can pull out again later). Cars that pull out of bays add to the traffic for a while; once there are more
-than 8 over the level's number, one well out of view leaves. Through traffic doesn't turn into dead-end streets, short
-gaps between two junctions (a break in a central divider) are crossed one direction at a time, and a car stuck in the
-same spot for 90 s that you can't see quietly leaves, so even Nightmare never locks up for good. Tune the numbers with
-`cruisers` in `src/game/levels.ts`.
+than 8 over the level's number, one well out of view leaves. Through traffic doesn't turn into dead-end streets, and
+never enters one it can't legally get out of again (`WAY_OUT` in `src/ai/roadGraph.ts`). It doesn't go round and round
+the same little island either: at each junction it prefers a street that leads somewhere it hasn't just been, and a car
+or bike that cut or overshot a tight corner carries on from there instead of turning back for it (`aim` in
+`src/ai/pathFollower.ts`). Cars cross short gaps between two junctions (a break in a central divider) one direction at
+a time; motorbikes don't wait for that. A car stuck in the same spot for 90 s that you can't see quietly leaves, so even
+Nightmare never locks up for good. Tune the numbers with `cruisers` in `src/game/levels.ts`.
 
 **Slow drivers** (Nightmare): drivers crawling along at 6-9 km/h hunting for a spot, stopping now and then to peer at the
 shops ("Mana parking ni…"). Traffic piles up behind them and toots. Honk (or flash) and they hurry up for a few seconds,
@@ -156,19 +161,27 @@ on Nightmare). The drivers live in `src/game/game.ts` (`updateDoubleParkers`), t
 `src/ai/traffic.ts` (`updateDpWait`, `planDpOut`, `pullOverToDoublePark`).
 
 **Motorbikes:** 12 / 20 / 28 / 40 on levels 1-4, plus 0-6 bike snatchers. They lane-split like real riders: about
-four times a second a bike looks at its street up to 44 m ahead (queued and stopped cars, you, double-parkers, jams,
-and anything coming the other way) and picks the best gap, trying lines 20 cm apart. On a one-way street that's
-anywhere from kerb to kerb: either edge, or the middle of a squeeze between two double-parkers. On a two-way road it's
-the centre line, between the queue and the oncoming cars, or out in the oncoming lane round a stopped car or a
-double-parker, but only with nothing coming in that lane: until whatever's coming has gone by, it waits by the centre
-line, ready to go. Two bikes meeting on the centre line each keep to their own half. A bike only changes line for a clearly better one, rides at a speed that suits the room it has
-(walking pace past mirrors, faster with more room), and when it's stopped right behind something it walks the bike
-sideways into the gap, feet down. So in a jam they're the only thing moving. They honk at anyone up ahead with an
-indicator or hazards on (including you), park in the lane across the bay mouths (`bikeDoubleParkers`), ride the wrong
-way hugging the edge and argue back (it takes twice the honking to send one back), and bike snatchers take the free
-bays and stay parked there. Riders get the same mix of looks as the pedestrians. Tune with `bikes`, `bikeHunters`,
-`bikeDoubleParkers`, `bikeWrongWay` in `src/game/levels.ts`; the bike model is `buildBikeMesh` in
-`src/vehicle/carMesh.ts`, the riding in `src/ai/traffic.ts` (`updateBikeLine`, `paddle`).
+four times a second a bike looks at the road up to 44 m ahead, right through the next junctions (queued and stopped
+cars, you, double-parkers, jams, and anything coming the other way), and picks the best gap, trying lines 20 cm apart.
+On a one-way street that's anywhere from kerb to kerb: either edge, or the middle of a squeeze between two
+double-parkers. On a two-way road it's the centre line, between the queue and the oncoming cars, or out in the oncoming
+lane round a stopped car or a double-parker, but only with nothing coming in that lane: until whatever's coming has
+gone by, it waits by the centre line, ready to go. Two bikes meeting between two queues share whatever gap there is
+where they pass, mirror to mirror; where they don't both fit (a lorry on one side, say), one waits just short of it and
+the other comes through first. A bike only changes line for a clearly better one, and rides at a speed that suits the
+room it has (walking pace past mirrors, faster with more room).
+
+With room in front of it and nothing in the way, a bike rides straight on. Something right beside it can only stop it
+turning that way, never riding on (`bikeAhead`), and it doesn't wait outside an empty junction for someone still
+reversing up another street. Stopped right behind something, it walks the bike sideways into the gap, feet down; turned
+at an angle against a bumper or another bike, it rolls back a little or steps aside first (`paddle`, `stepAside`), and
+of two bikes in each other's way, the one behind makes room. So in a jam they're the only thing moving. They honk at
+anyone up ahead with an indicator or hazards on (including you), park in the lane across the bay mouths
+(`bikeDoubleParkers`), ride the wrong way hugging the edge (round whoever's double-parked there, when nothing's coming)
+and argue back (it takes twice the honking to send one back), and bike snatchers take the free bays and stay parked
+there. Riders get the same mix of looks as the pedestrians. Tune with `bikes`, `bikeHunters`, `bikeDoubleParkers`,
+`bikeWrongWay` in `src/game/levels.ts`; the bike model is `buildBikeMesh` in `src/vehicle/carMesh.ts`, the riding in
+`src/ai/traffic.ts` (`updateBikeLine`), the road ahead as one line through the junctions in `src/ai/roadLine.ts`.
 
 **Stopping in the road:** the car behind you gives a short toot now and then (every 4-10 s, not a constant blare). If
 it's waited a while and the road beside you is clear, it drives round you and cuts back in just in front, sometimes
@@ -235,6 +248,9 @@ Best scores and times are saved per map. The game remembers the last map you pla
   parking along its left kerb only, going from the first point to the second, and no double-parking or jams on it
   (`parallelLeft` in `scripts/osm-to-level.ts`; the segments get `noDP`). Its last ~38 m has shop buildings within
   2 m of the road in the OSM data, so no bays fit there.
+  **The car park off Jalan 23/70A** (47 bays): two one-way roads lead in, and the only way out is a one-way car-park
+  lane to Jalan 22A/70A. Lanes like that are normally left out of the traffic; this one is let in (`wayOut` in
+  `scripts/osm-to-level.ts`), or everyone who turned in would be stuck in there.
 
 **Land cover and kerbs** (`scripts/landscape.ts` → `src/world/maps/<map>-land.json`, drawn by `src/world/landscape.ts`):
 the ground between the streets is no longer bare. From the map and OpenStreetMap, on a 0.25 m grid: grass verges,

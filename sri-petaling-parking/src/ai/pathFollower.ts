@@ -104,6 +104,72 @@ export class PathFollower {
     return best;
   }
 
+  /**
+   * The point to steer for from (px, pz), `lookahead` metres up the path, into `out`: as track, but without
+   * adding up what's left of the path (for looking ahead in small steps). False at the end of the path.
+   * For someone heading `h` who can turn in a circle of radius `r`: if that point's off to the side or behind (a
+   * corner they cut, or shot past), they leave that bit of the path and pick it up again further on, where they
+   * can just carry on to it, or else at the first spot outside their turning circle. (Or they'd go round and round.)
+   */
+  aim(px: number, pz: number, lookahead: number, out: Pt, h = 0, r = 0): boolean {
+    const P = this.pts, n = P.length;
+    if (n < 2) return false;
+    let i = Math.min(this.seg, n - 2), t = 0, dx = 0, dz = 0;
+    for (;; i++) {
+      const a = P[i], b = P[i + 1];
+      dx = b.x - a.x;
+      dz = b.z - a.z;
+      t = ((px - a.x) * dx + (pz - a.z) * dz) / (dx * dx + dz * dz || 1e-6);
+      if (t < 1 || i >= n - 2) break;
+    }
+    this.seg = i;
+    t = Math.max(0, Math.min(1, t));
+    let len = Math.sqrt(dx * dx + dz * dz), left = len * (1 - t);
+    if (i === n - 2 && left < 0.5) return false;
+    let rem = lookahead;
+    while (rem > left && i < n - 2) {
+      rem -= left;
+      i++;
+      dx = P[i + 1].x - P[i].x;
+      dz = P[i + 1].z - P[i].z;
+      left = len = Math.sqrt(dx * dx + dz * dz);
+    }
+    const f = 1 - Math.max(0, left - rem) / (len || 1e-6);
+    out.x = P[i].x + dx * f;
+    out.z = P[i].z + dz * f;
+    if (r > 0) this.pickUp(px, pz, out, h, r, i, len * f);
+    return true;
+  }
+
+  /** (See aim: `out` is `along` metres into segment `i`.) */
+  private pickUp(px: number, pz: number, out: Pt, h: number, r: number, i: number, along: number) {
+    const P = this.pts, n = P.length, fx = Math.sin(h), fz = Math.cos(h);
+    let x = out.x, z = out.z, first = -1;
+    for (let k = 0; k <= 24; k++) {
+      const rx = x - px, rz = z - pz, fwd = rx * fx + rz * fz, side = Math.abs(rx * fz - rz * fx);
+      const ahead = fwd > side * 0.39; // (less than 1.2 rad off)
+      if (k === 0 && ahead) return;
+      if (rx * rx + rz * rz >= 2 * r * side && (ahead || first < 0)) {
+        first = i;
+        out.x = x;
+        out.z = z;
+        if (ahead) break;
+      }
+      // On up the path, half a metre at a time.
+      along += 0.5;
+      let len = 0;
+      while (along > (len = Math.hypot(P[i + 1].x - P[i].x, P[i + 1].z - P[i].z))) {
+        if (i >= n - 2) { k = 99; break; }
+        along -= len;
+        i++;
+      }
+      const f = Math.min(1, along / (len || 1e-6));
+      x = P[i].x + (P[i + 1].x - P[i].x) * f;
+      z = P[i].z + (P[i + 1].z - P[i].z) * f;
+    }
+    if (first >= 0) this.seg = first;
+  }
+
   track(px: number, pz: number, lookahead: number): TrackResult {
     const P = this.pts;
     if (P.length === 0) return { tx: px, tz: pz, remaining: 0 };

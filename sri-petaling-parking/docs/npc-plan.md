@@ -1,6 +1,9 @@
 # Smarter NPC driving: findings and plan
 
-Status 2026-12-21: **Phases 1-3 are built** (see [What was built](#what-was-built) at the end); Phase 4 (extras) is not. Covers four reported problems:
+Status 2026-12-22: **Phases 1-3 are built** (see [What was built](#what-was-built)); Phase 4 (extras) is not.
+Motorbikes that still stood about with a clear road in front of them were fixed after that (see
+[Bikes standing with a clear road ahead](#bikes-standing-with-a-clear-road-ahead) at the end). Covers four reported
+problems:
 
 1. Motorbikes don't lane-split, even with space in front of them.
 2. Motorbikes get stuck behind double-parked or stopped cars. They should squeeze past when there's room, or use
@@ -245,11 +248,14 @@ The same headless setups as in [How it was checked](#how-it-was-checked), on Sri
 
 ### Where it differs from the plan
 
-- **Bikes at junctions:** step 2b, where a bike nips in front of the first car at the junction, isn't built. A bike
-  still eases back into the lane over the last 9 m and queues there. The one exception is a jam or a double-parker
-  standing in that stretch: then the bike keeps its gap line up to the junction and turns from there.
-- **Stopped bikes walk sideways.** A bike stopped close behind something walks itself up to 1.8 m sideways into
-  the gap, feet down (`paddle`), instead of riding there.
+- **Bikes at junctions:** built after all, a day later: a bike picks its line right through the junction and into the
+  next street (see [below](#bikes-standing-with-a-clear-road-ahead)). At first it eased back into the lane over the last
+  9 m and queued there.
+- **Stopped bikes walk sideways.** A bike stopped close behind something walks itself up to 3 m sideways into the gap,
+  feet down (`paddle`), instead of riding there. Turned at an angle against something, it rolls back a little or steps
+  aside first (`stepAside`).
+- **Wrong-way riders** were to keep hugging their edge. They still do, but that's where people double-park, so they now
+  go round (see below).
 - **Waiting for the oncoming lane:** a bike won't ride out into the oncoming lane with anything coming in it within
   70 m, not even something that would just miss it. While it waits, it pulls up by the centre line, so it can go as
   soon as the lane is clear.
@@ -272,3 +278,104 @@ The same headless setups as in [How it was checked](#how-it-was-checked), on Sri
 sections 26 (motorbikes), 27 (stopped in the road) and 29 (double-parkers come and go), plus one in section 19
 (traffic honking at a jam hurries it along).
 
+
+## Bikes standing with a clear road ahead
+
+Reported a day after the phases above went live: motorbikes stop in front of you, three at a time, with nothing in
+front of them. They should ride straight on whenever there's room.
+
+### How it was checked
+
+Headless again, old code against new, with the same random numbers:
+
+- **40 games of 90 s** (levels 3 and 4, all three maps) with you driving about or stopping in the road, counting every
+  moment a bike stands or crawls (under 9 km/h) with more than 6 m of clear road in front of it.
+- **7,200 bikes in awkward spots:** three at a time, close behind you, beside you, at an angle, between two
+  double-parkers, or at a junction with you in it. Do they get away, and do they stand about first?
+- **Bikes meeting** between two queues that never move, and **wrong-way riders** on streets with double-parked cars.
+
+### What was wrong, and what changed
+
+There wasn't one bug but a list of them. Most come down to a bike being stopped by something that wasn't in its way.
+
+**Waiting for something that isn't there**
+
+- A wrong-way driver reversing out claimed the junction behind it from as far up the street as it was, for up to 30 s.
+  Everyone else waited outside it, bikes at the front: three bikes in front of you, and an empty road. Now it's only
+  claimed in the last few metres, and bikes ride round.
+- At a short gap between two junctions (a break in a divider), bikes waited their turn like cars, up to 15 s, though
+  there's room for them beside whoever's coming. They don't wait there any more.
+- Whatever was right beside a bike counted as in front of it, and so did vehicles on other streets. Now a bike rides its
+  path ahead in its head, in small steps, and only stops for what its own outline would really touch (`bikeAhead`).
+
+**Riding back into the queue**
+
+- Over the last 11 m of a street a bike stopped picking its own line, and its path led back to the middle of the lane:
+  straight into you. It now sees the road as one line, through the junction and into the next street
+  (`src/ai/roadLine.ts`), and keeps its gap all the way.
+- When a queue closed up beside it, a bike could be left over the centre line with no line it was allowed to take.
+
+**Locked together**
+
+- Turned at an angle against your bumper or against each other, bikes stayed like that. Now they roll back a little,
+  turn on the spot or step aside, and of two in each other's way the one behind makes room (`stepAside`).
+- Two bikes meeting between two queues stood nose to nose. They now share the gap, or one waits just short of the narrow
+  bit while the other comes through.
+- A gap counted as taken for seconds after a bike had gone into it, and bikes behind you trailed along at your speed.
+- Right by the kerb, the last 25 cm were out of bounds, even for a bike stuck behind them (one stood there for 106 s).
+
+**Round and round**
+
+- Anyone who cut a tight corner or overshot it, car or bike, went back for the bit of path they'd skipped, circling at
+  walking pace. They now pick the path up again further on (`aim` in `src/ai/pathFollower.ts`).
+- Random routes led round and round small traffic islands. At each junction, traffic now prefers a street that leads
+  somewhere it hasn't just been (`nextEdge`).
+- Hartamas has a car park with two ways in and no way out that traffic was allowed to take. Its real exit lane is open
+  to it now.
+
+**After a squeeze**
+
+- Bikes kept crawling for metres on an empty road, or stopped again halfway because they'd forgotten which line they were
+  on. Now they ride on as soon as there's room.
+
+**Wrong-way riders** hug the edge of the road, where people double-park. They stood behind the first double-parked car
+for about 15 s and gave up. They now go round it when nothing's coming.
+
+### Before and after
+
+| | Before | Now |
+|---|---|---|
+| Stands of 1 s or more with a clear road ahead, per game | 44 | 4.2 |
+| ...of 3 s or more | 13.6 | 0.3 |
+| ...of 8 s or more | 2.8 | 0 |
+| The longest one in 40 games | 47 s | 5.5 s |
+| Two or more bikes standing together with a clear road ahead, in 40 games | 54 times | once |
+| Standing 3 s or more in front of you (within 25 m), in 40 games | 10 times, up to 21 s | once (3 s, getting past a queue) |
+| Bikes turning right round, per game | 4.8 | 0.5 |
+| Average speed: bikes, cars | 21, 17 km/h | 29, 20 km/h |
+| 7,200 bikes in awkward spots: never got away | 1,243 | 0 |
+| ...stood 1 s or more with nothing in front of them | 833, up to 16.8 s | 20, up to 1.7 s |
+| Bikes meeting between two queues on a straight street: never got through | 502 of 1,020 | 0 of 1,020 |
+| ...on any street, bends too | 498 of 827 | 83 of 827 |
+| Wrong-way riders who got past the double-parked cars, with nothing coming | 1 of 48 | 47 of 48 |
+| ...with cars coming at them | 1 of 48 | 29 of 48 |
+
+What's left of the 1 s stands is mostly bikes finishing a squeeze at walking pace.
+
+### Left as it is
+
+- **Two standing queues round a sharp bend** (nearly all of those 83 are on Hartamas): the corners of the cars leave no
+  room for two bikes, so they wait until one of the queues moves. In the test they never do. The tightest one, the
+  hairpin near Hartamas's western edge (lanes 180 and 181), is where the last stands of over 8 s were: two in 15 longer
+  games.
+- **A bike boxed in by a gridlock** of cars beside it waits until they sort themselves out.
+- **Wrong-way riders with cars coming at them** and cars double-parked on both sides still back out.
+
+### Tests
+
+`scripts/smoke-test.ts`, section 30: three bikes bunched up round you mid-street, at a junction or just across one, and
+two leaning on each other, all ride off; no waiting outside an empty junction or at a short gap; two bikes meeting
+between queues share the gap; wrong-way riders get past double-parked cars; the tightest turns in town without going
+round in circles; and every street traffic can turn up in has a way out. Sections 8 and 9 (the queue behind you, the
+wrong-way driver you send back) use cars only now, because riders squeeze past you there, and section 8 a street too
+narrow for cars to go round you.

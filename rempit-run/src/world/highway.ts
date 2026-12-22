@@ -664,36 +664,43 @@ export class Highway {
     this.stand(c, k, s);
   }
 
-  /** High-tension lines striding over the highway. */
+  /** High-tension lines striding over the highway: a pylon on each side, and one further out where the wires end. */
   private pylons(c: Chunk, s: number) {
-    const X = 62, H = 33, STEEL = 0x8d9498, wires: number[] = [], f = frameAt(s), P = { x: 0, y: 0, z: 0 };
+    const H = 33, STEEL = 0x8d9498, wires: number[] = [], f = frameAt(s), P = { x: 0, y: 0, z: 0 };
     const arms: [number, number][] = [[H - 1, 4.4], [H - 6.5, 6], [H - 12, 5.2]];
-    for (const side of [1, -1]) {
-      const k = new Kit(), base = terrainY(s, side * X) - f.y - 0.6;
-      const leg = (y: number) => 3.4 * (1 - y / H) ** 1.25 + 0.5, L = [0, 6.5, 12, 16.5, 20.5, 24, 27, 30, H];
-      const pt = (x: number, y: number, z: number): [number, number, number] => [side * X + x, base + y, z];
-      for (let n = 0; n + 1 < L.length; n++) {
-        const a = leg(L[n]), b = leg(L[n + 1]);
-        for (const [p, q] of [[1, 1], [1, -1], [-1, -1], [-1, 1]]) {
-          k.bar(pt(p * a, L[n], q * a), pt(p * b, L[n + 1], q * b), 0.17, STEEL);
-          const [p2, q2] = [q, -p]; // the next corner round
-          k.bar(pt(p * a, L[n], q * a), pt(p2 * b, L[n + 1], q2 * b), 0.08, STEEL).bar(pt(p2 * a, L[n], q2 * a), pt(p * b, L[n + 1], q * b), 0.08, STEEL);
+    const leg = (y: number) => 3.4 * (1 - y / H) ** 1.25 + 0.5, L = [0, 6.5, 12, 16.5, 20.5, 24, 27, 30, H];
+    /** The outer one stands on the highest ground there, or well away where it's all much the same. */
+    const outer = (side: number) => {
+      const good = (x: number) => terrainY(s, side * x) + x * 0.04;
+      let best = 258;
+      for (let x = 250; x >= 170; x -= 8) if (good(x) > good(best)) best = x;
+      return side * best;
+    };
+    const row = [outer(-1), -62, 62, outer(1)];
+    for (const pair of [row.slice(0, 2), row.slice(2)]) {
+      const k = new Kit();
+      for (const X of pair) {
+        const base = terrainY(s, X) - f.y - 0.6;
+        const pt = (x: number, y: number, z: number): [number, number, number] => [X + x, base + y, z];
+        for (let n = 0; n + 1 < L.length; n++) {
+          const a = leg(L[n]), b = leg(L[n + 1]);
+          for (const [p, q] of [[1, 1], [1, -1], [-1, -1], [-1, 1]]) {
+            k.bar(pt(p * a, L[n], q * a), pt(p * b, L[n + 1], q * b), 0.17, STEEL);
+            const [p2, q2] = [q, -p]; // the next corner round
+            k.bar(pt(p * a, L[n], q * a), pt(p2 * b, L[n + 1], q2 * b), 0.08, STEEL).bar(pt(p2 * a, L[n], q2 * a), pt(p * b, L[n + 1], q * b), 0.08, STEEL);
+          }
         }
+        for (const [y, w] of arms) for (const e of [1, -1]) k.bar(pt(0, y + 0.9, e * 0.5), pt(0, y, e * w), 0.12, STEEL).bar(pt(0, y - 0.6, e * 0.5), pt(0, y, e * w), 0.12, STEEL).box(0.16, 1.3, 0.16, X, base + y - 0.7, e * w, 0x4d3a30);
       }
-      for (const [y, w] of arms) for (const e of [1, -1]) k.bar(pt(0, y + 0.9, e * 0.5), pt(0, y, e * w), 0.12, STEEL).bar(pt(0, y - 0.6, e * 0.5), pt(0, y, e * w), 0.12, STEEL).box(0.16, 1.3, 0.16, side * X, base + y - 0.7, e * w, 0x4d3a30);
       this.stand(c, k, s);
     }
-    // The wires, sagging from one to the next (and away over the land on both sides).
-    const Y = (side: number) => terrainY(s, side * X) - 0.6;
-    const span = (x0: number, y0: number, x1: number, y1: number, z: number, sag: number) => {
+    // The wires, sagging from one to the next: the longer the way, the deeper.
+    for (let i = 0; i + 1 < row.length; i++) for (const [y, w] of arms) for (const z of [w, -w]) {
+      const [x0, x1] = [row[i], row[i + 1]], y0 = terrainY(s, x0) + y - 1.9, y1 = terrainY(s, x1) + y - 1.9, sag = 3.4 * ((x1 - x0) / 124) ** 2;
       for (let n = 0; n < 14; n++) for (const t of [n / 14, (n + 1) / 14]) {
         worldAt(s, x0 + (x1 - x0) * t, P);
         wires.push(P.x + Math.sin(f.h) * z, y0 + (y1 - y0) * t - sag * 4 * t * (1 - t), P.z + Math.cos(f.h) * z);
       }
-    };
-    for (const [y, w] of arms) for (const e of [1, -1]) {
-      span(X, Y(1) + y - 1.3, -X, Y(-1) + y - 1.3, e * w, 3.4);
-      for (const side of [1, -1]) span(side * X, Y(side) + y - 1.3, side * 330, Y(side) + y + 6, e * w, 7);
     }
     const g = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(wires, 3));
     c.group.add(new THREE.LineSegments(g, WIRE));

@@ -355,11 +355,13 @@ const cruise = { throttle: 0.6, brake: 0, steer: 0 };
     return {
       ...nl.counts, cars: cars.length, oncoming: game.traffic.oncoming.length, ahead: cars.filter((c) => c.s > game.player.s + 20).length,
       near: cars.filter((c) => near(c.s)).length + game.traffic.oncoming.filter((o) => near(o.s)).length,
+      // (Once they're past you, you see their tail lights.)
+      towards: game.traffic.oncoming.filter((o) => o.s > game.player.s + 20).reduce((a, o) => a + o.spots.head.length, 0),
       dimmest: Math.min(tail(game.player.rig), ...cars.map((c) => tail(c.mesh))),
     };
   };
   const at = LEVELS.findIndex((l) => l.timeOfDay === 'night'), n = lit(at, 0), w = lit(at, 1), d = lit(0, 1);
-  check(n.dimmest >= 0.7 && n.pools > n.near && n.pools <= n.cars + n.oncoming + 1 && n.tails >= n.ahead && n.heads >= n.oncoming,
+  check(n.dimmest >= 0.7 && n.pools > n.near && n.pools <= n.cars + n.oncoming + 1 && n.tails >= n.ahead && n.heads >= n.towards,
     `night lights: all ${n.cars} vehicles and ${n.oncoming} on the other side lit (${n.tails} tail lights and ${n.heads} headlights glowing your way, ${n.pools} beams on the road)`);
   check(n.streaks === 0 && w.streaks > 20, `night lights: on a wet road they shine back off it (${w.streaks} streaks, none when it's dry)`);
   check(d.heads + d.tails + d.pools + d.streaks === 0, 'night lights: none of that by day');

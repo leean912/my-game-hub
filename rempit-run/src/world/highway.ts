@@ -5,6 +5,7 @@ import {
 } from '../route/route.ts';
 import { ALL_TYPES, colorFor } from '../vehicle/carTypes.ts';
 import { ContactShadows, VehicleInstances } from '../vehicle/carMesh.ts';
+import { farGeo, vehicleGeo } from '../vehicle/vehicleGeo.ts';
 import { Block, FACADE, UNIT_W, buildSkyline, initFacades } from './facades.ts';
 import { Flora, type Plant } from './flora.ts';
 import { AMBER_RGB, FLOOD_RGB, Glows, Reflectors, STREET_RGB, setGrain } from './glow.ts';
@@ -301,7 +302,12 @@ export class Highway {
     for (const fs of FLYOVERS) if (inside(fs)) later(() => this.flyover(c, fs));
     for (const s of [860, 3020, 5180, 7520]) if (inside(s)) later(() => this.pylons(c, s));
     for (const ps of [START_PLAZA_S, FINISH_S]) if (inside(ps)) later(() => this.plaza(c, ps, ps === FINISH_S));
-    if (inside(RNR_S)) { later(() => this.rnr(c, RNR_S)); later(() => this.carPark(c, RNR_S)); }
+    if (inside(RNR_S)) {
+      later(() => this.rnr(c, RNR_S));
+      // (Every kind of vehicle is parked there. The shapes of those you haven't met yet are made one by one first, not all in one step.)
+      for (const t of ALL_TYPES) for (const make of [vehicleGeo, farGeo]) later(() => make(t));
+      later(() => this.carPark(c, RNR_S));
+    }
     if (typeof document !== 'undefined') later(() => this.signs(c, inside));
   }
 

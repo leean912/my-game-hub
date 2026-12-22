@@ -275,6 +275,13 @@ const cruise = { throttle: 0.6, brake: 0, steer: 0 };
     if (lamps.get(1)!.min.z < 0 || lamps.get(2)!.max.z > 0 || (lamps.has(3) && lamps.get(3)!.max.z > 0)) bad.push(`${t.key}: a lamp at the wrong end`);
     // (A scooter's indicators are part of its bodywork; a bike has no mirrors to lose.)
     for (const k of t.key === 'scooter' ? [1, 2] : t.bike ? [1, 2, 4, 5] : [1, 2, 4, 5, 6, 7]) if (!lamps.has(k)) bad.push(`${t.key}: no ${['', 'head lamp', 'tail lamp', '', 'left indicator', 'right indicator', 'left mirror', 'right mirror'][k]}`);
+    // Its lamps glow from the lens itself (from right beside a car you'd see a glow that hangs in the air behind it).
+    const tri = new THREE.Triangle(), near = new THREE.Vector3();
+    for (const [spots, k] of [[g.spots.head, 1], [g.spots.tail, 2]] as const) for (const s of spots) {
+      let gap = Infinity;
+      for (let i = 0; i < pos.count; i += 3) if (lamp.getX(i) === k) gap = Math.min(gap, tri.setFromAttributeAndIndices(pos, i, i + 1, i + 2).closestPointToPoint(s, near).distanceTo(s));
+      if (gap > 0.03) bad.push(`${t.key}: a lamp glows ${gap.toFixed(2)} m off its lens`);
+    }
     // Its indicators are on its corners, not sticking out of it; its mirrors where the game knocks them off.
     const wide = g.spots.tail.length > 1 ? Math.max(x, t.width / 2) + 0.02 : 1;
     for (const k of [4, 5]) { const q = lamps.get(k); if (q && Math.max(q.max.x, -q.min.x) > wide) bad.push(`${t.key}: an indicator sticks out`); }

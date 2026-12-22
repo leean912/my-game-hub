@@ -29,6 +29,9 @@ const GLOW_MAT = new THREE.ShaderMaterial({
     void main() {
       vec4 mv = modelViewMatrix * vec4(position, 1.0);
       gl_Position = projectionMatrix * mv;
+      // What could hide it is measured from a little nearer to you, so the bodywork around a lamp doesn't cut into its glow.
+      vec2 zw = projectionMatrix[2].zw * min(mv.z + 0.35, mv.z * 0.5) + projectionMatrix[3].zw;
+      gl_Position.z = zw.x / zw.y * gl_Position.w;
       float d = max(0.1, -mv.z);
       float px = size * uH * 0.5 * projectionMatrix[1][1] / d;
       gl_PointSize = min(max(px, uMinPx), 512.0);

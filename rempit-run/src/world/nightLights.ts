@@ -124,20 +124,20 @@ export class NightLights {
     this.to.subVectors(this.cam, this.o).normalize();
     const facing = this.fwd.dot(this.to);
     const hk = smooth(-0.1, 0.4, facing), tk = smooth(-0.1, 0.4, -facing);
-    const lamps = (spots: THREE.Vector3[], dz: number, rgb: readonly number[], k: number, size: number) => {
+    const lamps = (spots: THREE.Vector3[], rgb: readonly number[], k: number, size: number) => {
       for (const s of spots) {
-        this.p.set(s.x, s.y, s.z + dz).applyMatrix4(m);
+        this.p.copy(s).applyMatrix4(m);
         this.glows.add(this.p.x, this.p.y, this.p.z, rgb, k, size);
         this.streaks.add(this.p.x, this.p.y, this.p.z, v.s, rgb, k, size);
       }
       return spots.length;
     };
-    if (hk > 0.02) this.nHeads += lamps(v.spots.head, 0.1, HEAD_RGB, hk * (v.flash ? 1.8 : 1), v.flash ? 2.4 : 1.7);
-    if (tk > 0.02) this.nTails += lamps(v.spots.tail, -0.1, TAIL_RGB, tk * (v.braking ? 1.6 : 0.85), v.braking ? 1.35 : 0.95);
+    if (hk > 0.02) this.nHeads += lamps(v.spots.head, HEAD_RGB, hk * (v.flash ? 1.8 : 1), v.flash ? 2.4 : 1.7);
+    if (tk > 0.02) this.nTails += lamps(v.spots.tail, TAIL_RGB, tk * (v.braking ? 1.6 : 0.85), v.braking ? 1.35 : 0.95);
     if (v.signal) {
       // At its corner, on whichever end you see.
       const spots = facing > 0 ? v.spots.head : v.spots.tail, s = spots[0];
-      this.p.set(v.signal * v.width * 0.45, s.y, s.z + (facing > 0 ? 0.1 : -0.1)).applyMatrix4(m);
+      this.p.set(v.signal * v.width * 0.45, s.y, s.z).applyMatrix4(m);
       this.glows.add(this.p.x, this.p.y, this.p.z, AMBER_RGB, 1.1, 1.1);
       this.streaks.add(this.p.x, this.p.y, this.p.z, v.s, AMBER_RGB, 1.1, 1.1);
     }

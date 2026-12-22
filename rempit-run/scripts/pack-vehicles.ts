@@ -229,11 +229,26 @@ const areaOf = (tris: Tri[]) => tris.reduce((a, t) => a + area(t), 0);
 const mainLens = (lamps: Tri[], side: number) =>
   pieces(lamps).map((p) => p.filter((t) => cx(t) * side > 0)).reduce((a, b) => (areaOf(b) > areaOf(a) ? b : a));
 
-/** Where the lamps glow from: the middle of the main lens on each side, right at the front or back of it. A motorbike's are in the middle. */
+/** How far along the car a lens is at (x, y), looking straight at that end of it; null if it isn't there. */
+function lensZ(lens: Tri[], x: number, y: number, front: boolean): number | null {
+  let z: number | null = null;
+  for (const { p: [ax, ay, az, bx, by, bz, qx, qy, qz] } of lens) {
+    const d = (by - qy) * (ax - qx) + (qx - bx) * (ay - qy);
+    if (Math.abs(d) < 1e-9) continue;
+    const a = ((by - qy) * (x - qx) + (qx - bx) * (y - qy)) / d, b = ((qy - ay) * (x - qx) + (ax - qx) * (y - qy)) / d, c = 1 - a - b;
+    if (Math.min(a, b, c) < -1e-6) continue;
+    const at = a * az + b * bz + c * qz;
+    if (z === null || (front ? at > z : at < z)) z = at;
+  }
+  return z;
+}
+
+/** Where the lamps glow from: the middle of the main lens on each side, on its surface (many wrap round the corner). A motorbike's are in the middle. */
 function lampSpots(m: Model): Model['spots'] {
   const spots = (name: string, front: boolean, was: number[][]) => (was.length === 1 ? was : [1, -1].map((side) => {
-    const lens = mainLens(m.parts.find((p) => p.name === name)!.tris, side), all = areaOf(lens), b = bounds(lens);
-    return [...[0, 1].map((k) => r3(lens.reduce((a, t) => a + (area(t) * (t.p[k] + t.p[k + 3] + t.p[k + 6])) / 3, 0) / all)), r3(front ? b[5] : b[2])];
+    const lens = mainLens(m.parts.find((p) => p.name === name)!.tris, side), all = areaOf(lens);
+    const [x, y, z] = [0, 1, 2].map((k) => lens.reduce((a, t) => a + (area(t) * (t.p[k] + t.p[k + 3] + t.p[k + 6])) / 3, 0) / all);
+    return [r3(x), r3(y), r3(lensZ(lens, x, y, front) ?? z)];
   }));
   return { head: spots('head', true, m.spots.head), tail: spots('tail', false, m.spots.tail) };
 }

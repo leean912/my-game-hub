@@ -162,6 +162,16 @@ function streetLamp() {
   return (lampGeo = kit.build());
 }
 
+/** Where the billboards stand (on our side, where there's room), and which advert is on each. */
+const BILLBOARDS = (() => {
+  const out: [number, number][] = [];
+  for (let n = 0, s = 740; s < FINISH_S - 90; s += 870, n++) if (![-8, 0, 8].some((k) => taken(s + k, 1, 15, FLYOVERS)) && levelAt(s, 1) <= 0.3) out.push([s, n]);
+  return out;
+})();
+/** Would a tall tree here, `d` off our edge of the road, hide one of them from you? */
+const hidesAdvert = (s: number, d: number) => BILLBOARDS.some(([at]) => s < at + 3 && s > at - 75 && d < 26 - (at - s) * 0.16);
+const LOW: Plant[] = ['bush', 'grass', 'flower', 'banana', 'oilPalm'];
+
 const CYL = new THREE.CylinderGeometry(0.5, 0.5, 1, 12);
 const BALL = new THREE.SphereGeometry(1, 14, 8, 0, Math.PI * 2, 0, Math.PI / 2);
 /** A bank of earth: 1 long (+x) falling from 1 high to nothing, 1 wide on top, wider below. */
@@ -494,6 +504,7 @@ export class Highway {
     const rnd = () => hash01(s0 * 0.37 + k++ * 13.13);
     const put = (kind: Plant, s: number, side: number, d: number, size: number, tall = 1) => {
       if (d > 1 && taken(s, side, d, FLYOVERS)) return;
+      if (side > 0 && !LOW.includes(kind) && hidesAdvert(s, d)) return;
       const x = side * (edgeAt(s) + d);
       worldAt(s, x, P);
       this.flora.put(c.i, kind, P.x, terrainY(s, x) - 0.12 * size, P.z, size, rnd() * 6.28, streetLight(s, x, 2, 0, 1), tall);
@@ -873,14 +884,14 @@ export class Highway {
       this.picture(c, signFace(lines, 5, h), 5, h, s - 0.06, x, 3.6);
     }
     // Speed limits, and billboards for the bored.
-    for (let n = 0, s = 330; s < FINISH_S - 500; s += 870, n++) {
-      if (inside(s) && !taken(s, 1, 2.6, FLYOVERS)) {
-        const x = edgeAt(s) + 2.6;
-        this.stand(c, new Kit().box(0.1, 3, 0.1, x, 1.4, 0.05, STEEL), s, KIT, false);
-        this.picture(c, LIMIT(), 1.1, 1.1, s - 0.02, x, 2.7);
-      }
-      const at = s + 410;
-      if (!inside(at) || [-8, 0, 8].some((k) => taken(at + k, 1, 15, FLYOVERS)) || levelAt(at, 1) > 0.3) continue;
+    for (let s = 330; s < FINISH_S - 500; s += 870) {
+      if (!inside(s) || taken(s, 1, 2.6, FLYOVERS)) continue;
+      const x = edgeAt(s) + 2.6;
+      this.stand(c, new Kit().box(0.1, 3, 0.1, x, 1.4, 0.05, STEEL), s, KIT, false);
+      this.picture(c, LIMIT(), 1.1, 1.1, s - 0.02, x, 2.7);
+    }
+    for (const [at, n] of BILLBOARDS) {
+      if (!inside(at)) continue;
       const x = edgeAt(at) + 15, y = terrainY(at, x) - frameAt(at).y, k = new Kit();
       k.solid(CYL, [0.8, 8, 0.8], [x, y + 3.6, 0.5], 0x7c8388).box(12.3, 4.9, 0.4, x, y + 9.6, 0.25, 0x5c6266).box(12.4, 0.1, 1.2, x, y + 7.1, -0.7, 0x5c6266);
       for (const e of [-4, 0, 4]) k.box(0.5, 0.16, 0.3, x + e, y + 7.25, -1.2, 0xfff4dc, { em: 5 });

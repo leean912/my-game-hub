@@ -3,8 +3,15 @@ import { chance, clamp, lerp, pick, rand } from '../core/math.ts';
 import {
   FINISH_S, LANES, LANE_W, START_PLAZA_S, X_OUT, boothX, frameAt, laneOf, laneX, plazaAt, worldAt, type Frame,
 } from '../route/route.ts';
-import { BIKE, BUS, CAR_COLORS, LORRY, LORRY_BIG, TANKER, carHeight, randomCarType, type CarType } from '../vehicle/carTypes.ts';
-import { buildBikeMesh, buildCarMesh, disposeCarMesh, randomRider, setLights, setSimpleLights, simpleCarMesh, type CarMesh } from '../vehicle/carMesh.ts';
+import {
+  carHeight, colorFor, randomBikeType, randomBusType, randomCarType, randomLorryType, randomSpeederType, type CarType,
+} from '../vehicle/carTypes.ts';
+import {
+  ContactShadows, VEHICLE_NIGHT, VehicleInstances, buildBikeMesh, buildCarMesh, disposeCarMesh, setCarDetail, setLights, setStreetLight, type CarMesh,
+} from '../vehicle/carMesh.ts';
+import { randomRider } from '../vehicle/people.ts';
+import { vehicleGeo, type LampSpots } from '../vehicle/vehicleGeo.ts';
+import { streetLight } from '../world/streetLights.ts';
 import type { LevelDef } from '../game/levels.ts';
 import { GIVE_UP_LINES, HOGGER_LINES, RAGE_LINES, SPEEDER_LINES, TAILGATE_LINES, TALK } from '../game/lines.ts';
 
@@ -44,7 +51,7 @@ export const MAX_RAGING = 3;
 /** Get this far ahead of a raging driver and you've lost them (m). */
 export const ESCAPE_GAP = 150;
 /** How fast a raging driver can push its car (m/s): a kompak tops out well before a big bike. */
-const RAGE_TOP: Record<string, number> = { kompak: 33, hatch: 38, sedan: 41, mpv: 36, pickup: 37 };
+const RAGE_TOP: Record<string, number> = { kompak: 33, hatch: 38, sedan: 41, mpv: 36, suv: 40, alphard: 39, taxi: 38, keivan: 31, pickup: 37, van: 34 };
 
 /** You, as traffic sees you. */
 export interface PlayerObstacle {
@@ -136,6 +143,9 @@ export class Veh {
   px = 0;
   pyaw = 0;
   yaw = 0;
+  /** How it sits on its springs (rad): nose down under braking, leaning over in a lane change. */
+  dive = 0;
+  roll = 0;
 
   get len() { return this.type.length; }
   get w() { return this.type.width; }
@@ -146,6 +156,18 @@ export class Veh {
     this.bubble = { text, kind, life };
     this.talkCd = 3;
   }
+}
+
+/** A vehicle on the other carriageway: no interaction, drawn all together (VehicleInstances). */
+export interface Oncoming {
+  s: number;
+  lane: number;
+  v: number;
+  type: CarType;
+  color: number;
+  /** Where it is this frame. */
+  m: THREE.Matrix4;
+  spots: LampSpots;
 }
 
 /** Lanes a kind of vehicle may use (heavy vehicles, buses too, keep out of the fast lane, as the law says). */
@@ -178,18 +200,27 @@ export class Traffic {
   /** Seconds until the next lane hogger turns up ahead of you, and the next speeder comes up behind you. */
   hoggerT = 0;
   speederT = 0;
-  /** The other carriageway: cheap meshes, no interaction. */
-  readonly oncoming: { s: number; lane: number; v: number; mesh: THREE.Group; len: number; type: CarType }[] = [];
+  /** The other carriageway. */
+  readonly oncoming: Oncoming[] = [];
+  private others = new VehicleInstances(true);
+  /** The dark patch on the road under every vehicle. */
+  private shadows = new ContactShadows();
+  /** Indicators are in the lit half of their blink. */
+  blink = false;
+  private e = new THREE.Euler(0, 0, 0, 'YXZ');
+  private q = new THREE.Quaternion();
+  private v3 = new THREE.Vector3();
+  private one = new THREE.Vector3(1, 1, 1);
 
   constructor(scene: THREE.Object3D | null, hooks: TrafficHooks) {
     this.scene = scene;
     this.hooks = hooks;
+    scene?.add(this.others.group, this.shadows.mesh);
   }
 
   clear() {
     for (const c of this.cars) disposeCarMesh(c.mesh);
     this.cars = [];
-    for (const o of this.oncoming) o.mesh.removeFromParent();
     this.oncoming.length = 0;
   }
 
@@ -202,7 +233,6 @@ export class Traffic {
     this.night = night;
     this.hoggerT = level.hoggerEvery * rand(0.3, 0.6);
     this.speederT = rand(4, 10);
-    setSimpleLights(night);
     // Lay vehicles out lane by lane with random gaps, around the player.
     const mean = 1000 / level.density;
     for (let lane = 0; lane < LANES; lane++) {
@@ -233,24 +263,26 @@ export class Traffic {
     }
     // The other carriageway.
     const nOn = Math.round(level.density * 0.7 * 3 * (AHEAD + 300) / 1000);
-    for (let i = 0; i < Math.min(nOn, 40); i++) {
-      const t = this.randomType(i % 3 === 0 ? 0 : 2);
-      const mesh = simpleCarMesh(t, pick(CAR_COLORS));
-      this.scene?.add(mesh);
-      this.oncoming.push({ s: player.s + rand(-300, AHEAD), lane: i % LANES, v: rand(80, 115) / 3.6 * (level.jam > 0 ? 1.1 : 1), mesh, len: t.length, type: t });
+    for (let i = 0; i < Math.min(nOn, 48); i++) {
+      const lane = i % LANES;
+      const t = this.randomType(lane);
+      this.oncoming.push({
+        s: player.s + rand(-300, AHEAD), lane, v: (t.heavy ? rand(75, 95) : rand(90, 120)) / 3.6 * (level.jam > 0 ? 1.1 : 1),
+        type: t, color: colorFor(t), m: new THREE.Matrix4(), spots: vehicleGeo(t).spots,
+      });
     }
   }
 
   private randomType(lane: number): CarType {
     const L = this.level;
     const r = Math.random();
-    if (r < L.lorries && lane <= 1) return chance(0.2) ? TANKER : chance(0.35) ? LORRY : LORRY_BIG;
-    if (r < L.lorries + L.buses) return BUS;
+    if (r < L.lorries && lane <= 1) return randomLorryType();
+    if (r < L.lorries + L.buses && lane <= 1) return randomBusType();
     return randomCarType();
   }
 
   private kindOf(t: CarType): VehKind {
-    return t === BUS ? 'bus' : t === TANKER ? 'tanker' : t.heavy ? 'lorry' : t.bike ? 'bike' : 'car';
+    return t.bus ? 'bus' : t.tank ? 'tanker' : t.heavy ? 'lorry' : t.bike ? 'bike' : 'car';
   }
 
   /** A new vehicle for a lane (with its mesh), or null if that lane can't take what was rolled. */
@@ -265,7 +297,7 @@ export class Traffic {
 
   private makeBike(): Veh {
     const v = new Veh();
-    this.setup(v, BIKE, 'bike', 0);
+    this.setup(v, randomBikeType(), 'bike', 0);
     // Along the edge of the slow lane or in the emergency lane.
     v.x = X_OUT + rand(-0.4, 1.6);
     return v;
@@ -279,8 +311,7 @@ export class Traffic {
     v.lane = lane;
     v.booth = boothFor(lane);
     v.temper = clamp(L.aggression + rand(-0.3, 0.3), 0, 1);
-    const color = kind === 'bus' ? pick([0xf2f2f2, 0x1f4e9c, 0xd9a400, 0x2e6b46]) : pick(CAR_COLORS);
-    v.mesh = kind === 'bike' ? buildBikeMesh(t, pick(CAR_COLORS), randomRider()) : buildCarMesh(t, color);
+    v.mesh = kind === 'bike' ? buildBikeMesh(t, colorFor(t), randomRider()) : buildCarMesh(t, colorFor(t));
     this.scene?.add(v.mesh.root);
     const kmh = (lo: number, hi: number) => rand(lo, hi) / 3.6;
     switch (kind) {
@@ -497,6 +528,10 @@ export class Traffic {
     v.vx += (want - v.vx) * Math.min(1, dt * 3);
     v.x += v.vx * dt;
     v.yaw = Math.atan2(v.vx, Math.max(v.v, 4));
+    // On its springs: nose down on the brakes, tail down pulling away, over to the outside as it swings across.
+    const soft = v.heavy ? 0.45 : 1;
+    v.dive += (clamp(-v.acc * 0.0075, -0.018, 0.05) * soft - v.dive) * Math.min(1, dt * 5);
+    v.roll += (clamp((want - v.vx) * 0.045, -0.05, 0.05) - v.roll) * Math.min(1, dt * 6);
     // Indicator goes off once it's arrived.
     if (v.pendingLane < 0 && v.signal !== 0 && Math.abs(laneTarget(v) - v.x) < 0.35) v.signal = 0;
   }
@@ -668,7 +703,7 @@ export class Traffic {
     const s = player.s - BEHIND + rand(20, 80);
     if (s < START_PLAZA_S + 300 || player.s > FINISH_S - 500) { this.speederT = 5; return; }
     if (this.cars.some((o) => Math.abs(o.s - s) < 40 && Math.abs(o.x - laneX(FAST_LANE)) < LANE_W * 0.8)) { this.speederT = 3; return; }
-    const t = randomCarType();
+    const t = randomSpeederType();
     const v = new Veh();
     this.setup(v, t, this.kindOf(t), FAST_LANE, 'speeder');
     if (v.kind !== 'car') { disposeCarMesh(v.mesh); this.speederT = 2; return; }
@@ -737,7 +772,7 @@ export class Traffic {
         const lane = bike ? 0 : Math.floor(Math.random() * LANES);
         const s = toAhead ? player.s + AHEAD - rand(0, 160) : player.s - BEHIND + rand(10, 70);
         if (s > FINISH_S + 200 || s < START_PLAZA_S + 40) continue;
-        const t = bike ? BIKE : this.randomType(lane);
+        const t = bike ? randomBikeType() : this.randomType(lane);
         const kind = this.kindOf(t);
         if (!allowedLane(kind, lane)) continue;
         const x = bike ? X_OUT + rand(-0.4, 1.6) : laneX(lane);
@@ -759,9 +794,14 @@ export class Traffic {
     }
   }
 
-  /** Positions, lean, lights and wheels for drawing (alpha = interpolation between physics steps). */
-  sync(alpha: number, time: number) {
-    const blink = Math.floor(time * 2.6) % 2 === 0;
+  /** Positions, lean, lights and wheels for drawing (alpha = interpolation between physics steps), as seen from `atS`. `you`: your bike. */
+  sync(alpha: number, time: number, atS: number, you: THREE.Object3D | null = null) {
+    const blink = (this.blink = Math.floor(time * 2.6) % 2 === 0);
+    this.shadows.begin();
+    if (you) {
+      you.updateMatrix();
+      this.shadows.put(you.matrix, { width: 0.5, length: 1.75 });
+    }
     for (const c of this.cars) {
       const s = lerp(c.ps, c.s, alpha), x = lerp(c.px, c.x, alpha);
       const f = frameAt(s, this.f);
@@ -769,23 +809,33 @@ export class Traffic {
       const m = c.mesh;
       m.root.position.set(p.x, p.y, p.z);
       m.root.rotation.set(-Math.atan(f.grade), f.h + lerp(c.pyaw, c.yaw, alpha), c.isBike ? -c.vx * 0.12 : 0, 'YXZ');
-      const flash = c.flashT > 0 && Math.floor(time * 12) % 2 === 0;
+      m.root.updateMatrix();
+      setCarDetail(m, Math.abs(s - atS));
+      if (VEHICLE_NIGHT.on) setStreetLight(m, streetLight(s, x, 1.2));
+      const flash = c.flashT > 0;
       setLights(m, {
-        head: flash ? 4 : this.night ? 2.2 : 0.25,
+        head: flash && Math.floor(time * 12) % 2 === 0 ? 4 : 0.25,
+        flashing: flash,
         brake: Traffic.braking(c),
-        night: this.night,
         left: blink && c.signal === 1,
         right: blink && c.signal === -1,
       });
-      const spin = (c.s / (c.type.wheelR || 0.3)) % (Math.PI * 2);
-      for (const w of m.wheels) (w.children[0] as THREE.Object3D).rotation.x = spin;
+      m.mat.wheels((s / c.type.wheelR) % (Math.PI * 2), clamp(c.yaw * 1.5, -0.3, 0.3));
+      if (!c.isBike) m.mat.sway(c.dive, c.roll);
+      this.shadows.put(m.root.matrix, c.type);
     }
+    this.others.begin();
     for (const o of this.oncoming) {
       const f = frameAt(o.s, this.f);
       const p = worldAt(o.s, -laneX(o.lane), this.p);
-      o.mesh.position.set(p.x, p.y, p.z);
-      o.mesh.rotation.set(Math.atan(f.grade), f.h + Math.PI, 0, 'YXZ');
+      this.q.setFromEuler(this.e.set(Math.atan(f.grade), f.h + Math.PI, 0));
+      o.m.compose(this.v3.set(p.x, p.y, p.z), this.q, this.one);
+      this.others.put(o.type, o.color, o.m, Math.abs(o.s - atS), VEHICLE_NIGHT.on ? streetLight(o.s, -laneX(o.lane), 1.2) : undefined);
+      this.shadows.put(o.m, o.type);
     }
+    this.others.mat.wheels((time * 80) % (Math.PI * 2));
+    this.others.end();
+    this.shadows.end();
   }
 
   /** Brake lights on: braking, stopped, or a hogger tapping them at you. */

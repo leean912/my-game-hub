@@ -6,8 +6,10 @@ import {
 } from '../route/route.ts';
 import { PlayerBike, bikeTuning, NO_CONTROLS, type BikeControls } from '../vehicle/playerBike.ts';
 import { BIKES, type BikeSpec } from '../vehicle/bikes.ts';
-import { addDent, detachMirror, mirrorLocal } from '../vehicle/carMesh.ts';
+import { addDent, detachMirror } from '../vehicle/carMesh.ts';
+import { mirrorAt } from '../vehicle/vehicleGeo.ts';
 import { FAST_LANE, Traffic, type PlayerObstacle, type Veh } from '../ai/traffic.ts';
+import { streetLight } from '../world/streetLights.ts';
 import { Hazards, type Shelter } from './hazards.ts';
 import { LEVELS, type LevelDef } from './levels.ts';
 import {
@@ -494,9 +496,9 @@ export class Game {
       if (c.isBike) continue;
       const i = p.x > c.x ? 0 : 1;
       if (c.mirrorsGone[i]) continue;
-      const m = mirrorLocal(c.type);
+      const mz = mirrorAt(c.type, i)[2];
       const side = Math.abs(p.x - c.x) - c.w / 2;
-      if (Math.abs(bar - (c.s + m.z)) < 0.35 + Math.abs(p.v - c.v) / 60 && side < p.spec.handlebar + 0.18 && side > p.spec.width / 2 - 0.08) {
+      if (Math.abs(bar - (c.s + mz)) < 0.35 + Math.abs(p.v - c.v) / 60 && side < p.spec.handlebar + 0.18 && side > p.spec.width / 2 - 0.08) {
         this.breakMirror(c, i, false);
       }
     }
@@ -623,14 +625,13 @@ export class Game {
       return;
     }
     const i = p.x > c.x ? 0 : 1;
-    const m = mirrorLocal(c.type);
-    if (!c.mirrorsGone[i] && Math.abs(foot - (c.s + m.z)) < 0.8) {
+    if (!c.mirrorsGone[i] && Math.abs(foot - (c.s + mirrorAt(c.type, i)[2])) < 0.8) {
       this.stats.kicks++;
       this.breakMirror(c, i, true);
       return;
     }
     // A dent in the door, and the car lurches away from you (some lurch back at you).
-    addDent(c.mesh, c.type, i === 0 ? 1 : -1, clamp(foot - c.s, -c.len / 2 + 0.4, c.len / 2 - 0.4));
+    addDent(c.mesh, i === 0 ? 1 : -1, clamp(foot - c.s, -c.len / 2 + 0.4, c.len / 2 - 0.4));
     c.swerveV += side * 2.6;
     if (chance(0.2 + c.temper * 0.4)) this.later(0.65, () => { if (!c.raging) c.swerveV -= side * 3.6; });
     this.stats.kicks++;
@@ -1042,10 +1043,9 @@ export class Game {
   syncVisuals(alpha: number, time: number) {
     const p = this.player;
     p.sync(alpha, time);
-    const night = this.level.timeOfDay === 'night' || this.level.timeOfDay === 'storm';
-    p.rig.headLamp.emissiveIntensity = this.flashing ? 8 : night ? 3 : 0.6;
-    const lightsOn = this.level.timeOfDay === 'night';
-    p.rig.tailLamp.emissiveIntensity = this.playerBraking ? 2.2 : lightsOn ? 0.9 : 0.5;
-    this.traffic.sync(alpha, time);
+    const lightsOn = this.level.timeOfDay === 'night' || this.level.timeOfDay === 'storm';
+    p.rig.mat.lamps(this.flashing ? 6 : lightsOn ? 2.4 : 1.3, this.playerBraking ? (lightsOn ? 1.5 : 1.15) : lightsOn ? 0.7 : 0.2, 0, 0, 0);
+    p.rig.mat.lit(streetLight(p.s, p.x, 1.2));
+    this.traffic.sync(alpha, time, p.s, p.state === 'riding' && p.rig.root.visible ? p.rig.root : null);
   }
 }

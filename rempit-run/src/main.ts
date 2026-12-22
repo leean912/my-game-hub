@@ -4,11 +4,19 @@ import { Input } from './core/input.ts';
 import { CameraRig, type CamTarget } from './core/cameraRig.ts';
 import { createDebug } from './core/debug.ts';
 import { Environment } from './world/env.ts';
+import { setFacades } from './world/facades.ts';
+import { setWind } from './world/flora.ts';
 import { Highway, setNight, setWet } from './world/highway.ts';
 import { NightLights } from './world/nightLights.ts';
+import { setBeam, setGlow } from './world/glow.ts';
+import { loadSceneryModels } from './world/sceneryModels.ts';
+import { setSigns } from './world/signs.ts';
 import { Game } from './game/game.ts';
+import { setHazardNight } from './game/hazards.ts';
 import { LEVELS } from './game/levels.ts';
 import { BIKES } from './vehicle/bikes.ts';
+import { VEHICLE_NIGHT } from './vehicle/carMesh.ts';
+import { loadVehicleModels, setVehicleWet } from './vehicle/vehicleGeo.ts';
 import { START_PLAZA_S, frameAt, laneX } from './route/route.ts';
 import { Hud } from './ui/hud.ts';
 import { Sfx } from './audio/sfx.ts';
@@ -22,8 +30,13 @@ const FIXED_DT = 1 / 60;
 const BIKE_KEY = 'rr-bike';
 const MUTE_KEY = 'rr-muted';
 
-function boot() {
+async function boot() {
   const app = document.getElementById('app')!;
+  app.innerHTML = '<div class="overlay"><h2>Loading…</h2></div>';
+  // The vehicles, trees and lamp posts (simple shapes stand in for any that don't load).
+  const models = `${import.meta.env.BASE_URL}models/`;
+  await Promise.all([loadVehicleModels(`${models}vehicles.bin`), loadSceneryModels(`${models}scenery.bin`)]);
+  app.innerHTML = '';
   const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
   renderer.setSize(window.innerWidth, window.innerHeight);
@@ -37,8 +50,9 @@ function boot() {
   const env = new Environment(scene, renderer);
   const highway = new Highway(scene);
   // Your headlight: lights the road ahead at night and in the storm (and flares when you flash).
-  const headLight = new THREE.SpotLight(0xfff0d6, 0, 120, 0.42, 0.6, 1);
+  const headLight = new THREE.SpotLight(0xfff0d6, 0, 150, 0.5, 0.75, 0.9);
   scene.add(headLight, headLight.target);
+  const aim = new THREE.Vector3();
   // At night everyone's lights are on: lamp glows and headlight pools on the road.
   const nightLights = new NightLights();
   scene.add(nightLights.group);
@@ -108,11 +122,22 @@ function boot() {
   });
   env.onLightning = (delay) => sfx.thunder(Math.min(1, (delay - 0.4) / 1.6));
 
+  /** How brightly the street lights, signs and windows burn (0..1). */
+  let street = 0;
   const applyLook = () => {
     const tod = game.level.timeOfDay;
+    // How much everyone's lights show: fully at night, less in the gloom of a storm, not at all by day.
+    const lights = tod === 'night' ? 1 : tod === 'storm' ? 0.55 : 0;
     env.setTimeOfDay(tod);
-    setNight(tod === 'night');
-    nightLights.setOn(tod === 'night');
+    // Street lights, signs and windows (they come on in a dark storm too).
+    street = tod === 'night' ? 1 : tod === 'storm' ? 0.3 : 0;
+    setNight(street);
+    setSigns(street);
+    setFacades(street, env.haze.color, env.haze.k);
+    setHazardNight(lights > 0);
+    VEHICLE_NIGHT.on = lights > 0;
+    setGlow(lights, tod === 'storm' ? 650 : 1100);
+    nightLights.setOn(lights > 0);
   };
 
   /** The scene behind the menu: your bike waiting at the Seremban toll plaza. */
@@ -292,20 +317,27 @@ function boot() {
     {
       const r = p.rig.root, h = r.rotation.y;
       const tod = game.level.timeOfDay;
-      const base = tod === 'night' ? 40 : tod === 'storm' ? 18 : 0;
+      // (Not too strong: the pool on the road, nightLights.ts, does most of the work, and a white van ahead shouldn't bleach.)
+      const base = tod === 'night' ? 13 : tod === 'storm' ? 7 : 0;
       headLight.intensity = p.state === 'riding' ? base * (game.flashing ? 2.6 : 1) + (game.flashing && !base ? 25 : 0) : 0;
       headLight.position.set(r.position.x + Math.sin(h) * 0.9, r.position.y + 1.0, r.position.z + Math.cos(h) * 0.9);
-      headLight.target.position.set(r.position.x + Math.sin(h) * 30, r.position.y, r.position.z + Math.cos(h) * 30);
+      // (Down the road in front of you, uphill and down.)
+      const up = Math.tan(-r.rotation.x) * 36;
+      headLight.target.position.set(r.position.x + Math.sin(h) * 36, r.position.y + up, r.position.z + Math.cos(h) * 36);
+      // It shines back at you from the studs in the road and the marker posts.
+      setBeam(headLight.position, aim.set(Math.sin(h), up / 36, Math.cos(h)), Math.min(1.3, headLight.intensity / 11));
     }
     // In the helmet cam you don't see your own head (or the back of your helmet).
     p.rig.head.visible = !(rig.mode === 'helmet' && !rig.rear && p.state === 'riding');
     const t = camTarget();
     rig.update(dt, t);
-    nightLights.update(rig.camera.position, game.traffic, game.player, game.playerBraking);
+    nightLights.update(rig.camera.position, game.traffic, game.player, game.playerBraking, wet, street);
     env.update(dt, rig.camera, t.x, t.y, t.z, game.rain);
+    setWind(time, env.wind * (1 + game.rain));
     // The road stays wet for a while after the rain stops.
     wet += ((game.rain > 0.05 ? 1 : 0) - wet) * Math.min(1, dt * (game.rain > 0.05 ? 0.5 : 0.05));
     setWet(wet);
+    setVehicleWet(wet);
     bubbles.update(game.speakers(), rig.camera, game.state !== 'menu');
     const active = live() && game.state !== 'countdown' ? p.state === 'riding' : game.state === 'countdown';
     sfx.engine(p.v, p.throttle, active, game.bike.engine, 0);
@@ -328,9 +360,7 @@ function boot() {
   requestAnimationFrame(frame);
 }
 
-try {
-  boot();
-} catch (err) {
+boot().catch((err) => {
   console.error(err);
   document.getElementById('app')!.innerHTML = `<div class="overlay"><div class="small-box"><h2>Could not start</h2><pre>${String(err)}</pre></div></div>`;
-}
+});

@@ -3,7 +3,7 @@ import { clamp, damp, lerp } from '../core/math.ts';
 import { frameAt, laneX, worldAt, type Frame } from '../route/route.ts';
 import { buildBikeRig, poseRider, type BikeRig } from './bikeMesh.ts';
 import { BIKES, type BikeSpec } from './bikes.ts';
-import type { RiderLook } from './carMesh.ts';
+import type { RiderLook } from './people.ts';
 
 // Your bike, tracked in road coordinates (s along the road, x across it, + =
 // left) but steered like a real one: it has a heading, A/D turn it, and it only
@@ -309,11 +309,13 @@ export class PlayerBike {
     r.root.rotation.set(-Math.atan(f.grade), f.h + lerp(this.prev.yaw, this.yaw, alpha), 0, 'YXZ');
     r.lean.rotation.z = -lerp(this.prev.lean, this.lean, alpha);
     // Wheels spin; the front wheel turns with the steering (most at low speed).
-    const spin = (this.s / 0.3) % (Math.PI * 2);
+    const spin = (s / r.wheelR) % (Math.PI * 2);
     for (const w of r.wheels) w.rotation.x = spin;
     r.fork.rotation.y = this.state === 'riding' ? clamp((1.3 * this.omega) / Math.max(this.v, 2), -0.4, 0.4) : 0;
     if (this.state === 'riding') {
-      const pitch = 0.32 + (this.spec.id === 'bigbike' ? 0.25 : 0);
+      // Sat up on the kapcai, down over the tank on the big bike, and tucking in out of the wind as you go faster.
+      const tuck = clamp((this.v - 16) / 26, 0, 1);
+      const pitch = this.spec.id === 'bigbike' ? 0.84 + 0.16 * tuck : 0.2 + 0.26 * tuck;
       poseRider(r, pitch, this.kick?.side ?? 0, this.kickOut, this.headYaw, this.superAmt);
       // Blink while you can't be hurt (just back on the bike).
       r.root.visible = this.invuln <= 0 || Math.floor(time * 10) % 2 === 0;
@@ -325,7 +327,7 @@ export class PlayerBike {
       const yaw = this.yaw;
       r.rider.position.set(dx * Math.cos(yaw) - ds * Math.sin(yaw), cr.ry - r.seat.y, ds * Math.cos(yaw) + dx * Math.sin(yaw));
       r.rider.rotation.copy(cr.rot);
-      poseRider(r, 0.6, 0, 0, 0);
+      poseRider(r, 0.6, 0, 0, 0, 0, false);
     }
   }
 

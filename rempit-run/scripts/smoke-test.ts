@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { readFileSync } from 'node:fs';
 // Headless test of Rempit Run's rules: runs the real Game class in Node (no
 // rendering). Usage: node scripts/smoke-test.ts
 import { Game, type GameEvents } from '../src/game/game.ts';
@@ -6,12 +7,17 @@ import { LEVELS } from '../src/game/levels.ts';
 import { BIKES, bikeById } from '../src/vehicle/bikes.ts';
 
 const BIG_BIKE = bikeById('bigbike')!;
-import { CAR_TYPES, LORRY_BIG } from '../src/vehicle/carTypes.ts';
+import { ALL_TYPES, CAR_TYPES, LORRY_BIG, carHeight } from '../src/vehicle/carTypes.ts';
+import { VEHICLE_NIGHT, buildCarMesh, setLights, setStreetLight } from '../src/vehicle/carMesh.ts';
+import { farGeo, hasModel, mirrorAt, useVehiclePack, vehicleGeo } from '../src/vehicle/vehicleGeo.ts';
 import { FAST_LANE } from '../src/ai/traffic.ts';
 import { NO_CONTROLS, PlayerBike, bikeTuning, type BikeControls } from '../src/vehicle/playerBike.ts';
 import { FINISH_S, FLYOVERS, LANDMARKS, ROUTE_LEN, frameAt, laneOf, laneX, X_OUT } from '../src/route/route.ts';
 import { TALK } from '../src/game/lines.ts';
 import { Highway } from '../src/world/highway.ts';
+import { NightLights } from '../src/world/nightLights.ts';
+import { sceneryGeo, useSceneryPack } from '../src/world/sceneryModels.ts';
+import { RNR_S, lampsIn, litStretch, streetLight } from '../src/world/streetLights.ts';
 
 const DT = 1 / 60;
 let failures = 0;
@@ -20,6 +26,12 @@ const check = (ok: boolean, msg: string) => {
   if (!ok) failures++;
 };
 Object.assign(TALK, { victim: 1, shoutBack: 1, raging: 1, tailgater: 1, shelter: 1 });
+
+/** A model pack, as the game fetches it. */
+function pack(file: string) {
+  const b = readFileSync(new URL(`../public/models/${file}`, import.meta.url));
+  return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength);
+}
 
 function makeGame() {
   const counts: Record<string, number> = {};
@@ -231,31 +243,96 @@ const cruise = { throttle: 0.6, brake: 0, steer: 0 };
   step(game, bikeTuning.downTime + 0.5, cruise);
   check(wasOn && game.player.state === 'riding' && !game.player.superman && game.player.superAmt === 0, 'superman: a fall ends it (you get back on sitting up)');
 }
-{ // at night everyone drives with their lights on: lamps lit, glowing (from the side they face), pools on the road
-  const { NightLights } = await import('../src/world/nightLights.ts');
-  const lit = (level: number) => {
+{ // vehicles: each is its Polyfork model (from the pack), the size the collisions go by, with lamps at the right ends,
+  // indicators, wheels on the ground and mirrors that come off; box cars stand in for it far off (or if the pack doesn't load)
+  const file = pack('vehicles.bin'), bad: string[] = [];
+  const boxes = ALL_TYPES.map((t) => vehicleGeo(t).model);
+  useVehiclePack(file);
+  let tris = 0;
+  for (const t of ALL_TYPES) {
+    if (!hasModel(t)) { bad.push(`${t.key}: no model`); continue; }
+    const g = vehicleGeo(t), { position: pos, lamp, hub } = g.geo.attributes;
+    tris += pos.count / 3;
+    let x = 0, y0 = Infinity, y1 = -Infinity, z0 = Infinity, z1 = -Infinity, wheelLow = Infinity;
+    const lamps = new Map<number, THREE.Box3>(), v = new THREE.Vector3();
+    for (let i = 0; i < pos.count; i++) {
+      v.fromBufferAttribute(pos, i);
+      y0 = Math.min(y0, v.y); y1 = Math.max(y1, v.y);
+      z0 = Math.min(z0, v.z); z1 = Math.max(z1, v.z);
+      if (hub.getW(i) !== 0) wheelLow = Math.min(wheelLow, v.y);
+      else if (!lamp.getX(i)) x = Math.max(x, Math.abs(v.x)); // (its body, without the mirrors)
+      const k = lamp.getX(i);
+      if (!lamps.has(k)) lamps.set(k, new THREE.Box3());
+      lamps.get(k)!.expandByPoint(v);
+    }
+    if (Math.abs(z1 - z0 - t.length) > 0.03 * t.length) bad.push(`${t.key}: ${(z1 - z0).toFixed(2)} m long, not ${t.length}`);
+    if (!t.bike && Math.abs(2 * x - t.width) > 0.12 * t.width) bad.push(`${t.key}: ${(2 * x).toFixed(2)} m wide, not ${t.width}`);
+    if (Math.abs(y0) > 0.02 || Math.abs(wheelLow) > 0.03) bad.push(`${t.key}: not on the ground (${y0.toFixed(2)}, wheels ${wheelLow.toFixed(2)})`);
+    if (Math.abs(y1 - carHeight(t)) > 0.7) bad.push(`${t.key}: ${y1.toFixed(2)} m tall, the collider ${carHeight(t).toFixed(2)}`);
+    const end = t.length * (t.bike ? 0.15 : 0.25);
+    if (!g.spots.head.length || !g.spots.tail.length || g.spots.head.some((p) => p.z < end) || g.spots.tail.some((p) => p.z > -end)) bad.push(`${t.key}: lamps not at the ends`);
+    // (A scooter's indicators are part of its bodywork; a bike has no mirrors to lose.)
+    for (const k of t.key === 'scooter' ? [1, 2] : t.bike ? [1, 2, 4, 5] : [1, 2, 4, 5, 6, 7]) if (!lamps.has(k)) bad.push(`${t.key}: no ${['', 'head lamp', 'tail lamp', '', 'left indicator', 'right indicator', 'left mirror', 'right mirror'][k]}`);
+    // Its indicators are on its corners, not sticking out of it; its mirrors where the game knocks them off.
+    const wide = g.spots.tail.length > 1 ? Math.max(x, t.width / 2) + 0.02 : 1;
+    for (const k of [4, 5]) { const q = lamps.get(k); if (q && Math.max(q.max.x, -q.min.x) > wide) bad.push(`${t.key}: an indicator sticks out`); }
+    for (const k of t.bike ? [] : [6, 7]) { const q = lamps.get(k), at = new THREE.Vector3(...mirrorAt(t, k - 6)); if (q && !q.expandByScalar(0.01).containsPoint(at)) bad.push(`${t.key}: a mirror isn't where the game thinks`); }
+    if (farGeo(t).model || farGeo(t).geo.attributes.position.count / 3 > 400) bad.push(`${t.key}: its stand-in for far away isn't a simple box`);
+  }
+  check(!boxes.some(Boolean) && bad.length === 0 && file.byteLength < 1024 * 1024,
+    `vehicles: all ${ALL_TYPES.length} kinds are their models, sized like their colliders, with lamps, indicators, mirrors and wheels in place (${tris} triangles, ${(file.byteLength / 1024).toFixed(0)} KB)${bad.length ? `: ${bad.join('; ')}` : ''}`);
+
+  const { game } = stage(1);
+  const c = game.traffic.spawn(CAR_TYPES.hatch, 0, 1503, 18, laneX(1) + 1.27);
+  c.v0 = 18;
+  step(game, 1.2, { ...cruise, throttle: 1 });
+  const { uMirrors } = c.mesh.mat.u;
+  const g2 = stage(1).game, k = g2.traffic.spawn(CAR_TYPES.sedan, 0, 1499, 27, laneX(1) + 1.5);
+  k.mirrorsGone = [true, true];
+  g2.playerKick(1);
+  step(g2, 0.4, cruise);
+  check(game.stats.mirrors >= 1 && uMirrors.value.x + uMirrors.value.y === 1 && k.mesh.mat.u.uDentN.value === 1, 'vehicles: a clipped mirror comes off the model, and a kick leaves a dent in it');
+}
+{ // lamps: brighter after dark, brighter still when braking; and the street lights shine on what goes by underneath
+  const car = buildCarMesh(CAR_TYPES.sedan, 0xb3202a), v = car.mat.u.uLampA.value;
+  const lit = (night: boolean, brake: boolean) => { VEHICLE_NIGHT.on = night; setLights(car, { brake }); return [v.x, v.y]; };
+  const day = lit(false, false), dayBrake = lit(false, true), night = lit(true, false), brake = lit(true, true);
+  VEHICLE_NIGHT.on = false;
+  check(night[0] > day[0] * 4 && night[1] > day[1] * 3 && brake[1] > night[1] * 1.5 && dayBrake[1] > day[1] * 5,
+    `lamps: headlights ${day[0]} by day, ${night[0]} at night; tail lamps ${day[1]} and ${night[1]}, braking ${dayBrake[1]} and ${brake[1]}`);
+  const lamp = lampsIn(8400, 8500).find((l) => l.kind === 'street')!, sum = (s: number, x: number, y = 0) => streetLight(s, x, y).reduce((a, b) => a + b, 0);
+  const under = sum(lamp.s, lamp.x), between = sum(lamp.s + 18, laneX(1)), dark = sum(1800, laneX(1));
+  setStreetLight(car, streetLight(lamp.s, laneX(2), 1.2));
+  check(litStretch(8450) && !litStretch(1800) && under > 1.5 && between > under * 0.2 && between < under * 0.9 && dark === 0 && car.mat.u.uLit.value.x > 0.5,
+    `street lights: ${under.toFixed(1)} under a lamp, ${between.toFixed(1)} between two, ${dark} out in the dark`);
+}
+{ // at night everyone drives with their lights on: lamps lit, glowing (from the side they face), pools on the road, streaks if it's wet
+  const lit = (level: number, wet: number) => {
     const { game } = makeGame();
     game.loadRun(level, BIKES[0], true);
     game.godMode = true;
     step(game, 12, bot);
+    const night = VEHICLE_NIGHT.on = game.level.timeOfDay === 'night';
     game.syncVisuals(1, 12);
     const nl = new NightLights();
-    nl.setOn(game.level.timeOfDay === 'night');
+    nl.setOn(night);
     const r = game.player.rig.root;
     const cam = new THREE.Vector3(r.position.x - Math.sin(r.rotation.y) * 5, r.position.y + 2, r.position.z - Math.cos(r.rotation.y) * 5);
-    nl.update(cam, game.traffic, game.player, game.playerBraking);
-    const cars = game.traffic.cars;
-    const ahead = cars.filter((c) => c.s > game.player.s + 20);
-    const tailsLit = cars.every((c) => c.mesh.lights.tail.emissiveIntensity >= (game.level.timeOfDay === 'night' ? 0.9 : 0.35) - 1e-9);
-    return { nl, cars: cars.length, oncoming: game.traffic.oncoming.length, ahead: ahead.length, tailsLit, tailLamp: game.player.rig.tailLamp.emissiveIntensity };
+    nl.update(cam, game.traffic, game.player, game.playerBraking, wet, night ? 1 : 0);
+    VEHICLE_NIGHT.on = false;
+    const cars = game.traffic.cars, near = (s: number) => Math.abs(s - game.player.s) < 400;
+    const tail = (m: { mat: { u: { uLampA: { value: THREE.Vector4 } } } }) => m.mat.u.uLampA.value.y;
+    return {
+      ...nl.counts, cars: cars.length, oncoming: game.traffic.oncoming.length, ahead: cars.filter((c) => c.s > game.player.s + 20).length,
+      near: cars.filter((c) => near(c.s)).length + game.traffic.oncoming.filter((o) => near(o.s)).length,
+      dimmest: Math.min(tail(game.player.rig), ...cars.map((c) => tail(c.mesh))),
+    };
   };
-  const night = lit(LEVELS.findIndex((l) => l.timeOfDay === 'night'));
-  const c = night.nl.counts;
-  check(night.tailsLit && c.pools === night.cars + night.oncoming && c.tails >= night.ahead && c.heads >= night.oncoming && night.tailLamp >= 0.9,
-    `night lights: all ${night.cars} vehicles and ${night.oncoming} on the other side lit (${c.tails} tail lights and ${c.heads} headlights glowing your way, ${c.pools} beams on the road)`);
-  const day = lit(0);
-  const d = day.nl.counts;
-  check(d.heads + d.tails + d.pools === 0, 'night lights: none of that by day');
+  const at = LEVELS.findIndex((l) => l.timeOfDay === 'night'), n = lit(at, 0), w = lit(at, 1), d = lit(0, 1);
+  check(n.dimmest >= 0.7 && n.pools > n.near && n.pools <= n.cars + n.oncoming + 1 && n.tails >= n.ahead && n.heads >= n.oncoming,
+    `night lights: all ${n.cars} vehicles and ${n.oncoming} on the other side lit (${n.tails} tail lights and ${n.heads} headlights glowing your way, ${n.pools} beams on the road)`);
+  check(n.streaks === 0 && w.streaks > 20, `night lights: on a wet road they shine back off it (${w.streaks} streaks, none when it's dry)`);
+  check(d.heads + d.tails + d.pools + d.streaks === 0, 'night lights: none of that by day');
 }
 { // the fast lane: a speeder flashes a cruiser, which moves over
   const { game } = stage(0);
@@ -354,36 +431,49 @@ const cruise = { throttle: 0.6, brake: 0, steer: 0 };
   check(game.hazards.shelters.length > 0, `rain: ${game.hazards.shelters.length} groups sheltering under flyovers`);
 }
 
-{ // the streamed world builds every chunk of the road without errors
+{ // the streamed world builds every chunk of the road without errors, and keeps ahead of you flat out
   const errors: string[] = [];
   const origError = console.error;
   console.error = (...a: unknown[]) => { errors.push(a.map(String).join(' ')); };
-  let threw = '';
-  let worst = 0;
+  const missing: string[] = [];
+  useSceneryPack(pack('scenery.bin'));
+  for (const m of ['fig', 'plane', 'coconut', 'bush', 'bamboo', 'banana', 'streetLight'] as const) if (!sceneryGeo(m)) missing.push(m);
+  let threw = '', worst = 0, closest = Infinity, drawn = 0, plants = 0;
   try {
     const hw = new Highway(new THREE.Scene());
-    for (let s = 0; s < ROUTE_LEN; s += 50) {
+    hw.prime(0);
+    if (hw.builtTo < 1000) errors.push('prime() left some of it unbuilt');
+    for (let s = 0; s < ROUTE_LEN; s++) { // (a metre a frame: 216 km/h)
       const t0 = performance.now();
       hw.update(s);
-      hw.update(s);
       worst = Math.max(worst, performance.now() - t0);
+      if (s < ROUTE_LEN - 1200) closest = Math.min(closest, hw.builtTo - s);
+      if (s % 50) continue;
+      let n = 0;
       hw.group.traverse((o) => {
         const g = (o as THREE.Mesh).geometry;
+        if (g) n++;
         if (!g || g.userData.checked) return;
         g.userData.checked = true;
-        if ((g.attributes.position.array as Float32Array).some((v) => !Number.isFinite(v))) errors.push(`NaN in a mesh near s=${s}`);
+        for (const a of ['position', 'lit', 'uv', 'size']) if (g.attributes[a] && (g.attributes[a].array as Float32Array).some((v) => !Number.isFinite(v))) errors.push(`NaN in a mesh's ${a} near s=${s}`);
       });
+      drawn = Math.max(drawn, n);
+      plants = Math.max(plants, hw.flora.counts.reduce((a, b) => a + b, 0));
     }
+    // A jump to somewhere else (a new run) leaves nothing half built, and going round again doesn't pile up.
+    hw.prime(RNR_S);
+    if (hw.builtTo < RNR_S + 1000) errors.push('a jump left some of it unbuilt');
   } catch (e) { threw = String(e); }
   console.error = origError;
-  check(!threw && errors.length === 0, `highway: all ${Math.ceil(ROUTE_LEN / 100)} chunks build (worst ${worst.toFixed(0)} ms)${threw ? ` threw ${threw}` : ''}${errors.length ? ` errors: ${errors[0]}` : ''}`);
+  check(!threw && errors.length === 0 && missing.length === 0 && closest > 700,
+    `highway: all ${Math.ceil(ROUTE_LEN / 100)} chunks build, never less than ${closest.toFixed(0)} m ahead of you at 216 km/h (the longest frame ${worst.toFixed(0)} ms; at most ${drawn} meshes and ${plants} plants)${threw ? ` threw ${threw}` : ''}${errors.length ? ` errors: ${errors[0]}` : ''}${missing.length ? ` no model: ${missing}` : ''}`);
 }
 
 // Real voices: every line is recorded (Kokoro TTS, tools/voices/) in every voice
 // that says it, and when people talk the game asks for that recording.
 {
   const LINES = await import('../src/game/lines.ts');
-  const { readFileSync, existsSync } = await import('node:fs');
+  const { existsSync } = await import('node:fs');
   const indexFile = new URL('../public/voices/voices.json', import.meta.url);
   check(existsSync(indexFile), 'voices: the recordings are there (public/voices/voices.json)');
   if (existsSync(indexFile)) {

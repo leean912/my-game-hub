@@ -3,36 +3,35 @@ import * as THREE from 'three';
 import { Input } from './core/input.ts';
 import { CameraRig, type CamTarget } from './core/cameraRig.ts';
 import { createDebug } from './core/debug.ts';
-import { Environment } from './world/env.ts';
-import { Terrain } from './world/terrain.ts';
-import { Roads, setLampsOn, setWet } from './world/roads.ts';
-import { Scenery } from './world/scenery.ts';
-import { setBuildingLights } from './world/buildings.ts';
-import { loadSceneryModels } from './world/sceneryModels.ts';
 import { NightLights } from './world/nightLights.ts';
-import { Culler } from './world/cull.ts';
+import type { World, WorldModule } from './world/world.ts';
 import { Game } from './game/game.ts';
 import { LEVELS } from './game/levels.ts';
 import { MAPS } from './game/maps.ts';
 import { VEHICLES } from './vehicle/vehicles.ts';
 import { loadGt3 } from './vehicle/gt3.ts';
 import { loadNpcModels } from './vehicle/npcModels.ts';
+import { setVehicleWet } from './vehicle/vehicleGeo.ts';
 import { frameAt } from './route/route.ts';
+import { MAP_ID } from './route/current.ts';
 import { Hud } from './ui/hud.ts';
 import { Sfx } from './audio/sfx.ts';
 import { SpeechBubbles } from './ui/bubbles.ts';
 
 // Boot and the game loop. The race and the traffic run at a fixed 60 Hz;
 // rendering runs at the display's rate and interpolates between steps. One
-// scene for the whole game: the mountain, the roads and the forest are built
-// once at the start (the real road is 19 km of it).
+// scene for the whole game: the map's world (Genting's mountain or Sepang's
+// circuit) is built once at the start. Picking the other map on the first
+// screen reloads the page with it (route/current.ts).
 
 const FIXED_DT = 1 / 60;
 // Saved settings keep the gfr- prefix from when the game was Genting Fun Run, so they carry over the rename.
 const VEHICLE_KEY = 'gfr-vehicle';
 const MUTE_KEY = 'gfr-muted';
 
-function boot() {
+const MAP = MAPS.find((m) => m.id === MAP_ID)!;
+
+function boot(build: WorldModule['buildWorld']) {
   const app = document.getElementById('app')!;
   const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
@@ -44,13 +43,8 @@ function boot() {
   app.appendChild(renderer.domElement);
 
   const scene = new THREE.Scene();
-  const env = new Environment(scene, renderer);
   const t0 = performance.now();
-  const terrain = new Terrain();
-  const cull = new Culler();
-  const roads = new Roads(cull);
-  const scenery = new Scenery(cull);
-  scene.add(terrain.group, roads.group, scenery.group);
+  const world: World = build(scene, renderer);
   console.info(`World built in ${Math.round(performance.now() - t0)} ms`);
   // Your headlight: in the mist (and when you flash).
   const headLight = new THREE.SpotLight(0xfff0d6, 0, 90, 0.45, 0.6, 1);
@@ -83,18 +77,20 @@ function boot() {
   game = new Game(scene, {
     popup: (text, kind, big) => hud?.popup(text, kind, big),
     sound: (name, intensity = 1) => {
+      // The camera only shakes for what really hits you. For knocks, `intensity` is how hard (0: heard,
+      // not felt); someone else's crash is only heard.
       switch (name) {
         case 'crash':
           sfx.crash(intensity);
-          if (live() && intensity > 0.5) rig.shake(intensity);
+          if (live() && intensity >= 1) rig.shake(1);
           break;
         case 'count': sfx.count(); break;
         case 'go': sfx.go(); break;
         case 'success': sfx.success(); break;
         case 'fail': sfx.fail(); break;
-        case 'scrape': sfx.scrape(); rig.shake(intensity * 0.3); break;
-        case 'thud': sfx.thud(); rig.shake(intensity * 0.4); break;
-        case 'bump': sfx.thud(); sfx.scrape(); rig.shake(intensity * 0.5); break;
+        case 'scrape': sfx.scrape(); rig.shake(intensity); break;
+        case 'thud': sfx.thud(); rig.shake(intensity); break;
+        case 'bump': sfx.thud(); sfx.scrape(); rig.shake(intensity); break;
         case 'place': sfx.combo(4); break;
         case 'whoosh': sfx.whoosh(intensity, (Math.random() - 0.5) * 0.6); break;
       }
@@ -116,7 +112,7 @@ function boot() {
     },
   });
 
-  /** The scene behind the menu: everyone on the grid at Genting Sempah. */
+  /** The scene behind the menu: everyone on the grid. */
   const showcase = () => {
     game.loadRun(game.levelIndex, VEHICLES[vIndex], false);
     rig.setMode('orbit');
@@ -143,7 +139,7 @@ function boot() {
         eye = eyePos.set(r.position.x - Math.cos(h) * 0.38 - Math.sin(h) * 0.15, r.position.y + 1.2, r.position.z + Math.sin(h) * 0.38 - Math.cos(h) * 0.15);
       }
     }
-    const heading = p.state === 'down' ? frameAt(p.s).h + p.yaw : r.rotation.y - p.slip * 0.6;
+    const heading = p.state === 'down' ? frameAt(p.s).h + p.yaw : r.rotation.y - p.drawnSlip * 0.6;
     return { x: r.position.x, y: r.position.y, z: r.position.z, heading, speed: p.v, lean: p.isBike ? p.lean : 0, head: p.isBike ? 1.5 : 1.1, eye, size };
   };
 
@@ -153,11 +149,13 @@ function boot() {
     game.syncVisuals(1, 0);
     rig.setMode('chase', camTarget());
   };
-  /** Only Genting is built so far (it's the scene already loaded); the other maps are "coming soon". */
+  /** The map already built goes on to the rides; another one reloads the page with it. */
   const chooseMap = (i: number) => {
-    if (!MAPS[i]?.ready) return;
+    const m = MAPS[i];
+    if (!m?.ready) return;
     sfx.unlock();
-    hud!.showVehicles();
+    if (m.id === MAP_ID) hud!.showVehicles();
+    else location.search = `?map=${m.id}`;
   };
   const chooseVehicle = (i: number) => {
     sfx.unlock();
@@ -188,11 +186,13 @@ function boot() {
   });
   hud.setMuted(sfx.muted);
   showcase();
+  // (Picked on the map screen, which reloaded with it: on to the rides.)
+  if (new URLSearchParams(location.search).has('map')) hud.showVehicles();
   hud.showState(game.state, game);
 
   const stats = { fps: 0, vehicles: 0, drawCalls: 0, keys: '-' };
   const debug = createDebug({ game, stats });
-  if (import.meta.env.DEV) Object.assign(window, { game, rig, renderer, scene, env, play, chooseMap, chooseVehicle, snapCam: () => rig.snap(camTarget()) });
+  if (import.meta.env.DEV) Object.assign(window, { game, rig, renderer, scene, world, play, chooseMap, chooseVehicle, snapCam: () => rig.snap(camTarget()) });
 
   const onResize = () => {
     renderer.setSize(window.innerWidth, window.innerHeight);
@@ -221,7 +221,7 @@ function boot() {
     if (input.wasPressed('KeyM') && (s === 'paused' || s === 'result')) toMenu();
     if (s === 'menu' && hud!.screen === 'maps') {
       MAPS.forEach((_, i) => { if (input.wasPressed(`Digit${i + 1}`)) chooseMap(i); });
-      if (input.wasPressed('Enter')) chooseMap(MAPS.findIndex((m) => m.ready));
+      if (input.wasPressed('Enter')) chooseMap(MAPS.indexOf(MAP));
     } else if (s === 'menu' && hud!.screen === 'vehicles') {
       VEHICLES.forEach((_, i) => { if (input.wasPressed(`Digit${i + 1}`)) chooseVehicle(i); });
       if (input.wasPressed('Enter')) chooseVehicle(vIndex);
@@ -309,14 +309,11 @@ function boot() {
     const t = camTarget();
     rig.update(dt, t);
     lamps.setOn(game.lightsOn);
-    setLampsOn(game.lightsOn);
-    setBuildingLights(game.lightsOn);
     lamps.update(rig.camera.position, game.traffic, game.racers);
-    env.update(dt, rig.camera, t.x, t.y, t.z, game.rain, game.fog);
-    // In the mist there's no point drawing what can't be seen.
-    cull.update(rig.camera.position, Math.max(0.25, Math.exp(-game.fog * 2.6)));
+    world.update(dt, rig.camera, t, game.rain, game.fog, game.lightsOn, game.level.storm ? 'storm' : game.level.sky);
     wet += ((game.rain > 0.05 ? 1 : 0) - wet) * Math.min(1, dt * (game.rain > 0.05 ? 0.5 : 0.05));
-    setWet(wet);
+    world.setWet(wet);
+    setVehicleWet(wet);
     bubbles.update(game.speakers(), rig.camera, game.state !== 'menu');
     const active = live() && game.state !== 'countdown' ? p.state === 'riding' : game.state === 'countdown';
     const skid = p.drifting ? Math.min(1, p.v / 25) : 0;
@@ -351,26 +348,29 @@ function boot() {
   requestAnimationFrame(frame);
 }
 
-// Building the mountain takes a moment: show something first.
+// Building the world takes a moment: show something first.
 const app = document.getElementById('app')!;
-app.innerHTML = '<div class="overlay loading"><div class="small-box"><h2>Racing Fun Run</h2><p class="tag">Building the road up Genting…</p></div></div>';
-// The vehicle and scenery models first (a moment at most). Without the racers' car they get the box one; traffic
-// models that are slow to come in carry on loading, and the traffic picks each one up as soon as it's there. Scenery
-// models that aren't in by then are left to their stand-ins (the world is built once).
+app.innerHTML = `<div class="overlay loading"><div class="small-box"><h2>Racing Fun Run</h2><p class="tag">${MAP.loading}</p></div></div>`;
+// The map's world (only its code is fetched), then the vehicle and scenery models (a moment at most). Without the
+// racers' car they get the box one; traffic models that are slow to come in carry on loading, and the traffic picks
+// each one up as soon as it's there (none round the circuit). Scenery models that aren't in by then are left to
+// their stand-ins (the world is built once).
 const models = `${import.meta.env.BASE_URL}models/`;
-const carModel = Promise.race([
+const worldModule: Promise<WorldModule> = MAP_ID === 'sepang' ? import('./world/sepang/world.ts') : import('./world/genting.ts');
+const ready = Promise.race([
   Promise.all([
     loadGt3(`${models}gt3.glb`).catch((err) => console.warn('Car model not loaded, using the box car:', err)),
-    loadNpcModels(models),
-    loadSceneryModels(models),
+    MAP_ID === 'genting' ? loadNpcModels(models) : null,
+    worldModule.then((w) => w.loadModels(models)),
   ]),
   new Promise((done) => setTimeout(done, 8000)),
 ]);
 setTimeout(async () => {
-  await carModel;
   try {
+    await ready;
+    const w = await worldModule;
     app.innerHTML = '';
-    boot();
+    boot(w.buildWorld);
   } catch (err) {
     console.error(err);
     app.innerHTML = `<div class="overlay"><div class="small-box"><h2>Could not start</h2><pre>${String(err)}</pre></div></div>`;

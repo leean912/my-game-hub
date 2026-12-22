@@ -205,7 +205,8 @@ export class Traffic {
     this.hoggerT = level.hoggerEvery * rand(0.3, 0.6);
     this.sportsT = level.sportsEvery * rand(0.4, 0.8);
     const mean = 1000 / (level.density * this.densityScale);
-    for (let lane = 0; lane < LANES; lane++) {
+    // (None at all round the circuit.)
+    for (let lane = 0; lane < (level.density > 0 ? LANES : 0); lane++) {
       let s = Math.max(this.floorS(player), player.s - BEHIND) + rand(0, mean);
       while (s < Math.min(player.s + AHEAD, UP.len - 40)) {
         const v = this.makeVeh(lane);

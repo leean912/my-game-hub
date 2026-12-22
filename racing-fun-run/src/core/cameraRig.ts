@@ -50,8 +50,9 @@ export class CameraRig {
     this.mode = this.mode === 'chase' ? 'helmet' : 'chase';
   }
 
+  /** A jolt, from 0 (none) to 1 (a crash). */
   shake(amount: number) {
-    this.shakeAmt = Math.min(1, Math.max(this.shakeAmt, 0.35 + amount * 0.65));
+    this.shakeAmt = Math.min(1, Math.max(this.shakeAmt, amount));
   }
 
   setRear(on: boolean, t: CamTarget) {

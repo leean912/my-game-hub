@@ -7,7 +7,7 @@ games, each game lives under its own path.
 |---|---|---|
 | [Parking Rush](sri-petaling-parking/) | `/parking-rush/` | 3D parking game on real Sri Petaling and SS15 streets: find one of the last free bays before the snatchers, past double-parkers, bay savers, motorbikes and jams. Three.js + Rapier + Vite. |
 | [Rempit Run](rempit-run/) | `/rempit-run/` | Satirical motorbike run from Seremban to KL on the highway: points for flashing and honking at lane-changers, lane splitting, knocking off mirrors, kicking doors, shouting and speed. Three lives, road rage, rain, toll plazas. Three.js + Vite. |
-| [Racing Fun Run](racing-fun-run/) | `/racing-fun-run/` | Satirical 3D race on real Malaysian roads, eight racers on big bikes or sports cars through the traffic. First map: the 18.7 km road up to Genting Highlands from OpenStreetMap and SRTM heights; more maps coming soon. Three.js + Vite. |
+| [Racing Fun Run](racing-fun-run/) | `/racing-fun-run/` | Satirical 3D race on real Malaysian roads, eight racers on big bikes or sports cars through the traffic. Two maps from OpenStreetMap and SRTM heights: the 18.7 km road up to Genting Highlands, and laps of the Sepang International Circuit. Three.js + Vite. |
 
 ## Layout
 

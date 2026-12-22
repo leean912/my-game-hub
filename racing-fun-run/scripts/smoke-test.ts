@@ -14,7 +14,7 @@ import {
   DOWN, DOWN_HW, FAST_LANE, FINISH_S, RACE_LEN, ROUTE_LEN, START_S, UP, X_LEFT, X_RIGHT, downMedianAt, downWorldAt, frameAt, laneX, medianAt, worldAt,
 } from '../src/route/route.ts';
 import { Terrain } from '../src/world/terrain.ts';
-import type * as THREE from 'three';
+import * as THREE from 'three';
 import { CAR_TYPES } from '../src/vehicle/carTypes.ts';
 import * as LINES from '../src/game/lines.ts';
 
@@ -237,6 +237,31 @@ console.log('\n— crashing');
   c.psi = 0.12; // a glancing scrape
   for (let i = 0; i < 120; i++) g.fixedUpdate(DT, NO_CONTROLS);
   check(c.state === 'riding', 'the car scrapes along the barrier without spinning');
+}
+{ // thrown off: the rider tumbles, lands and slides, and no part of them goes under the road
+  const box = new THREE.Box3();
+  let lowest = Infinity, moved = 0;
+  // A few ways of tumbling (the game picks one at random).
+  for (const [rx, ry, rz] of [[6, 0, 4], [9, 2, -5], [4, -3, 3], [8, 1, 6]]) {
+    const g = new Game(null, events);
+    startRace(g, 0, 'bigbike');
+    g.traffic.removeAll();
+    const p = g.player;
+    p.placeAt(START_S + 1500, 0, 25);
+    const hips = () => { p.sync(1, 0); const r = p.rig!; r.root.updateMatrixWorld(true); return r.root.worldToLocal(r.torso.getWorldPosition(new THREE.Vector3())); };
+    const sat = hips();
+    p.startCrash();
+    moved = Math.max(moved, hips().distanceTo(sat));
+    p.crash!.spin.set(rx, ry, rz);
+    while (p.state === 'down') {
+      p.sync(1, 0);
+      const road = worldAt(p.crash!.rs, p.crash!.rx).y;
+      lowest = Math.min(lowest, box.setFromObject(p.rig!.rider, true).min.y - road);
+      g.fixedUpdate(DT, NO_CONTROLS);
+    }
+  }
+  // 2 cm of slack: on the steepest slopes the lift is along the tilted bike, a shade short of straight up.
+  check(lowest > -0.02 && moved < 0.05, `thrown rider: stays above the road all the way through (lowest ${lowest.toFixed(2)} m), starting from where they sat (moved ${moved.toFixed(2)} m)`);
 }
 
 // ---------------------------------------------------------------- full races

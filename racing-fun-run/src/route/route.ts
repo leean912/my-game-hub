@@ -1,19 +1,31 @@
 import data from './genting.json' with { type: 'json' };
+import sepang from './sepang.json' with { type: 'json' };
+import { MAP_ID, type MapId } from './current.ts';
 
-// The race road: the real road up Genting Highlands, from the Karak Highway
-// ramp at Genting Sempah to Jalan Tan Sri Lim Goh Tong at Resorts World,
-// traced from OpenStreetMap (scripts/build-map.ts), at full size. Heights come
-// from SRTM elevation data: 528 m at the start, up to ~950 m, down into
-// Gohtong Jaya, then the long climb with the hairpins to ~1,700 m.
+// The race road, on the map being played (current.ts):
+//
+// - Genting Highlands: the real road up, from the Karak Highway ramp at Genting
+//   Sempah to Jalan Tan Sri Lim Goh Tong at Resorts World (scripts/build-map.ts).
+//   528 m at the start, up to ~950 m, down into Gohtong Jaya, then the long
+//   climb with the hairpins to ~1,700 m.
+// - Sepang International Circuit: one 5.5 km lap, raced clockwise
+//   (scripts/build-sepang.ts). It closes on itself, so `s` keeps counting up lap
+//   after lap and every lookup wraps it round.
+//
+// Both traced from OpenStreetMap at full size, heights from SRTM.
 //
 // Coordinates (same as Rempit Run): +X east, +Z south, +Y up, metres. A heading
 // h faces (sin h, cos h). Along the road, `s` is the distance from the start of
 // the line (which begins a little before the start line, so there's road behind
 // the grid). Across it, `x` is the offset from the centre line, positive to the
-// LEFT of the direction of travel. The road up is one carriageway of two lanes
-// (the way down is a separate road): lane 0 on the left (the slow lane), lane 1
-// on the right (the fast lane), a paved shoulder on the left, a narrow one on
-// the right.
+// LEFT of the direction of travel. Genting's road up is one carriageway of two
+// lanes (the way down is a separate road): lane 0 on the left (the slow lane),
+// lane 1 on the right (the fast lane), a paved shoulder on the left, a narrow
+// one on the right. Sepang's track is wider and varies, with kerbs, run-off,
+// gravel and barriers beside it (trackAt, surfaceAt, wallsAt).
+
+/** A circuit (laps) rather than a road from A to B. */
+export const LOOP = MAP_ID === 'sepang';
 
 export interface LineData { n: number; first: number[]; deltas: string }
 /** A road line's samples, decoded. */
@@ -46,6 +58,28 @@ function gauss(a: Float64Array, sigma: number) {
   return out;
 }
 
+/** The same smoothing round a loop, where going once round adds `turn` (headings). */
+function gaussRound(a: Float64Array, sigma: number, turn = 0) {
+  const h = Math.ceil(sigma * 3), n = a.length, out = new Float64Array(n);
+  const k: number[] = [];
+  let sum = 0;
+  for (let i = -h; i <= h; i++) { const w = Math.exp(-0.5 * (i / sigma) ** 2); k.push(w); sum += w; }
+  for (let i = 0; i < n; i++) {
+    let acc = 0;
+    for (let j = -h; j <= h; j++) { const m = i + j, q = Math.floor(m / n); acc += (a[m - q * n] + q * turn) * k[j + h]; }
+    out[i] = acc / sum;
+  }
+  return out;
+}
+
+/** The samples of a loop with the first one again at the end (`turn` more, for headings), so it closes. */
+function closeUp(a: Float64Array, turn = 0) {
+  const out = new Float64Array(a.length + 1);
+  out.set(a);
+  out[a.length] = a[0] + turn;
+  return out;
+}
+
 /** A road line with its headings, curvature and grade at every sample. */
 export class RoadLine {
   readonly x: Float64Array;
@@ -57,33 +91,47 @@ export class RoadLine {
   readonly n: number;
   readonly ds: number;
   readonly len: number;
-  constructor(l: LineData | Pts, ds: number) {
-    const { x, z, y } = 'deltas' in l ? decode(l) : l;
-    this.x = x; this.z = z; this.y = y;
-    const n = x.length;
-    this.n = n;
-    this.ds = ds;
-    this.len = (n - 1) * ds;
-    const h = new Float64Array(n);
-    for (let i = 0; i < n; i++) {
-      const a = Math.max(0, i - 1), b = Math.min(n - 1, i + 1);
-      h[i] = Math.atan2(x[b] - x[a], z[b] - z[a]);
+  /** Closed (a circuit): s wraps round. Its arrays end with the first sample again. */
+  readonly loop: boolean;
+  constructor(l: LineData | Pts, ds: number, loop = false) {
+    const pts = 'deltas' in l ? decode(l) : l;
+    // Samples worked out: all of them (a loop's last sample is added at the end, the first one again).
+    const m = pts.x.length;
+    const at = (i: number) => (loop ? ((i % m) + m) % m : Math.max(0, Math.min(m - 1, i)));
+    const h = new Float64Array(m);
+    for (let i = 0; i < m; i++) {
+      const a = at(i - 1), b = at(i + 1);
+      h[i] = Math.atan2(pts.x[b] - pts.x[a], pts.z[b] - pts.z[a]);
       if (i > 0) { while (h[i] - h[i - 1] > Math.PI) h[i] -= 2 * Math.PI; while (h[i] - h[i - 1] < -Math.PI) h[i] += 2 * Math.PI; }
     }
-    this.h = gauss(h, 1);
-    const k = new Float64Array(n), g = new Float64Array(n);
-    for (let i = 0; i < n; i++) {
-      const a = Math.max(0, i - 1), b = Math.min(n - 1, i + 1);
-      k[i] = (this.h[b] - this.h[a]) / ((b - a) * ds);
-      g[i] = (y[b] - y[a]) / ((b - a) * ds);
+    // Once round a loop turns it a whole turn (+ or -).
+    const turn = loop ? Math.round((h[m - 1] - h[0]) / (2 * Math.PI)) * 2 * Math.PI : 0;
+    const sh = loop ? gaussRound(h, 1, turn) : gauss(h, 1);
+    const H = (i: number) => (loop ? sh[at(i)] + Math.floor(i / m) * turn : sh[at(i)]);
+    const span = (i: number) => (loop ? 2 : at(i + 1) - at(i - 1)) * ds;
+    const k = new Float64Array(m), g = new Float64Array(m);
+    for (let i = 0; i < m; i++) {
+      k[i] = (H(i + 1) - H(i - 1)) / span(i);
+      g[i] = (pts.y[at(i + 1)] - pts.y[at(i - 1)]) / span(i);
     }
-    this.k = gauss(k, 1.5);
-    this.g = gauss(g, 3);
+    const sk = loop ? gaussRound(k, 1.5) : gauss(k, 1.5);
+    const sg = loop ? gaussRound(g, 3) : gauss(g, 3);
+    this.x = loop ? closeUp(pts.x) : pts.x;
+    this.y = loop ? closeUp(pts.y) : pts.y;
+    this.z = loop ? closeUp(pts.z) : pts.z;
+    this.h = loop ? closeUp(sh, turn) : sh;
+    this.k = loop ? closeUp(sk) : sk;
+    this.g = loop ? closeUp(sg) : sg;
+    this.n = this.x.length;
+    this.ds = ds;
+    this.len = (this.n - 1) * ds;
+    this.loop = loop;
   }
 
   /** Position, heading, curvature (1/m, + = bending left) and grade at s. */
   frame(s: number, out: Frame) {
-    const f = Math.max(0, Math.min(this.n - 1.001, s / this.ds));
+    const m = this.n - 1;
+    const f = this.loop ? ((s / this.ds) % m + m) % m : Math.max(0, Math.min(this.n - 1.001, s / this.ds));
     const i = Math.floor(f), t = f - i;
     out.x = this.x[i] + (this.x[i + 1] - this.x[i]) * t;
     out.y = this.y[i] + (this.y[i + 1] - this.y[i]) * t;
@@ -93,19 +141,38 @@ export class RoadLine {
     out.grade = this.g[i] + (this.g[i + 1] - this.g[i]) * t;
     return out;
   }
+
+  /** The sample nearest s (wrapped round a loop, held at the ends of a road). */
+  index(s: number) {
+    const i = Math.round(s / this.ds);
+    if (!this.loop) return Math.max(0, Math.min(this.n - 1, i));
+    const m = this.n - 1;
+    return ((i % m) + m) % m;
+  }
 }
 
 export interface Frame { x: number; y: number; z: number; h: number; k: number; grade: number }
 
-export const DS: number = data.ds;
-/** The race road (uphill). */
-export const UP = new RoadLine(data.up, DS);
+export const DS: number = LOOP ? sepang.ds : data.ds;
+/** The race road (Genting's way up; Sepang's lap). */
+export const UP = LOOP ? new RoadLine(sepang.line, DS, true) : new RoadLine(data.up, DS);
 
 export const ROUTE_LEN = UP.len;
-/** The start line (the start point you gave) and the finish line (the end point). */
-export const START_S: number = data.startS;
-export const FINISH_S: number = data.finishS;
+/** A lap of the circuit (0 on a road). */
+export const LAP = LOOP ? UP.len : 0;
+/**
+ * The start line and the finish line. Round the circuit s starts one lap in (the grid, just behind the line,
+ * never goes below zero); FINISH_S is one lap on, and a race sets its own number of laps (Game.finishS).
+ */
+export const START_S: number = LOOP ? UP.len : data.startS;
+export const FINISH_S: number = LOOP ? START_S + UP.len : data.finishS;
 export const RACE_LEN = FINISH_S - START_S;
+
+/** How far a is past b along the road (round a circuit, the short way). */
+export function gapAlong(a: number, b: number) {
+  const d = a - b;
+  return LOOP ? d - Math.round(d / UP.len) * UP.len : d;
+}
 
 /** Race distance covered at s (m), and left to go. */
 export const raceKm = (s: number) => (s - START_S) / 1000;
@@ -131,6 +198,100 @@ export const FAST_LANE = 1;
 
 /** The way down's half width (two lanes, a shoulder each side). */
 export const DOWN_HW = 4.3;
+
+// ---- the circuit: its width, run-off, gravel, barriers, kerbs and the racing line (every sample of the lap)
+
+const bytesOf = (b64: string) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+const metresOf = (b64: string) => Float32Array.from(bytesOf(b64), (v) => v / 5);
+/** Beside the track, one side (metres beyond its edge): paved run-off out to `paved`, gravel from g0 to g1, the wall. */
+export interface CircuitSide {
+  paved: Float32Array;
+  g0: Float32Array;
+  g1: Float32Array;
+  wall: Float32Array;
+  /** What the wall is: 0 a guardrail, 1 a wall, 2 a fence. */
+  kind: Uint8Array;
+  /** The run-off's paint: 0 none, 1 grey, 2 blue, 3 teal, 4 dark; +8 a green strip against the kerb. */
+  col: Uint8Array;
+}
+const sideOf = (d: typeof sepang.left): CircuitSide => ({ paved: metresOf(d.paved), g0: metresOf(d.g0), g1: metresOf(d.g1), wall: metresOf(d.wall), kind: bytesOf(d.kind), col: bytesOf(d.col) });
+export const CIRCUIT = LOOP ? {
+  widthL: metresOf(sepang.widthL),
+  widthR: metresOf(sepang.widthR),
+  left: sideOf(sepang.left),
+  right: sideOf(sepang.right),
+  /** Bits: 1 a kerb on the left, 2 on the right, 4 green paint behind the left one, 8 behind the right. */
+  kerbs: bytesOf(sepang.kerbs),
+  /** The racing line (x). */
+  ideal: Float32Array.from(new Int8Array(bytesOf(sepang.ideal).buffer), (v) => v / 10),
+} : null;
+
+/** The starting grid round the circuit: staggered, the first slot `first` m behind the line, one every `step` m, `x` either side. */
+export const GRID = { first: 4, step: 5, x: 2.8 };
+
+/** A kerb runs this far out from the edge of the track, a painted green strip this much further. */
+export const KERB_W = 1.6, GREEN_W = 1.5;
+
+/** A per-sample array of the lap at s (between samples). */
+function sampleLap(a: Float32Array, s: number) {
+  const m = a.length, f = ((s / DS) % m + m) % m, i = Math.floor(f);
+  return a[i] + (a[(i + 1) % m] - a[i]) * (f - i);
+}
+
+/** The edges of the road's asphalt: x of the left one (+) and of the right one (-). */
+export interface Edges { left: number; right: number }
+export function trackAt(s: number, out: Edges = { left: 0, right: 0 }): Edges {
+  out.left = CIRCUIT ? sampleLap(CIRCUIT.widthL, s) : X_LEFT;
+  out.right = CIRCUIT ? -sampleLap(CIRCUIT.widthR, s) : X_RIGHT;
+  return out;
+}
+
+/** Where you can't get past: the guardrail or the drain beside the road; round the circuit, the barrier. */
+export function wallsAt(s: number, out: Edges = { left: 0, right: 0 }): Edges {
+  out.left = CIRCUIT ? sampleLap(CIRCUIT.widthL, s) + sampleLap(CIRCUIT.left.wall, s) : X_LEFT + 0.25;
+  out.right = CIRCUIT ? -(sampleLap(CIRCUIT.widthR, s) + sampleLap(CIRCUIT.right.wall, s)) : X_RIGHT - 0.25;
+  return out;
+}
+
+export type Surface = 'road' | 'kerb' | 'paved' | 'grass' | 'gravel';
+/** What's under a wheel at (s, x). Genting's road, shoulders and all, is road. */
+export function surfaceAt(s: number, x: number): Surface {
+  const c = CIRCUIT;
+  if (!c) return 'road';
+  const i = UP.index(s), left = x > 0;
+  const past = Math.abs(x) - (left ? c.widthL[i] : c.widthR[i]);
+  if (past <= 0) return 'road';
+  const kerb = c.kerbs[i] & (left ? 1 : 2);
+  if (kerb && past < KERB_W) return 'kerb';
+  if (c.kerbs[i] & (left ? 4 : 8) && past < KERB_W + GREEN_W) return 'paved';
+  const side = left ? c.left : c.right;
+  if (past < side.paved[i] + 0.2) return 'paved';
+  return side.g1[i] > 0 && past >= side.g0[i] && past <= side.g1[i] ? 'gravel' : 'grass';
+}
+
+/** The racing line: where across the track the quickest way round goes (0 on a road). */
+export const idealX = (s: number) => (CIRCUIT ? sampleLap(CIRCUIT.ideal, s) : 0);
+
+/**
+ * How much the way you'd drive flat out bends, per sample: the racing line round the circuit, the road's own
+ * curvature elsewhere. For working out how fast a bend can be taken.
+ */
+export const LINE_K: Float64Array = CIRCUIT ? (() => {
+  const m = UP.n - 1, a = CIRCUIT.ideal;
+  const px = Float64Array.from({ length: m }, (_, i) => UP.x[i] + Math.cos(UP.h[i]) * a[i]);
+  const pz = Float64Array.from({ length: m }, (_, i) => UP.z[i] - Math.sin(UP.h[i]) * a[i]);
+  const k = new Float64Array(m);
+  for (let i = 0; i < m; i++) {
+    const p = (i - 1 + m) % m, q = (i + 1) % m;
+    const h0 = Math.atan2(px[i] - px[p], pz[i] - pz[p]), h1 = Math.atan2(px[q] - px[i], pz[q] - pz[i]);
+    const len = (Math.hypot(px[i] - px[p], pz[i] - pz[p]) + Math.hypot(px[q] - px[i], pz[q] - pz[i])) / 2;
+    k[i] = Math.atan2(Math.sin(h1 - h0), Math.cos(h1 - h0)) / len;
+  }
+  return closeUp(gaussRound(k, 1.5));
+})() : UP.k;
+
+/** The circuit's corners as they're numbered there: the lap distance of each apex. */
+export const CORNERS: { n: number; s: number }[] = LOOP ? sepang.corners : [];
 
 // ---- the way down, and what divides it from the race road
 //
@@ -374,9 +535,10 @@ function pairWayDown() {
   return { pts: out, along, downW, downEdge, downGap, downLine, moved, nearUp };
 }
 
-const PAIRING = pairWayDown();
+/** (Genting only: the circuit has no other carriageway.) */
+const PAIRING = LOOP ? null : pairWayDown();
 /** The downhill carriageway (from the top down), for scenery and oncoming traffic. */
-export const DOWN = new RoadLine(PAIRING.pts, DS);
+export const DOWN = new RoadLine(PAIRING?.pts ?? { x: Float64Array.of(0, 0), z: Float64Array.of(0, 1), y: Float64Array.of(0, 0) }, DS);
 
 export interface MedianAt {
   /** 0..1: how far the way down is laid out beside the race road here (PAIRED and over = alongside). */
@@ -394,6 +556,7 @@ export interface MedianAt {
 
 /** What's on the race road's right at s: the way down beside it, and what divides them. */
 export function medianAt(s: number, out: MedianAt = { w: 0, kind: null, up: X_RIGHT, downEdge: NaN, downCentre: NaN, gap: Infinity }): MedianAt {
+  if (!PAIRING) return out;
   const A = PAIRING.along;
   const f = Math.max(0, Math.min(UP.n - 1.001, s / UP.ds));
   const i = Math.floor(f), t = f - i;
@@ -413,6 +576,7 @@ export function medianAt(s: number, out: MedianAt = { w: 0, kind: null, up: X_RI
  * the gap to the race road's edge, and whether a double line divides them.
  */
 export function downMedianAt(s: number) {
+  if (!PAIRING) return { w: 0, edge: -DOWN_HW, gap: Infinity, line: false };
   const i = Math.max(0, Math.min(DOWN.n - 1, Math.round(s / DOWN.ds)));
   return { w: PAIRING.downW[i], edge: PAIRING.downEdge[i], gap: PAIRING.downGap[i], line: PAIRING.downLine[i] === 1 };
 }
@@ -448,6 +612,13 @@ export const headingAt = (s: number) => UP.frame(s, F).h;
 export const heightAt = (s: number) => UP.frame(s, F).y;
 export const curvatureAt = (s: number) => UP.frame(s, F).k;
 
+/** A map's road from above, for its card on the map screen (whichever map is being played). */
+export function outlineOf(map: MapId): { x: ArrayLike<number>; z: ArrayLike<number>; loop: boolean } {
+  if (map === 'sepang') { const p = decode(sepang.line); return { x: p.x, z: p.z, loop: true }; }
+  const p = decode(data.up), i0 = Math.round(data.startS / data.ds), i1 = Math.round(data.finishS / data.ds);
+  return { x: p.x.subarray(i0, i1 + 1), z: p.z.subarray(i0, i1 + 1), loop: false };
+}
+
 /** A deterministic pseudo-random 0..1 from a number (so the world is the same every run). */
 export function hash01(n: number): number {
   const x = Math.sin(n * 127.1 + 311.7) * 43758.5453;
@@ -457,12 +628,12 @@ export function hash01(n: number): number {
 // ---- what's along the road
 
 export interface Landmark { name: string; kind: string; s: number; side: number; d: number; x: number; z: number }
-export const LANDMARKS: Landmark[] = data.landmarks;
-export const ROUNDABOUT: { x: number; z: number; r: number } | null = data.roundabout;
+export const LANDMARKS: Landmark[] = LOOP ? [] : data.landmarks;
+export const ROUNDABOUT: { x: number; z: number; r: number } | null = LOOP ? null : data.roundabout;
 
 /** Places on the route, for signs and the HUD strip: race km from the start. */
 const sOfPlace = (name: string, fallback: number) => LANDMARKS.find((l) => l.name === name)?.s ?? fallback;
-export const PLACES: { s: number; name: string; short: string }[] = [
+export const PLACES: { s: number; name: string; short: string }[] = LOOP ? [] : [
   { s: START_S, name: 'Genting Sempah', short: 'Sempah' },
   { s: sOfPlace('Gohtong Jaya', START_S + 9870), name: 'Gohtong Jaya', short: 'Gohtong Jaya' },
   { s: sOfPlace('Chin Swee Caves Temple', START_S + 15970), name: 'Chin Swee', short: 'Chin Swee' },
@@ -474,12 +645,12 @@ export interface SideRoad { kind: string; w: number; x: number[]; z: number[]; y
  * The side roads. Those joining the way down move with it where it was laid out again (fading out over
  * 30 m), so they still meet its edge; not near the race road's edge, so its junctions stay put.
  */
-export const SIDE_ROADS: SideRoad[] = (data.sideRoads as SideRoad[]).map((r) => {
+export const SIDE_ROADS: SideRoad[] = (PAIRING ? (data.sideRoads as SideRoad[]) : []).map((r) => {
   const out: SideRoad = { ...r, x: r.x.slice(), z: r.z.slice(), y: r.y.slice() };
   for (let k = 0; k < r.x.length; k++) {
-    const m = PAIRING.moved(r.x[k], r.z[k]);
+    const m = PAIRING!.moved(r.x[k], r.z[k]);
     if (!m) continue;
-    const i = PAIRING.nearUp(r.x[k], r.z[k], 12);
+    const i = PAIRING!.nearUp(r.x[k], r.z[k], 12);
     const dUp = i < 0 ? 12 : Math.hypot(UP.x[i] - r.x[k], UP.z[i] - r.z[k]);
     const w = (1 - smooth01(8, 30, m.d)) * smooth01(HALF_W, 10, dUp);
     out.x[k] += m.dx * w; out.z[k] += m.dz * w; out.y[k] += m.dy * w;
@@ -488,7 +659,7 @@ export const SIDE_ROADS: SideRoad[] = (data.sideRoads as SideRoad[]).map((r) => 
 });
 /** An OSM footprint: `kind` is its building tag when not just "yes" (apartments, hotel, roof = a canopy, ...). */
 export interface BuildingData { pts: number[]; h: number; name?: string; kind?: string; levels?: number; colour?: string; roof?: string; roofColour?: string }
-export const BUILDINGS: BuildingData[] = data.buildings;
+export const BUILDINGS: BuildingData[] = LOOP ? [] : data.buildings;
 
 /** Credit for the map (shown in the menu). */
-export const MAP_SOURCE: string = data.source;
+export const MAP_SOURCE: string = LOOP ? sepang.source : data.source;

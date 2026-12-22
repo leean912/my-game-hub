@@ -8,8 +8,9 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
-    "test": "node scripts/smoke-test.ts",
-    "build-map": "node scripts/build-map.ts"
+    "test": "node scripts/smoke-test.ts && node scripts/smoke-sepang.ts",
+    "build-map": "node scripts/build-map.ts",
+    "build-sepang": "node scripts/build-sepang.ts"
   },
   "dependencies": {
     "lil-gui": "^0.21.0",

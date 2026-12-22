@@ -1,7 +1,13 @@
-// The three races up Genting: the same road, more traffic each time. Tune
-// them here. All in the day; the first two may get a passing shower, the last
-// one ("Evil") is in the clouds: thick mist the higher you go, and everyone
-// drives with their headlights on.
+import { MAP_ID, type MapId } from '../route/current.ts';
+
+// The three races on each map. Tune them here.
+//
+// Up Genting: the same road, more traffic each time. All in the day; the first
+// two may get a passing shower, the last one ("Evil") is in the clouds: thick
+// mist the higher you go, and everyone drives with their headlights on.
+//
+// Round Sepang: no traffic, just the eight of you and the laps, the rivals
+// sharper each time. The last one is run in the afternoon thunderstorm.
 
 export interface LevelDef {
   id: string;
@@ -35,9 +41,14 @@ export interface LevelDef {
   hiddenTraffic: [number, number];
   /** Seconds between drivers just ahead of you deciding they want your lane. */
   signalEvery: number;
+  /** Round a circuit: how many laps, and the sky it's run under (storm overrides). */
+  laps?: number;
+  sky?: 'noon' | 'afternoon';
+  /** Pouring from the grid to the flag, under a black sky with lightning (lights on). */
+  storm?: boolean;
 }
 
-export const LEVELS: LevelDef[] = [
+const GENTING: LevelDef[] = [
   {
     id: 'pagi',
     name: 'Pagi Isnin',
@@ -105,3 +116,49 @@ export const LEVELS: LevelDef[] = [
     signalEvery: 11,
   },
 ];
+
+/** A circuit race: no traffic at all. */
+const track = (d: Pick<LevelDef, 'id' | 'name' | 'subtitle' | 'blurb' | 'laps' | 'sky' | 'storm' | 'rainChance' | 'rivalSkill' | 'rivalAggro'>): LevelDef => ({
+  density: 0, lorries: 0, buses: 0, bikes: 0, carKmh: [0, 0], fastLaneKmh: 0, aggression: 0, noSignal: 0,
+  hoggerEvery: 1e9, sportsEvery: 1e9, fog: 0, hiddenTraffic: [0, 0], signalEvery: 1e9, ...d,
+});
+
+const SEPANG: LevelDef[] = [
+  track({
+    id: 'sepang-latihan',
+    name: 'Latihan',
+    subtitle: 'Practice day',
+    blurb: 'Two laps under the noon sun. Quick rivals, but they\'re still feeling out the kerbs. A shower might blow through.',
+    laps: 2,
+    sky: 'noon',
+    rainChance: 0.25,
+    rivalSkill: [0.8, 0.88],
+    rivalAggro: [0.2, 0.5],
+  }),
+  track({
+    id: 'sepang-lumba',
+    name: 'Hari Lumba',
+    subtitle: 'Race day',
+    blurb: 'Three laps with the stands packed. They brake late, lean on you and shut the door, and the sky may open halfway round.',
+    laps: 3,
+    sky: 'afternoon',
+    rainChance: 0.55,
+    rivalSkill: [0.87, 0.94],
+    rivalAggro: [0.45, 0.8],
+  }),
+  track({
+    id: 'sepang-evil',
+    name: 'Evil',
+    subtitle: 'Ribut petang',
+    blurb: 'The afternoon thunderstorm: three laps in pouring rain and lightning, gravel traps waiting, and rivals who race as if it\'s dry.',
+    laps: 3,
+    storm: true,
+    rainChance: 1,
+    rivalSkill: [0.91, 0.98],
+    rivalAggro: [0.65, 1],
+  }),
+];
+
+export const LEVELS_OF: Record<MapId, LevelDef[]> = { genting: GENTING, sepang: SEPANG };
+/** The races on the map being played. */
+export const LEVELS = LEVELS_OF[MAP_ID];

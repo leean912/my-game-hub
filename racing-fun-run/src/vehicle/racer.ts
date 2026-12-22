@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { clamp, damp, lerp } from '../core/math.ts';
-import { frameAt, laneX, worldAt, type Frame } from '../route/route.ts';
+import { LOOP, frameAt, laneX, surfaceAt, trackAt, wallsAt, worldAt, type Frame, type Surface } from '../route/route.ts';
 import { buildBikeRig, poseRider, type BikeRig } from './bikeMesh.ts';
 import { buildCarMeshFast, setLights, type CarMesh, type RiderLook } from './carMesh.ts';
 import { SPORTS } from './carTypes.ts';
@@ -16,7 +16,9 @@ import { VEHICLES, type VehicleSpec } from './vehicles.ts';
 // run straight on into the rail. The keys are on/off, so the steering eases in.
 //
 // Hills matter: climbing slows you, going down speeds you up (gravity along the
-// slope), and the bends limit how fast you can go (your grip).
+// slope), and the bends limit how fast you can go (your grip). So does what's
+// under the wheels: round the circuit, run wide onto the grass or into the
+// gravel and you lose grip and speed (surfaceAt).
 //
 // Hold Space to drift, on either: the back steps out (the bike's rear wheel
 // locked and sliding, the car on the handbrake) and it turns much tighter, for
@@ -47,12 +49,23 @@ export const tuning = {
   downTime: 2.6,
 };
 
+/** What each surface does: share of your turning and braking grip, and drag (m/s², plus more the faster you go). */
+export const UNDERFOOT: Record<Surface, { turn: number; brake: number; drag: number; perSpeed: number }> = {
+  road: { turn: 1, brake: 1, drag: 0, perSpeed: 0 },
+  kerb: { turn: 0.94, brake: 0.95, drag: 0.15, perSpeed: 0 },
+  paved: { turn: 0.9, brake: 0.95, drag: 0.35, perSpeed: 0 },
+  grass: { turn: 0.55, brake: 0.45, drag: 2.5, perSpeed: 0.03 },
+  gravel: { turn: 0.45, brake: 0.55, drag: 1.5, perSpeed: 0.55 },
+};
+
 /** A crashed bike slides on in a straight line, so bends carry it wide. */
 const CRASH_DRIFT = 0.12;
 const LEAN_LOOK = 0.75;
 const LEAN_RATE = 6;
 /** The furthest you can point away from the road's direction (rad). */
 const HEADING_MAX = 0.75;
+/** How quickly the turn from a knock is shown (1/s: most of it within a fifth of a second). */
+const KNOCK_EASE = 10;
 
 interface Crash {
   rs: number; rx: number; ry: number; vs: number; vxr: number; vy: number;
@@ -61,6 +74,8 @@ interface Crash {
   /** A car spinning: yaw rate (rad/s). */
   yawV: number;
 }
+
+const EDGES = { left: 0, right: 0 };
 
 export class Racer {
   spec: VehicleSpec;
@@ -80,6 +95,11 @@ export class Racer {
   yaw = 0;
   /** The car's tail out (rad, visual): drifting. */
   slip = 0;
+  /** The same as it's drawn this frame (between physics steps). */
+  drawnSlip = 0;
+  /** A turn a knock has given you that isn't drawn yet (rad): see `set vx`. */
+  private knockTurn = 0;
+  private riderBox = new THREE.Box3();
   balance = 100;
   wobble = 0;
   private wobbleT = 0;
@@ -91,6 +111,8 @@ export class Racer {
   downT = 0;
   invuln = 0;
   grip = 1;
+  /** What's under the wheels. */
+  surface: Surface = 'road';
   headYaw = 0;
   private sinceJolt = 9;
   private steerIn = 0;
@@ -152,12 +174,13 @@ export class Racer {
     this.x = x;
     this.v = v;
     this.psi = this.omega = this.steerIn = this.slideVx = 0;
-    this.lean = this.yaw = this.slip = 0;
+    this.lean = this.yaw = this.slip = this.knockTurn = 0;
     this.balance = 100;
     this.wobble = 0;
     this.state = 'riding';
     this.crash = null;
     this.drifting = false;
+    this.surface = surfaceAt(s, x);
     if (this.rig) {
       if (this.rig.rider.parent !== this.rig.lean) this.rig.lean.add(this.rig.rider);
       this.rig.rider.position.set(0, 0, 0);
@@ -168,16 +191,21 @@ export class Racer {
 
   /** Sideways speed across the road (m/s, + = left). */
   get vx() { return this.state === 'down' ? this.slideVx : this.v * Math.sin(this.psi); }
-  /** Knocked sideways (a bump, a scrape along the rail): it ends up pointing that way. */
+  /**
+   * Knocked sideways (a bump, a scrape along the rail): it ends up pointing that way. It goes that way at
+   * once, but is seen to turn over a moment: otherwise the car, and the camera behind it, jump.
+   */
   set vx(val: number) {
-    if (this.state === 'down') this.slideVx = val;
-    else this.psi = Math.asin(clamp(val / Math.max(this.v, 2), -HEADING_MAX, HEADING_MAX));
+    if (this.state === 'down') { this.slideVx = val; return; }
+    const was = this.psi;
+    this.psi = Math.asin(clamp(val / Math.max(this.v, 2), -HEADING_MAX, HEADING_MAX));
+    this.knockTurn += was - this.psi;
   }
 
   /** The fastest you can turn right now (rad/s): sharp at walking pace, limited by grip at speed. */
   turnMax() {
     const sp = this.spec;
-    const g = sp.turnG * (0.55 + 0.45 * this.grip);
+    const g = sp.turnG * (0.55 + 0.45 * this.grip) * UNDERFOOT[this.surface].turn;
     let rate = sp.turnRate;
     if (sp.minRadius > 0) rate = Math.min(rate, this.v / sp.minRadius);
     let t = Math.min(rate, g / Math.max(this.v, 0.5)) * clamp(this.v / 2, 0, 1);
@@ -236,6 +264,8 @@ export class Racer {
     this.invuln = Math.max(0, this.invuln - dt);
     this.sinceJolt += dt;
     this.drifting = c.drift && this.v > (this.drifting ? 2.5 : 4);
+    this.surface = surfaceAt(this.s, this.x);
+    const under = UNDERFOOT[this.surface];
 
     // Along the road: engine, brakes, drag, and the hill.
     const vtop = this.topSpeed * 1.02;
@@ -244,10 +274,11 @@ export class Racer {
     this.braking = c.brake > 0;
     // (In a drift the throttle only half drives: it keeps the slide going rather than the speed.)
     if (c.throttle > 0 && this.v < vtop) a += spec.accel * c.throttle * (1 - (this.v / vtop) ** 2) * (this.drifting ? 0.4 : 1);
-    if (c.brake > 0) a -= spec.brake * c.brake * (0.75 + 0.25 * this.grip);
+    if (c.brake > 0) a -= spec.brake * c.brake * (0.75 + 0.25 * this.grip) * under.brake;
     if (!c.throttle && !c.brake) a -= 0.5 + this.v * 0.012; // engine braking
     if (this.drifting) a -= tuning.driftDrag * (0.6 + 0.4 * Math.min(1, Math.abs(this.steerIn) * 1.5));
     a -= 0.12 + this.v * this.v * 0.00012; // drag
+    a -= Math.min(9, under.drag + under.perSpeed * this.v); // grass, gravel
     a -= 9.81 * f.grade;
     this.v = Math.max(0, this.v + a * dt);
 
@@ -255,7 +286,13 @@ export class Racer {
     const ramp = c.steer === 0 || c.steer * this.steerIn < 0 ? tuning.steerRamp * 2 : tuning.steerRamp;
     this.steerIn += clamp(c.steer - this.steerIn, -ramp * dt, ramp * dt);
     this.omega = this.steerIn * this.turnMax();
-    const sDot = (this.v * Math.cos(this.psi)) / (1 - f.k * this.x);
+    // Round the circuit, cutting across the grass inside a bend gets you no further than the kerb would.
+    let xs = this.x;
+    if (LOOP && f.k * xs > 0 && (this.surface === 'grass' || this.surface === 'gravel')) {
+      const t = trackAt(this.s, EDGES);
+      xs = clamp(xs, t.right - 1, t.left + 1);
+    }
+    const sDot = (this.v * Math.cos(this.psi)) / Math.max(0.2, 1 - f.k * xs);
     this.psi = clamp(this.psi + (this.omega - f.k * sDot) * dt, -HEADING_MAX, HEADING_MAX);
     this.wobbleT += dt;
     this.x += (this.v * Math.sin(this.psi) + Math.sin(this.wobbleT * 9.5) * this.wobble * 0.35) * dt;
@@ -269,7 +306,13 @@ export class Racer {
     const slipMax = this.isBike ? 0.45 : 0.6;
     const slipTarget = this.drifting ? clamp(this.omega * (this.isBike ? 0.4 : 0.55), -slipMax, slipMax) : clamp(this.omega * 0.04, -0.05, 0.05);
     this.slip = damp(this.slip, slipTarget, this.drifting ? 5 : 3, dt);
-    this.yaw = this.psi;
+    this.knockTurn = damp(this.knockTurn, 0, KNOCK_EASE, dt);
+    this.yaw = this.psi + this.knockTurn;
+
+    // A rumble over the kerbs; a bike in the gravel at speed gets thrown about.
+    if (this.v > 6 && this.surface === 'kerb') this.wobble = Math.max(this.wobble, 0.1);
+    if (this.v > 6 && this.surface === 'grass') this.wobble = Math.max(this.wobble, 0.18);
+    if (this.v > 20 && this.surface === 'gravel') this.jolt(30 * dt);
 
     if (this.sinceJolt > 0.4) this.balance = Math.min(100, this.balance + tuning.balanceRecover * (0.6 + 0.4 * this.grip) * dt);
     this.wobble *= Math.exp(-(this.balance < 30 ? 0.8 : 1.8) * dt);
@@ -280,6 +323,12 @@ export class Racer {
   private updateCrash(dt: number, k: number) {
     const cr = this.crash!;
     this.downT += dt;
+    // Round the circuit, a slide stops at the barrier.
+    if (LOOP) {
+      const w = wallsAt(this.s, EDGES), hw = this.spec.width / 2;
+      this.x = clamp(this.x, w.right + hw, w.left - hw);
+      cr.rx = clamp(cr.rx, w.right + 0.3, w.left - 0.3);
+    }
     if (!this.isBike) {
       // The car spins and slides to a stop.
       this.v = Math.max(0, this.v - 9 * dt);
@@ -323,30 +372,39 @@ export class Racer {
     const f = frameAt(s, this.frame);
     const p = worldAt(s, x, this.p);
     const yaw = lerp(this.prev.yaw, this.yaw, alpha);
+    this.drawnSlip = lerp(this.prev.slip, this.slip, alpha);
     this.root.position.set(p.x, p.y, p.z);
-    const spin = (this.s / 0.32) % (Math.PI * 2);
+    const spin = (this.s / (this.rig?.wheelR ?? 0.32)) % (Math.PI * 2);
     if (this.rig) {
       const r = this.rig;
-      r.root.rotation.set(-Math.atan(f.grade), f.h + yaw + (this.state === 'riding' ? lerp(this.prev.slip, this.slip, alpha) : 0), 0, 'YXZ');
+      r.root.rotation.set(-Math.atan(f.grade), f.h + yaw + (this.state === 'riding' ? this.drawnSlip : 0), 0, 'YXZ');
       r.lean.rotation.z = -lerp(this.prev.lean, this.lean, alpha);
       for (const w of r.wheels) w.rotation.x = spin;
       r.fork.rotation.y = this.state === 'riding' ? clamp((1.3 * this.omega) / Math.max(this.v, 2), -0.4, 0.4) : 0;
-      r.headLamp.emissiveIntensity = lightsOn ? 3 : 0.6;
-      r.tailLamp.emissiveIntensity = this.braking ? 2.2 : lightsOn ? 0.9 : 0.5;
+      // Headlight on by day too, the tail lamp brighter when braking.
+      r.mat.lamps(lightsOn ? 2.4 : 1.3, this.braking ? (lightsOn ? 1.5 : 1.15) : lightsOn ? 0.7 : 0.2, 0, 0, 0);
       if (this.state === 'riding') {
-        poseRider(r, 0.57, 0, 0, this.headYaw);
+        // Down over the tank, tucking in further out of the wind as you go faster.
+        poseRider(r, 0.84 + 0.16 * clamp((this.v - 16) / 26, 0, 1), 0, 0, this.headYaw);
         r.root.visible = this.invuln <= 0 || Math.floor(time * 10) % 2 === 0;
       } else if (this.crash) {
         r.root.visible = true;
         const cr = this.crash;
         const ds = cr.rs - this.s, dx = cr.rx - this.x;
-        r.rider.position.set(dx * Math.cos(this.yaw) - ds * Math.sin(this.yaw), cr.ry - r.seat.y, ds * Math.cos(this.yaw) + dx * Math.sin(this.yaw));
+        poseRider(r, 0.6, 0, 0, 0, 0, false);
+        // Tumble about the hips: the rider's own origin is down on the road, and turning about that swings the
+        // body under it.
         r.rider.rotation.copy(cr.rot);
-        poseRider(r, 0.6, 0, 0, 0);
+        r.rider.position.copy(r.seat).applyEuler(r.rider.rotation).negate().add(r.seat);
+        r.rider.position.x += dx * Math.cos(this.yaw) - ds * Math.sin(this.yaw);
+        r.rider.position.y += cr.ry - r.seat.y;
+        r.rider.position.z += ds * Math.cos(this.yaw) + dx * Math.sin(this.yaw);
+        // However they land, no part of them goes under the road.
+        r.rider.updateWorldMatrix(true, false);
+        r.rider.position.y += Math.max(0, worldAt(cr.rs, cr.rx).y - this.riderBox.setFromObject(r.rider, true).min.y);
       }
     } else if (this.car) {
-      const slip = lerp(this.prev.slip, this.slip, alpha);
-      this.car.root.rotation.set(-Math.atan(f.grade), f.h + yaw + slip, lerp(this.prev.lean, this.lean, alpha), 'YXZ');
+      this.car.root.rotation.set(-Math.atan(f.grade), f.h + yaw + this.drawnSlip, lerp(this.prev.lean, this.lean, alpha), 'YXZ');
       const steer = this.state === 'riding' ? clamp((this.spec.minRadius * this.omega) / Math.max(this.v, 2) * 2, -0.5, 0.5) : 0;
       this.car.wheels.forEach((w, i) => {
         (w.children[0] as THREE.Object3D).rotation.x = spin;

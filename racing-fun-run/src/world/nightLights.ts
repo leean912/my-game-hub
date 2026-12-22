@@ -86,7 +86,6 @@ export class NightLights {
   private tails: LampLayer;
   private pools: THREE.InstancedMesh;
   private nPools = 0;
-  private bikeSpots: LampSpots = { head: [new THREE.Vector3()], tail: [new THREE.Vector3()] };
   private fwd = new THREE.Vector3();
   private to = new THREE.Vector3();
   private p = new THREE.Vector3();
@@ -128,12 +127,8 @@ export class NightLights {
       for (const o of traffic.oncoming) if (o.mesh.visible) this.vehicle(cam, o.mesh, this.spots(o.type), false, o.type);
       racers.forEach((r, i) => {
         if (r.state !== 'riding' || !r.root.visible) return;
-        if (r.rig) {
-          const wb = r.rig.fork.position.z;
-          this.bikeSpots.head[0].set(0, 0.88, wb + 0.12);
-          this.bikeSpots.tail[0].set(0, 0.78, -wb - 0.26);
-          this.vehicle(cam, r.root, this.bikeSpots, r.braking, i === 0 ? null : BIKE_TYPE);
-        } else this.vehicle(cam, r.root, gt3LampSpots() ?? lampSpots(SPORTS), r.braking, i === 0 ? null : SPORTS);
+        if (r.rig) this.vehicle(cam, r.root, r.rig.spots, r.braking, i === 0 ? null : BIKE_TYPE);
+        else this.vehicle(cam, r.root, gt3LampSpots() ?? lampSpots(SPORTS), r.braking, i === 0 ? null : SPORTS);
       });
     }
     this.heads.commit();

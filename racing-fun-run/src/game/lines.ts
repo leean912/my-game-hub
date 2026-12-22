@@ -53,6 +53,17 @@ export const RIVAL_SHOUT_BACK = ['Cakap banyak!', 'Diam la!', 'Jumpa kat atas la
 /** At the top, having beaten you. */
 export const RIVAL_WIN_LINES = ['Juara Genting!', 'Teh tarik kau belanja!'];
 
+// ---- round Sepang, instead of the lines about Genting and its climb
+
+export const PLAYER_SEPANG_SHOUT_LINES = [
+  'Tepi la, lembab!', 'Jumpa kat podium!', 'Bawak macam makcik!', 'Kau ingat ni jalan kampung ke?', 'Brek la bang!',
+  'Tengok belakang!', 'Woi, laju sikit!', 'Lesen beli kat pasar malam ke?', 'Bye bye!',
+];
+export const PLAYER_SEPANG_PASS_LINES = ['Jumpa kat podium!', 'Bye!', 'Lambat!', 'Makan asap!'];
+export const RIVAL_SEPANG_START_LINES = ['Jumpa kat garisan penamat!', 'Siapa kalah belanja teh tarik!', 'Jangan menangis nanti!', 'Sepang hari ni kita punya!', 'Ready? Pecut!'];
+export const RIVAL_SEPANG_SHOUT_BACK = ['Cakap banyak!', 'Diam la!', 'Jumpa kat podium la!', 'Tengok siapa menang!'];
+export const RIVAL_SEPANG_WIN_LINES = ['Juara Sepang!', 'Teh tarik kau belanja!'];
+
 // ---- the traffic
 
 /** You flashed and honked them out of a lane change. */

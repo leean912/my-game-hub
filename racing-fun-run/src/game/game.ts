@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { chance, clamp, pick, rand, shuffle } from '../core/math.ts';
 import {
-  FINISH_S, RACE_LEN, START_S, UP, X_LEFT, X_LEFT_LINE, X_RIGHT, frameAt, laneOf, laneX, worldAt,
+  FINISH_S, GRID, LAP, LOOP, START_S, UP, X_LEFT, X_LEFT_LINE, frameAt, gapAlong, idealX, laneOf, laneX, trackAt, wallsAt, worldAt,
 } from '../route/route.ts';
 import { Racer, tuning, NO_CONTROLS, type RaceControls } from '../vehicle/racer.ts';
 import { VEHICLES, type VehicleSpec } from '../vehicle/vehicles.ts';
@@ -13,12 +13,15 @@ import {
   CANCEL_LINES, CUT_IN_LINES, GO_RIGHT_LINES, HOGGER_LINES, PLAYER_CRASH_LINES, PLAYER_ESCAPE_LINES, PLAYER_PASS_LINES, PLAYER_SHOUT_LINES,
   RAGE_LINES, RIVAL_BUMPED_LINES, RIVAL_BUMP_LINES, RIVAL_CRASH_LINES, RIVAL_PASSED_LINES, RIVAL_PASS_LINES, RIVAL_SHOUT_BACK,
   RIVAL_START_LINES, RIVAL_WIN_LINES, SCRAPED_LINES, SHOUT_BACK_LINES, SHOUT_BACK_MEEK, TALK,
+  PLAYER_SEPANG_PASS_LINES, PLAYER_SEPANG_SHOUT_LINES, RIVAL_SEPANG_SHOUT_BACK, RIVAL_SEPANG_START_LINES, RIVAL_SEPANG_WIN_LINES,
 } from './lines.ts';
 
-// The race: eight of you (you and seven rivals on the same machine) from the
-// Karak Highway ramp at Genting Sempah to the top at Resorts World, 18.7 km of
-// the real road, through the traffic. First to the top wins. Crashing costs
-// you time (a bike throws you off; a car spins), never the race.
+// The race: eight of you (you and seven rivals on the same machine). Up
+// Genting, from the Karak Highway ramp at Genting Sempah to the top at Resorts
+// World, 18.7 km of the real road, through the traffic: first to the top wins.
+// Round Sepang, a few laps with no traffic: first over the line after the last
+// one wins. Crashing costs you time (a bike throws you off; a car spins), never
+// the race.
 
 export type GameState = 'menu' | 'countdown' | 'playing' | 'paused' | 'result';
 export type PopupKind = 'good' | 'bad' | 'info' | 'warn';
@@ -75,6 +78,9 @@ export function fmtTime(t: number, tenths = false) {
 }
 export const ordinal = (n: number) => `${n}${n === 1 ? 'st' : n === 2 ? 'nd' : n === 3 ? 'rd' : 'th'}`;
 
+/** How hard a knock shakes the camera, from how fast the two met (m/s): a touch or a rub is only heard. */
+const felt = (speed: number) => clamp((speed - 2.5) / 8, 0, 0.7);
+
 /** The rivals: nicknames, voices, colours (bike, car) and what they wear. */
 const RIVALS: { name: string; voice: Talker['voice']; bike: number; car: number; look: RiderLook }[] = [
   { name: 'Mat Lajak', voice: 'm1', bike: 0x1f6fd1, car: 0xd81f26, look: { skin: 0x9c6a43, shirt: 0x202226, pants: 0x1f2a44, helmet: 0x1f6fd1 } },
@@ -87,8 +93,14 @@ const RIVALS: { name: string; voice: Talker['voice']; bike: number; car: number;
 ];
 const PLAYER_LOOK: RiderLook = { skin: 0xc68a5e, shirt: 0x202226, pants: 0x1f2a44, helmet: 0xf2c400 };
 
-/** Where everyone lines up: two abreast, you near the back. */
+/** Where everyone lines up: two abreast, you near the back (on the circuit, staggered, as painted: route.ts GRID). */
 const GRID_YOU = 6;
+const GRID_X = LOOP ? [GRID.x, -GRID.x] : [laneX(0), laneX(1)];
+
+/** What gets said on this map. */
+const SAY = LOOP
+  ? { shout: PLAYER_SEPANG_SHOUT_LINES, pass: PLAYER_SEPANG_PASS_LINES, start: RIVAL_SEPANG_START_LINES, shoutBack: RIVAL_SEPANG_SHOUT_BACK, win: RIVAL_SEPANG_WIN_LINES }
+  : { shout: PLAYER_SHOUT_LINES, pass: PLAYER_PASS_LINES, start: RIVAL_START_LINES, shoutBack: RIVAL_SHOUT_BACK, win: RIVAL_WIN_LINES };
 
 interface Shower { t0: number; t1: number; amt: number }
 
@@ -122,6 +134,15 @@ export class Game {
   /** Tests: you flash traffic out of your way automatically, like the rivals. */
   autoFlash = false;
   stats = { crashes: 0, topKmh: 0, overtakes: 0, bumps: 0 };
+  /** Round the circuit: the lap you're on, when it started (race time), your last and best lap (s, 0 = none yet). */
+  lap = 1;
+  lastLap = 0;
+  bestLap = 0;
+  private lapStart = 0;
+  /** The lap you're on, so far (s). */
+  get lapTime() { return this.elapsed - this.lapStart; }
+  private gravelAnnounced = false;
+  private edge = { left: 0, right: 0 };
   private showers: Shower[] = [];
   private playerBubble: { text: string; life: number } | null = null;
   private rivalBubbles = new Map<number, { text: string; life: number; kind: 'angry' | 'sorry' }>();
@@ -166,6 +187,13 @@ export class Game {
     });
   }
 
+  /** How many laps (1 on a road). */
+  get laps() { return LOOP ? this.level.laps ?? 1 : 1; }
+  /** Where the race ends (s): the road's finish line, or the circuit's after the last lap. */
+  get finishS() { return LOOP ? START_S + this.laps * LAP : FINISH_S; }
+  /** How far the race is (m). */
+  get raceLen() { return this.finishS - START_S; }
+
   /** Rain at race time t (0..1). */
   rainAt(t: number) {
     let r = 0;
@@ -198,7 +226,7 @@ export class Game {
     let k = 0;
     for (let slot = 0; slot < 8; slot++) {
       const row = Math.floor(slot / 2), col = slot % 2;
-      const s = START_S - 3 - row * gap, x = col ? laneX(1) : laneX(0);
+      const s = LOOP ? START_S - GRID.first - slot * GRID.step : START_S - 3 - row * gap, x = GRID_X[col];
       if (slot === GRID_YOU) {
         this.player.placeAt(s, x, 0);
         continue;
@@ -228,27 +256,33 @@ export class Game {
     this.rainAnnounced = this.fogAnnounced = false;
     // Showers: maybe one some time in the race, rarely two.
     this.showers = [];
-    if (chance(L.rainChance)) {
+    if (L.storm) this.showers.push({ t0: -60, t1: 1e9, amt: 1 });
+    else if (chance(L.rainChance)) {
       const t0 = rand(40, 380);
       this.showers.push({ t0, t1: t0 + rand(55, 120), amt: rand(0.6, 1) });
       if (chance(L.rainChance * 0.35)) { const t2 = t0 + rand(260, 420); this.showers.push({ t0: t2, t1: t2 + rand(40, 90), amt: rand(0.5, 0.9) }); }
     }
-    this.rain = 0;
+    this.rain = L.storm ? 1 : 0;
     this.fog = this.fogAt(this.player.s, 0);
-    this.lightsOn = this.fog > 0.5;
+    this.lightsOn = this.fog > 0.5 || !!L.storm;
+    this.lap = 1;
+    this.lapStart = this.lastLap = this.bestLap = 0;
+    this.gravelAnnounced = false;
     this.traffic.densityScale = spec.kind === 'car' ? 0.75 : 1;
     this.traffic.reset(this.level, this.riderObstacles());
     this.place = this.computePlaces();
     this.setState(play ? 'countdown' : 'menu');
     this.countdown = 3.2;
-    if (play) this.later(1.2, () => { const r = pick(this.rivals); this.rivalSay(r, pick(RIVAL_START_LINES), 'angry', true); });
+    if (play) this.later(1.2, () => { const r = pick(this.rivals); this.rivalSay(r, pick(SAY.start), 'angry', true); });
   }
 
   /** Move everyone along (debug, tests): the rivals keep their gaps to you; traffic is laid out afresh. */
   jumpTo(s: number, x: number, v: number) {
     const ds = s - this.player.s;
     this.player.placeAt(s, x, v);
-    for (const r of this.rivals) r.placeAt(Math.min(FINISH_S - 5, r.s + ds), r.x, v);
+    for (const r of this.rivals) r.placeAt(Math.min(this.finishS - 5, r.s + ds), r.x, v);
+    // (Jumping round the circuit: the lap you're on, without counting it as done.)
+    if (LOOP) this.lap = clamp(Math.floor((s - START_S) / LAP) + 1, 1, this.laps);
     this.traffic.reset(this.level, this.riderObstacles());
   }
 
@@ -296,7 +330,7 @@ export class Game {
     // Weather.
     this.rain += (this.rainAt(this.elapsed) - this.rain) * Math.min(1, dt * 0.8);
     this.fog += (this.fogAt(p.s, this.elapsed) - this.fog) * Math.min(1, dt * 0.5);
-    this.lightsOn = this.fog > 0.6;
+    this.lightsOn = this.fog > 0.6 || !!this.level.storm;
     this.traffic.lights = this.lightsOn;
     this.traffic.weather = (1 - this.rain * 0.12) * (1 - this.fog * 0.15);
     if (racing && this.rain > 0.3 && !this.rainAnnounced) { this.rainAnnounced = true; this.events.popup('Hujan! Rain: the road\'s slippery', 'warn', true); }
@@ -307,12 +341,13 @@ export class Game {
     // You.
     p.grip = grip;
     p.update(dt, racing && p.finishT < 0 ? controls : this.coastControls(p));
+    if (racing) this.underfoot(dt);
     this.flashT = Math.max(0, this.flashT - dt);
     // The rivals.
     for (let i = 0; i < this.rivals.length; i++) {
       const r = this.rivals[i];
       r.grip = grip;
-      const c = racing ? this.ais[i].controls(dt, { racers: this.racers, player: p, cars: this.traffic.cars, trafficNear: this.trafficNear, hiddenTraffic: this.level.hiddenTraffic[this.spec.kind === 'bike' ? 0 : 1], time: this.time }, this.ctrl) : NO_CONTROLS;
+      const c = racing ? this.ais[i].controls(dt, { racers: this.racers, player: p, cars: this.traffic.cars, trafficNear: this.trafficNear, hiddenTraffic: this.level.hiddenTraffic[this.spec.kind === 'bike' ? 0 : 1], time: this.time, finishS: this.finishS }, this.ctrl) : NO_CONTROLS;
       r.update(dt, c);
     }
 
@@ -323,8 +358,9 @@ export class Game {
           if (r.state === 'riding' && !(r === p && this.godMode)) for (const c of this.traffic.cars) { this.contact(r, c); if (r.state !== 'riding') break; }
           if (r.isBike && r.balance <= 0) this.crash(r, 'Hilang imbangan! Lost your balance');
         } else if (r.downT > tuning.downTime) this.getUp(r);
-        if (r.finishT < 0 && r.s >= FINISH_S && r.state === 'riding') this.crossLine(r);
+        if (r.finishT < 0 && r.s >= this.finishS && r.state === 'riding') this.crossLine(r);
       }
+      if (LOOP && p.finishT < 0) this.countLaps();
       this.racerContacts();
       this.overtakes();
       // The rivals flash whatever is dawdling in front of them (in the right lane it moves over; in the left lane they go round).
@@ -356,6 +392,36 @@ export class Game {
     }
   }
 
+  /** Round the circuit: a new lap, and its time. */
+  private countLaps() {
+    const lap = Math.min(this.laps, Math.floor((this.player.s - START_S) / LAP) + 1);
+    if (lap <= this.lap) return;
+    const t = this.lapDone();
+    this.lap = lap;
+    this.events.popup(lap === this.laps ? `Lap terakhir! ${fmtTime(t, true)}` : `Lap ${lap}/${this.laps} · ${fmtTime(t, true)}`, 'info', true);
+    this.events.sound('place', 1);
+  }
+
+  /** The lap just ended: its time (kept as your last, and best if it is). */
+  private lapDone() {
+    const t = this.elapsed - this.lapStart;
+    this.lapStart = this.elapsed;
+    this.lastLap = t;
+    if (!this.bestLap || t < this.bestLap) this.bestLap = t;
+    return t;
+  }
+
+  /** Round the circuit: grass and gravel crunch under you (and the first time, say what gravel does). */
+  private underfoot(dt: number) {
+    const p = this.player;
+    if (p.state !== 'riding' || p.v < 8 || (p.surface !== 'gravel' && p.surface !== 'grass')) return;
+    if (Math.floor(this.time * 3) !== Math.floor((this.time - dt) * 3)) this.events.sound('scrape', p.surface === 'gravel' ? 0.35 : 0.25);
+    if (p.surface === 'gravel' && !this.gravelAnnounced) {
+      this.gravelAnnounced = true;
+      this.events.popup('Kerikil! The gravel drags you to a crawl', 'warn');
+    }
+  }
+
   /** A racer catching a car in its path flashes it (in the right lane it moves over to the left, when it can). */
   private flashAheadOf(r: Racer) {
     for (const c of this.traffic.cars) {
@@ -378,8 +444,12 @@ export class Game {
     const c = this.ctrl;
     c.throttle = 0; c.drift = false;
     c.brake = r.v > 3 ? 0.5 : 0;
-    // Keep it straight.
-    c.steer = clamp(-r.psi * 3 + (laneX(0) - r.x) * 0.15, -1, 1);
+    // Keep it straight (round the circuit: keep to the racing line, round the bends after the flag).
+    if (!LOOP) c.steer = clamp(-r.psi * 3 + (laneX(0) - r.x) * 0.15, -1, 1);
+    else {
+      const omega = frameAt(r.s).k * r.v + 2.6 * (Math.atan2(idealX(r.s + 15) - r.x, 15) - r.psi);
+      c.steer = clamp(omega / Math.max(0.05, r.turnMax()), -1, 1);
+    }
     return c;
   }
 
@@ -406,31 +476,36 @@ export class Game {
     r.finishT = this.elapsed;
     this.computePlaces();
     if (r === this.player) {
+      if (LOOP) this.lapDone();
       this.finishedAt = this.elapsed;
       this.events.sound(r.place <= 3 ? 'success' : 'fail');
       this.events.popup(r.place === 1 ? 'MENANG! You won!' : `Sampai! ${ordinal(r.place)}`, r.place === 1 ? 'good' : 'info', true);
     } else if (r.place === 1 && this.player.finishT < 0) {
-      this.rivalSay(r, pick(RIVAL_WIN_LINES), 'angry', true);
+      this.rivalSay(r, pick(SAY.win), 'angry', true);
     }
   }
 
   // ------------------------------------------------------------ collisions
 
-  /** The guardrail on the valley side, the kerb and drain along the hillside: scrape along, or hit hard and you're off. */
+  /**
+   * The guardrail on the valley side, the kerb and drain along the hillside (round the circuit, the barriers beyond
+   * the run-off): scrape along, or hit hard and you're off.
+   */
   private edges(r: Racer) {
     const hw = r.spec.width / 2;
-    const lo = X_RIGHT - 0.25 + hw, hi = X_LEFT + 0.25 - hw;
+    const walls = wallsAt(r.s, this.edge);
+    const lo = walls.right + hw, hi = walls.left - hw;
     let side = 0;
     if (r.x < lo) { side = -1; r.x = lo; }
     else if (r.x > hi) { side = 1; r.x = hi; }
     if (!side) return;
     const impact = Math.max(0, side * r.vx);
-    if (r.isBike ? impact > 3.4 : impact > 8.5) { this.crash(r, r.isBike ? 'Cium penghadang! Into the guardrail' : 'Berpusing! Spun off the barrier'); return; }
+    if (r.isBike ? impact > 3.4 : impact > 8.5) { this.crash(r, r.isBike ? `Cium penghadang! Into the ${LOOP ? 'barrier' : 'guardrail'}` : 'Berpusing! Spun off the barrier'); return; }
     r.vx = -side * (impact > 1 ? Math.min(1.2, impact * 0.3) : 0);
     if (impact > 0.6) {
       r.jolt(impact * 9);
       r.v *= r.isBike ? 0.985 : 0.97;
-      if (r === this.player) this.events.sound('scrape', 0.5 + impact * 0.15);
+      if (r === this.player) this.events.sound('scrape', felt(impact));
     }
   }
 
@@ -452,7 +527,7 @@ export class Game {
       c.swerveV -= sideOn * (r.isBike ? 1.2 : 2.4);
       r.jolt(24 + rel * 6);
       if (you) {
-        this.events.sound('scrape', 0.8);
+        this.events.sound('scrape', felt(rel));
         if (!c.isBike && c.talkCd <= 0 && chance(0.6)) this.carSay(c, pick(SCRAPED_LINES), 'angry');
         this.anger(c, 0.3);
       }
@@ -462,14 +537,14 @@ export class Game {
       r.s = c.s - hl - 0.02;
       r.v = Math.max(0, c.v - 1);
       r.jolt(16 + closing * 5);
-      if (you) this.events.sound('thud', 0.6);
+      if (you) this.events.sound('thud', felt(closing));
     } else {
       const closing = c.v - r.v;
       if (closing > (r.isBike ? 5 : 12)) { this.crash(r, 'Kena sondol! Rammed from behind'); return; }
       r.v = c.v + 0.5;
       c.v = Math.max(0, r.v - 1.5);
       r.jolt(18);
-      if (you) this.events.sound('thud', 0.5);
+      if (you) this.events.sound('thud', felt(closing));
     }
   }
 
@@ -482,7 +557,8 @@ export class Game {
       for (let j = i + 1; j < list.length; j++) {
         const b = list[j];
         if (b.state !== 'riding' || b.invuln > 0) continue;
-        const ds = a.s - b.s, dx = a.x - b.x;
+        // (Round the circuit, someone a lap ahead or behind is where they look to be: the short way.)
+        const ds = gapAlong(a.s, b.s), dx = a.x - b.x;
         const hl = (a.spec.length + b.spec.length) / 2, hw = (a.spec.width + b.spec.width) / 2;
         if (Math.abs(ds) >= hl || Math.abs(dx) >= hw) continue;
         const penS = hl - Math.abs(ds), penX = hw - Math.abs(dx);
@@ -506,7 +582,7 @@ export class Game {
           if (a.isBike && rel > 4.6) this.crash(intoB ? b : a, 'Bergeser! Knocked off');
           if (youIn) {
             this.stats.bumps++;
-            this.events.sound('bump', Math.min(1, 0.4 + rel * 0.15));
+            this.events.sound('bump', felt(rel));
             const other = a === this.player ? b : a;
             const youPushed = a === this.player ? intoB : !intoB;
             const ai = this.ais[this.rivals.indexOf(other)];
@@ -517,14 +593,14 @@ export class Game {
           // One into the back of the other.
           const [back, front] = ds < 0 ? [a, b] : [b, a];
           const closing = back.v - front.v;
-          back.s = front.s - hl - 0.02;
+          back.s -= penS + 0.02;
           back.v = Math.max(0, front.v - 0.5);
           front.v += Math.max(0, closing * 0.3);
           if (!fresh) continue;
           back.jolt(12 + closing * 5);
           front.jolt(8 + closing * 4);
           if (back.isBike && closing > 6) this.crash(back, 'Cium bontot! Into the back of a rival');
-          if (youIn) this.events.sound('thud', 0.5);
+          if (youIn) this.events.sound('thud', felt(closing));
         }
       }
     }
@@ -544,7 +620,7 @@ export class Game {
       } else {
         this.stats.overtakes++;
         if (chance(TALK.pass)) this.rivalSay(r, pick(RIVAL_PASSED_LINES), 'angry');
-        else if (chance(0.3)) this.playerSay(pick(PLAYER_PASS_LINES));
+        else if (chance(0.3)) this.playerSay(pick(SAY.pass));
       }
     }
   }
@@ -602,10 +678,10 @@ export class Game {
     if (this.state !== 'playing' || this.player.state !== 'riding' || this.time - this.lastShout < 0.9) return;
     this.lastShout = this.time;
     const p = this.player;
-    this.playerSay(pick(PLAYER_SHOUT_LINES), true);
+    this.playerSay(pick(SAY.shout), true);
     let rival: Racer | null = null, car: Veh | null = null, bd = 16;
     for (const r of this.rivals) {
-      const d = Math.hypot(r.s - p.s, (r.x - p.x) * 1.5);
+      const d = Math.hypot(gapAlong(r.s, p.s), (r.x - p.x) * 1.5);
       if (r.state === 'riding' && d < bd) { bd = d; rival = r; }
     }
     for (const c of this.traffic.cars) {
@@ -614,9 +690,9 @@ export class Game {
     }
     if (rival) {
       const r = rival;
-      p.headYaw = clamp(Math.atan2(r.x - p.x, Math.max(1, r.s - p.s)), -1.2, 1.2);
+      p.headYaw = clamp(Math.atan2(r.x - p.x, Math.max(1, gapAlong(r.s, p.s))), -1.2, 1.2);
       this.ais[this.rivals.indexOf(r)]?.provoke(0.1);
-      this.later(0.8, () => { if (chance(TALK.shoutBack)) this.rivalSay(r, pick(RIVAL_SHOUT_BACK), 'angry'); });
+      this.later(0.8, () => { if (chance(TALK.shoutBack)) this.rivalSay(r, pick(SAY.shoutBack), 'angry'); });
       return;
     }
     if (!car) return;
@@ -709,6 +785,17 @@ export class Game {
   private getUp(r: Racer) {
     // Back where it happened (not where the bike slid to).
     const s = r.crashS;
+    if (LOOP) {
+      // On the track again (not the gravel), on the side you left it, clear of the others.
+      const t = trackAt(s, this.edge), hw = r.spec.width / 2 + 0.4;
+      const home = clamp(r.crashX, t.right + hw, t.left - hw);
+      const clear = (xx: number) => this.racers.every((o) => o === r || o.state !== 'riding' || Math.abs(gapAlong(o.s, s)) > 6 || Math.abs(o.x - xx) > 1.6);
+      const x = [home, home + 2.5, home - 2.5, 0].map((v) => clamp(v, t.right + hw, t.left - hw)).find(clear) ?? home;
+      r.placeAt(s, x, 4);
+      r.invuln = 2;
+      if (r === this.player) this.events.popup('Bangun! Go go go!', 'info');
+      return;
+    }
     const clearAt = (xx: number) =>
       this.traffic.cars.every((c) => Math.abs(c.s - s) > c.len / 2 + 7 || Math.abs(c.x - xx) > (c.w + r.spec.width) / 2 + 0.6) &&
       this.racers.every((o) => o === r || o.state !== 'riding' || Math.abs(o.s - s) > 5 || Math.abs(o.x - xx) > 1.4);
@@ -730,7 +817,7 @@ export class Game {
       let time = r.finishT;
       if (time < 0) {
         const done = Math.max(1, r.s - START_S);
-        time = this.elapsed * (RACE_LEN / done) + rand(0, 4);
+        time = this.elapsed * (this.raceLen / done) + rand(0, 4);
       }
       return { name: r.name, you: r === p, time, finished: r.finishT >= 0, color: r.color };
     }).sort((a, b) => a.time - b.time);
@@ -749,15 +836,16 @@ export class Game {
     this.result = {
       win: place === 1,
       place,
-      title: place === 1 ? 'Raja Genting!' : place <= 3 ? `Podium: ${ordinal(place)}` : `${ordinal(place)} of 8`,
+      title: place === 1 ? (LOOP ? 'Raja Sepang!' : 'Raja Genting!') : place <= 3 ? `Podium: ${ordinal(place)}` : `${ordinal(place)} of 8`,
       reason: place === 1
-        ? `Genting Sempah to the top in ${fmtTime(p.finishT, true)}. Teh tarik's on them.`
+        ? `${LOOP ? `${this.laps} laps of Sepang` : 'Genting Sempah to the top'} in ${fmtTime(p.finishT, true)}. Teh tarik's on them.`
         : `${winner.name} took it in ${fmtTime(winner.time, true)}; you were ${(p.finishT - winner.time).toFixed(1)} s behind.`,
       time: p.finishT,
       stars,
       standings,
       facts: [
         { label: 'Time', value: fmtTime(p.finishT, true) },
+        ...(LOOP ? [{ label: 'Best lap', value: fmtTime(this.bestLap, true) }] : []),
         { label: 'Top speed', value: `${Math.round(this.stats.topKmh)} km/h` },
         { label: p.isBike ? 'Times you fell off' : 'Spins', value: String(this.stats.crashes) },
         { label: 'Rivals overtaken', value: String(this.stats.overtakes) },
@@ -831,9 +919,10 @@ export class Game {
     const near = 420 * Math.max(0.3, Math.exp(-this.fog * 2.6));
     for (const r of this.racers) {
       r.sync(alpha, time, this.lightsOn || (r === this.player && this.flashing));
-      if (r !== this.player && Math.abs(r.s - this.player.s) > near) r.root.visible = false;
+      // Round the circuit the straights run side by side, so it's how far away they are, not how far round.
+      if (r !== this.player && (LOOP ? r.root.position.distanceTo(this.player.root.position) : Math.abs(r.s - this.player.s)) > near) r.root.visible = false;
     }
-    if (this.flashing && this.player.rig) this.player.rig.headLamp.emissiveIntensity = 8;
+    if (this.flashing && this.player.rig) this.player.rig.mat.u.uLampA.value.x = 6;
     this.traffic.sync(alpha, time, this.player.s, near);
   }
 

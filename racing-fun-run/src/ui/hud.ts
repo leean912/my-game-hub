@@ -1,14 +1,18 @@
 import type { Game, GameState, PopupKind } from '../game/game.ts';
 import { fmtTime, ordinal } from '../game/game.ts';
-import { LEVELS } from '../game/levels.ts';
+import { LEVELS, LEVELS_OF } from '../game/levels.ts';
 import { VEHICLES, type VehicleSpec } from '../vehicle/vehicles.ts';
-import { FINISH_S, MAP_SOURCE, PLACES, RACE_LEN, START_S, UP } from '../route/route.ts';
+import { CORNERS, FINISH_S, LAP, LOOP, MAP_SOURCE, PLACES, START_S, UP, outlineOf } from '../route/route.ts';
+import { MAP_ID, type MapId } from '../route/current.ts';
 import { MAPS } from '../game/maps.ts';
 
 // Everything on screen that isn't the 3D world: the map picker, the vehicle
 // picker and the three races, the race HUD (your place, the clock, the order, a strip of the
-// climb with everyone on it, a map of the road, the speedo and altitude),
-// pause, and the results.
+// climb or the laps with everyone on it, a map of the road or circuit, the speedo and the
+// altitude or the next corner), pause, and the results.
+
+/** The words for the map being played. */
+const MAP = MAPS.find((m) => m.id === MAP_ID)!;
 
 export interface HudActions {
   chooseMap(index: number): void;
@@ -26,8 +30,8 @@ const stars = (n: number) => '★'.repeat(n) + '☆'.repeat(3 - n);
 const pips = (n: number) => '●'.repeat(n) + '○'.repeat(5 - n);
 const hex = (c: number) => `#${c.toString(16).padStart(6, '0')}`;
 
-// Best times are Genting's, the only playable map so far. The keys keep the gfr- prefix from when the game was
-// Genting Fun Run, so times saved before the rename carry over.
+// Best times are kept per race (the race ids differ between maps). The keys keep the gfr- prefix from when the
+// game was Genting Fun Run, so times saved before the rename carry over.
 export function bestTime(v: string, level: string) {
   try { return Number(localStorage.getItem(`gfr-best-${v}-${level}`)) || 0; } catch { return 0; }
 }
@@ -37,13 +41,14 @@ export function bestStars(v: string, level: string) {
 
 export type MenuScreen = 'maps' | 'vehicles' | 'levels';
 
-/** The climb, as a profile: [fraction along the race, height] every 50 m. */
-const PROFILE = (() => {
+/** The heights along the whole race (round the circuit, lap after lap), for the strip's profile. */
+function profileOf(finishS: number): [number, number][] {
   const out: [number, number][] = [];
-  for (let s = START_S; s <= FINISH_S; s += 50) out.push([(s - START_S) / RACE_LEN, UP.y[Math.round(s / UP.ds)]]);
+  for (let s = START_S; s <= finishS; s += 50) out.push([(s - START_S) / (finishS - START_S), UP.y[UP.index(s)]]);
   return out;
-})();
-const Y_LO = Math.min(...PROFILE.map((p) => p[1])) - 40, Y_HI = Math.max(...PROFILE.map((p) => p[1])) + 20;
+}
+const Y_ALL = profileOf(FINISH_S).map((p) => p[1]);
+const Y_LO = Math.min(...Y_ALL) - 40, Y_HI = Math.max(...Y_ALL) + 20;
 const profileY = (y: number) => 40 - ((y - Y_LO) / (Y_HI - Y_LO)) * 36;
 
 export class Hud {
@@ -95,8 +100,22 @@ export class Hud {
       };
     }
     for (const el of root.querySelectorAll('.map-source')) el.textContent = MAP_SOURCE;
-    this.buildStrip();
+    this.fillWords();
+    this.buildStrip(FINISH_S, 1);
     this.renderMaps();
+  }
+
+  /** The words that change with the map. */
+  private fillWords() {
+    $(this.vehiclesEl, '.chosen b').textContent = MAP.name;
+    $(this.vehiclesEl, '.tag').textContent = MAP.tagline;
+    $(this.vehiclesEl, '.howto').innerHTML = MAP.howto.map(([head, text]) => `<div><b>${head}</b> ${text}</div>`).join('');
+    $(this.levelsEl, '.tag').textContent = MAP.racesTagline;
+    $(this.pause, '.tag').textContent = MAP.pause;
+    $(this.hud, '.st-from').textContent = LOOP ? 'Start' : 'Genting Sempah';
+    $(this.hud, '.st-to').textContent = LOOP ? '🏁' : 'Resorts World';
+    $(this.hud, '.lap-row').classList.toggle('hidden', !LOOP);
+    if (LOOP) { this.map.width = 190; this.map.height = 150; this.map.style.width = '164px'; this.map.style.height = '130px'; }
   }
 
   showMaps() {
@@ -136,9 +155,10 @@ export class Hud {
       const card = document.createElement('button');
       card.className = m.ready ? 'map-card' : 'map-card soon';
       if (m.ready) {
-        const got = VEHICLES.reduce((n, v) => n + LEVELS.reduce((k, l) => k + bestStars(v.id, l.id), 0), 0);
-        const all = VEHICLES.length * LEVELS.length * 3;
-        const best = VEHICLES.map((v) => bestTime(v.id, LEVELS[0].id)).filter((t) => t > 0);
+        const levels = LEVELS_OF[m.id];
+        const got = VEHICLES.reduce((n, v) => n + levels.reduce((k, l) => k + bestStars(v.id, l.id), 0), 0);
+        const all = VEHICLES.length * levels.length * 3;
+        const best = VEHICLES.map((v) => bestTime(v.id, levels[0].id)).filter((t) => t > 0);
         card.innerHTML = `
           <div class="mc-thumb"></div>
           <div class="mc-body">
@@ -146,9 +166,9 @@ export class Hud {
             <div class="mc-place">📍 ${m.route}</div>
             <div class="mc-blurb">${m.blurb}</div>
             <div class="mc-meta">${m.facts.join(' · ')}</div>
-            <div class="mc-progress"><span>${got}/${all} ★</span><small>${best.length ? `best ${LEVELS[0].name} ⏱ ${fmtTime(Math.min(...best), true)}` : 'not raced yet'}</small></div>
+            <div class="mc-progress"><span>${got}/${all} ★</span><small>${best.length ? `best ${levels[0].name} ⏱ ${fmtTime(Math.min(...best), true)}` : 'not raced yet'}</small></div>
           </div>`;
-        $(card, '.mc-thumb').appendChild(routeThumb(132));
+        $(card, '.mc-thumb').appendChild(routeThumb(132, m.id));
         card.onclick = () => this.actions.chooseMap(i);
       } else {
         card.disabled = true;
@@ -175,7 +195,7 @@ export class Hud {
         <div class="bc-num"><kbd>${i + 1}</kbd></div>
         <div class="bc-pic">${ICON[v.id]}</div>
         <div class="bc-name">${v.name}</div>
-        <div class="bc-blurb">${v.blurb}</div>
+        <div class="bc-blurb">${LOOP ? v.circuitBlurb : v.blurb}</div>
         <div class="bc-stats">
           <div><span>Speed</span><b>${pips(v.stats.speed)}</b></div>
           <div><span>Handling</span><b>${pips(v.stats.handling)}</b></div>
@@ -197,14 +217,16 @@ export class Hud {
       const card = document.createElement('button');
       card.className = l.fog ? 'level-card nightmare' : 'level-card';
       const best = bestTime(v.id, l.id);
-      const sky = l.fog ? '🌫 thick mist, lights on' : l.rainChance > 0 ? '⛅ day, showers about' : '☀ day';
+      const sky = l.storm ? '⛈ thunderstorm, lights on' : l.fog ? '🌫 thick mist, lights on' : l.rainChance > 0 ? '⛅ day, showers about' : '☀ day';
       const traffic = l.density >= 18 ? 'packed' : l.density >= 12 ? 'busy' : 'light';
+      const what = LOOP ? `${l.laps} laps · no traffic` : `${traffic} traffic · lane hoggers · sports cars racing through`;
+      if (l.storm) card.className = 'level-card nightmare';
       card.innerHTML = `
         <div class="lc-num">${i + 1}</div>
         <div class="lc-body">
           <div class="lc-name">${l.name} <small>${l.subtitle}</small></div>
           <div class="lc-sub">${l.blurb}</div>
-          <div class="lc-start">${sky} · ${traffic} traffic · lane hoggers · sports cars racing through</div>
+          <div class="lc-start">${sky} · ${what}</div>
         </div>
         <div class="lc-stars"><span>${stars(bestStars(v.id, l.id))}</span><small>${best ? `best ${fmtTime(best, true)}` : 'not raced'}</small></div>`;
       card.onclick = () => this.actions.play(i);
@@ -212,17 +234,20 @@ export class Hud {
     });
   }
 
-  /** The strip across the top: the climb from Genting Sempah to the top, with everyone on it. */
-  private buildStrip() {
+  /** The strip across the top: the climb (or the laps) from start to finish, with everyone on it. */
+  private buildStrip(finishS: number, laps: number) {
     const svg = $(this.hud, '.climb');
-    const pts = PROFILE.map(([f, y]) => `${(f * 400).toFixed(1)},${profileY(y).toFixed(1)}`).join(' ');
+    const pts = profileOf(finishS).map(([f, y]) => `${(f * 400).toFixed(1)},${profileY(y).toFixed(1)}`).join(' ');
     svg.innerHTML = `<polygon points="0,42 ${pts} 400,42" class="cl-fill"/><polyline points="${pts}" class="cl-line"/>`;
     const track = $(this.hud, '.strip-track');
-    for (const pl of PLACES.slice(1, -1)) {
-      const f = (pl.s - START_S) / RACE_LEN;
+    for (const m of track.querySelectorAll('.st-mark')) m.remove();
+    const marks = LOOP
+      ? Array.from({ length: laps - 1 }, (_, i) => ({ f: (i + 1) / laps, short: `Lap ${i + 2}` }))
+      : PLACES.slice(1, -1).map((pl) => ({ f: (pl.s - START_S) / (finishS - START_S), short: pl.short }));
+    for (const pl of marks) {
       const m = document.createElement('div');
       m.className = 'st-mark';
-      m.style.left = `${f * 100}%`;
+      m.style.left = `${pl.f * 100}%`;
       m.innerHTML = `<span>${pl.short}</span>`;
       track.appendChild(m);
     }
@@ -244,6 +269,7 @@ export class Hud {
     }
     if (state === 'countdown') {
       this.lastPlace = 0;
+      this.buildStrip(game.finishS, game.laps);
       this.buildRacers(game);
     }
     if (state === 'result' && game.result) this.renderResult(game);
@@ -327,18 +353,21 @@ export class Hud {
     game.racers.forEach((r, i) => {
       const d = this.dots[i];
       if (!d) return;
-      const f = Math.max(0, Math.min(1, (r.s - START_S) / RACE_LEN));
+      const f = Math.max(0, Math.min(1, (r.s - START_S) / game.raceLen));
       d.style.left = `${f * 100}%`;
-      d.style.top = `${(profileY(UP.y[Math.max(0, Math.min(UP.n - 1, Math.round(r.s / UP.ds)))]) / 42) * 100}%`;
+      d.style.top = `${(profileY(UP.y[UP.index(r.s)]) / 42) * 100}%`;
     });
-    const left = Math.max(0, (FINISH_S - p.s) / 1000);
-    $(h, '.st-left').textContent = p.finishT >= 0 ? 'Finished!' : `${left.toFixed(1)} km to the top`;
-    // Speed, height, balance.
+    const left = Math.max(0, (game.finishS - p.s) / 1000);
+    $(h, '.st-left').textContent = p.finishT >= 0 ? 'Finished!' : LOOP ? `${left.toFixed(1)} km to go` : `${left.toFixed(1)} km to the top`;
+    // Speed, height (or the next corner), balance.
     $(h, '.speed').textContent = String(Math.round(p.kmh));
-    const y = UP.y[Math.max(0, Math.min(UP.n - 1, Math.round(p.s / UP.ds)))];
-    $(h, '.alt').textContent = `${Math.round(y).toLocaleString('en-MY')} m`;
-    const grade = UP.g[Math.max(0, Math.min(UP.n - 1, Math.round(p.s / UP.ds)))] * 100;
-    $(h, '.grade').textContent = `${grade >= 0 ? '▲' : '▼'} ${Math.abs(grade).toFixed(0)}%`;
+    if (LOOP) this.showLap(game);
+    else {
+      const y = UP.y[UP.index(p.s)];
+      $(h, '.alt').textContent = `${Math.round(y).toLocaleString('en-MY')} m`;
+      const grade = UP.g[UP.index(p.s)] * 100;
+      $(h, '.grade').textContent = `${grade >= 0 ? '▲' : '▼'} ${Math.abs(grade).toFixed(0)}%`;
+    }
     const mode = $(h, '.mode');
     mode.textContent = 'DRIFT';
     mode.classList.toggle('on', p.drifting);
@@ -378,13 +407,30 @@ export class Hud {
     void ordinal;
   }
 
+  /** Round the circuit: your lap and its time, your best, and the next corner coming. */
+  private showLap(game: Game) {
+    const h = this.hud, p = game.player;
+    $(h, '.lap-no').textContent = `LAP ${game.lap}/${game.laps}`;
+    $(h, '.lap-times').textContent = `${fmtTime(p.finishT >= 0 ? game.lastLap : game.lapTime, true)}${game.bestLap ? ` · best ${fmtTime(game.bestLap, true)}` : ''}`;
+    const round = ((p.s - START_S) % LAP + LAP) % LAP;
+    let next = CORNERS[0], gap = LAP;
+    for (const c of CORNERS) {
+      const d = (c.s - round + LAP + 30) % LAP - 30;
+      if (d < gap) { gap = d; next = c; }
+    }
+    $(h, '.alt').textContent = `T${next.n}`;
+    $(h, '.grade').textContent = gap > 25 ? `${Math.round(gap / 10) * 10} m` : '';
+  }
+
   /** The road from above (north up), with everyone on it. */
   private drawMap(game: Game) {
     if (++this.mapFrame % 3) return;
     const cv = this.map;
     const W = cv.width, H = cv.height;
+    // The race road from start to finish; the circuit, once round.
+    const i0 = LOOP ? 0 : Math.round(START_S / UP.ds), i1 = LOOP ? UP.n - 1 : Math.round(FINISH_S / UP.ds);
     let minX = 1e9, maxX = -1e9, minZ = 1e9, maxZ = -1e9;
-    for (let i = Math.round(START_S / UP.ds); i <= Math.round(FINISH_S / UP.ds); i += 10) {
+    for (let i = i0; i <= i1; i += 10) {
       minX = Math.min(minX, UP.x[i]); maxX = Math.max(maxX, UP.x[i]); minZ = Math.min(minZ, UP.z[i]); maxZ = Math.max(maxZ, UP.z[i]);
     }
     const sc = Math.min((W - 16) / (maxX - minX), (H - 16) / (maxZ - minZ));
@@ -398,20 +444,21 @@ export class Hud {
       g.strokeStyle = 'rgba(255,255,255,0.55)';
       g.lineWidth = 2.5;
       g.beginPath();
-      for (let i = Math.round(START_S / UP.ds); i <= Math.round(FINISH_S / UP.ds); i += 3) {
-        if (i === Math.round(START_S / UP.ds)) g.moveTo(px(UP.x[i]), pz(UP.z[i])); else g.lineTo(px(UP.x[i]), pz(UP.z[i]));
+      for (let i = i0; i <= i1; i += 3) {
+        if (i === i0) g.moveTo(px(UP.x[i]), pz(UP.z[i])); else g.lineTo(px(UP.x[i]), pz(UP.z[i]));
       }
+      if (LOOP) g.closePath();
       g.stroke();
-      const flag = (s: number, c: string) => { const i = Math.round(s / UP.ds); g.fillStyle = c; g.fillRect(px(UP.x[i]) - 3, pz(UP.z[i]) - 3, 6, 6); };
+      const flag = (s: number, c: string) => { const i = UP.index(s); g.fillStyle = c; g.fillRect(px(UP.x[i]) - 3, pz(UP.z[i]) - 3, 6, 6); };
       flag(START_S, '#ffffff');
-      flag(FINISH_S, '#ffd23f');
+      if (!LOOP) flag(FINISH_S, '#ffd23f');
       this.mapBase = b;
     }
     const g = cv.getContext('2d')!;
     g.clearRect(0, 0, W, H);
     g.drawImage(this.mapBase, 0, 0);
     for (const r of [...game.racers].reverse()) {
-      const i = Math.max(0, Math.min(UP.n - 1, Math.round(r.s / UP.ds)));
+      const i = UP.index(r.s);
       const you = r === game.player;
       g.fillStyle = hex(r.color);
       g.strokeStyle = you ? '#fff' : '#000';
@@ -424,22 +471,23 @@ export class Hud {
   }
 }
 
-/** A map's card picture: its road from above (north up), start in white, finish in yellow. */
-function routeThumb(cssSize: number) {
+/** A map's card picture: its road from above (north up), start in white, finish in yellow (a circuit: both at once). */
+function routeThumb(cssSize: number, map: MapId) {
+  const road3 = outlineOf(map);
   const dpr = Math.min(2, window.devicePixelRatio || 1);
   const W = Math.round(cssSize * dpr);
   const cv = document.createElement('canvas');
   cv.width = cv.height = W;
   cv.style.width = cv.style.height = `${cssSize}px`;
-  const i0 = Math.round(START_S / UP.ds), i1 = Math.round(FINISH_S / UP.ds);
+  const i0 = 0, i1 = road3.x.length - 1;
   let minX = 1e9, maxX = -1e9, minZ = 1e9, maxZ = -1e9;
   for (let i = i0; i <= i1; i++) {
-    minX = Math.min(minX, UP.x[i]); maxX = Math.max(maxX, UP.x[i]); minZ = Math.min(minZ, UP.z[i]); maxZ = Math.max(maxZ, UP.z[i]);
+    minX = Math.min(minX, road3.x[i]); maxX = Math.max(maxX, road3.x[i]); minZ = Math.min(minZ, road3.z[i]); maxZ = Math.max(maxZ, road3.z[i]);
   }
   const pad = 14 * dpr;
   const sc = Math.min((W - pad * 2) / (maxX - minX), (W - pad * 2) / (maxZ - minZ));
   const ox = (W - (maxX - minX) * sc) / 2, oz = (W - (maxZ - minZ) * sc) / 2;
-  const px = (i: number) => ox + (UP.x[i] - minX) * sc, pz = (i: number) => oz + (UP.z[i] - minZ) * sc;
+  const px = (i: number) => ox + (road3.x[i] - minX) * sc, pz = (i: number) => oz + (road3.z[i] - minZ) * sc;
   const g = cv.getContext('2d')!;
   const bg = g.createLinearGradient(0, 0, 0, W);
   bg.addColorStop(0, '#24402c');
@@ -452,6 +500,7 @@ function routeThumb(cssSize: number) {
     g.lineWidth = width * dpr;
     g.beginPath();
     for (let i = i0; i <= i1; i += 2) if (i === i0) g.moveTo(px(i), pz(i)); else g.lineTo(px(i), pz(i));
+    if (road3.loop) g.closePath();
     g.stroke();
   };
   road(5, 'rgba(0,0,0,0.45)');
@@ -466,7 +515,7 @@ function routeThumb(cssSize: number) {
     g.stroke();
   };
   flag(i0, '#ffffff');
-  flag(i1, '#ffd23f');
+  if (!road3.loop) flag(i1, '#ffd23f');
   return cv;
 }
 
@@ -481,11 +530,12 @@ const TEMPLATE = `
   <div class="panel tl">
     <div class="lvl-name"></div>
     <div class="place-row"><div class="place">8<small>/8</small></div><div class="clock">0:00.0</div></div>
+    <div class="lap-row hidden"><b class="lap-no">LAP 1/1</b><span class="lap-times"></span></div>
     <div class="bar bal" title="Balance"><div class="bal-fill"></div></div>
   </div>
   <div class="strip">
     <div class="strip-track"><svg class="climb" viewBox="0 0 400 42" preserveAspectRatio="none"></svg></div>
-    <div class="st-info"><span>Genting Sempah</span><span class="st-left"></span><span>Resorts World</span></div>
+    <div class="st-info"><span class="st-from"></span><span class="st-left"></span><span class="st-to"></span></div>
   </div>
   <div class="panel tr">
     <div class="standings"></div>
@@ -510,7 +560,7 @@ const TEMPLATE = `
 <div id="maps" class="overlay">
   <div class="menu-box">
     <div class="menu-top hub-only"><a class="ghost hub-link" href="../">← Malaysia Game Hub</a></div>
-    <div class="logo"><span class="r-sign">RFR</span><div><h1>Racing Fun Run</h1><p class="tag">Eight of you, a real Malaysian road, and all the traffic on it. Big bike or sports car, first to the finish wins. Satire: illegal racing kills. Don't.</p></div></div>
+    <div class="logo"><span class="r-sign">RFR</span><div><h1>Racing Fun Run</h1><p class="tag">Eight of you, on a real Malaysian road or circuit. Big bike or sports car, first to the finish wins. Satire: illegal racing kills. Don't.</p></div></div>
     <h3>Pick your map</h3>
     <div class="maps"></div>
     <div class="menu-foot">
@@ -522,16 +572,11 @@ const TEMPLATE = `
 
 <div id="vehicles" class="overlay hidden">
   <div class="menu-box">
-    <div class="menu-top"><button id="btn-maps" class="ghost">← Maps <kbd>Esc</kbd></button> <span class="chosen">📍 <b>Genting Highlands</b></span></div>
-    <div class="logo"><span class="r-sign">RFR</span><div><h1>Racing Fun Run</h1><p class="tag">Eight of you, the real road up Genting Highlands, 18.7 km from the Karak Highway at Genting Sempah to the top at Resorts World, through the traffic. Satire: illegal racing kills. Don't.</p></div></div>
+    <div class="menu-top"><button id="btn-maps" class="ghost">← Maps <kbd>Esc</kbd></button> <span class="chosen">📍 <b></b></span></div>
+    <div class="logo"><span class="r-sign">RFR</span><div><h1>Racing Fun Run</h1><p class="tag"></p></div></div>
     <h3>Pick your ride (the seven rivals get the same)</h3>
     <div class="bike-list"></div>
-    <div class="howto">
-      <div><b>The race:</b> first to the top wins. 528 m up to 950, down into Gohtong Jaya, then the long climb with the hairpins past Chin Swee to 1,700 m. Climbs slow you, descents speed you up, and the bends decide everything.</div>
-      <div><b>Nothing steers for you:</b> turn into every bend yourself, brake before it, or meet the guardrail. A bike throws you off; a car spins. Either way it costs you time, not the race.</div>
-      <div><b>The traffic:</b> tour buses and lorries crawling up, a lane hogger sitting in the right lane, sports-car clubs blasting through. Flash (<b>F</b>) or honk (<b>H</b>) the car in front: in the right lane it moves over to the left (a hogger takes its time); in the left lane, go round it on the right.</div>
-      <div><b>The rivals</b> ride rough: they block your line, lean on you when you're alongside, and have plenty to say. Shout back (<b>T</b>), at your own risk.</div>
-    </div>
+    <div class="howto"></div>
     <div class="menu-foot">
       <button class="btn-mute ghost">🔊 Sound on</button>
       <span>Satire. Don't do any of this. · <span class="map-source"></span> · vehicle and scenery models by Polyfork (CC BY 4.0) · sounds synthesised</span>
@@ -542,7 +587,7 @@ const TEMPLATE = `
 <div id="levels" class="overlay hidden">
   <div class="menu-box">
     <div class="menu-top"><button id="btn-back" class="ghost">← Rides <kbd>Esc</kbd></button> <span class="chosen"></span></div>
-    <div class="logo"><span class="r-sign">RFR</span><div><h1>Racing Fun Run</h1><p class="tag">Genting Sempah → Resorts World Genting. Pick your race.</p></div></div>
+    <div class="logo"><span class="r-sign">RFR</span><div><h1>Racing Fun Run</h1><p class="tag"></p></div></div>
     <div class="levels"></div>
     <div class="keys-inline"><b>W/S</b> throttle, brake · <b>A/D</b> steer (nothing steers for you) · <b>Space</b> or <b>Shift</b> (hold) drift: the back steps out and you turn much tighter, but lose speed · <b>F</b> flash · <b>H</b> horn (hold) · <b>T</b> shout · <b>C</b> camera · <b>R</b> look back (tap or hold) · <b>Esc</b> pause · <b>G</b> debug</div>
     <div class="menu-foot">
@@ -554,7 +599,7 @@ const TEMPLATE = `
 <div id="pause" class="overlay hidden">
   <div class="small-box">
     <h2>Paused</h2>
-    <p class="tag">Pulled over at a lookout point for a selfie. Of course.</p>
+    <p class="tag"></p>
     <button id="btn-resume">Resume <kbd>Esc</kbd></button>
     <button id="btn-restart" class="ghost">Restart</button>
     <button id="btn-pmenu" class="ghost">Menu <kbd>M</kbd></button>

@@ -1,7 +1,7 @@
 import GUI from 'lil-gui';
 import { tuning } from '../vehicle/racer.ts';
 import { VEHICLES } from '../vehicle/vehicles.ts';
-import { FINISH_S, RACE_LEN, START_S } from '../route/route.ts';
+import { LAP, START_S } from '../route/route.ts';
 import type { Game } from '../game/game.ts';
 
 // Debug panel (press G): tune the bike and the car live, turn on god mode,
@@ -41,11 +41,13 @@ export function createDebug(o: DebugOptions) {
   const jump = {
     km: 9,
     go() {
-      const s = Math.min(FINISH_S - 30, START_S + jump.km * 1000);
+      const s = Math.min(g.finishS - 30, START_S + jump.km * 1000);
       g.jumpTo(s, g.player.x, Math.max(15, g.player.v));
     },
   };
-  game.add(jump, 'km', 0, RACE_LEN / 1000 - 0.1, 0.1).name('jump to race km');
+  if (LAP) jump.km = 0.6;
+  // (Round the circuit: up to the longest race's three laps.)
+  game.add(jump, 'km', 0, (LAP ? 3 * LAP : g.raceLen) / 1000 - 0.1, 0.1).name('jump to race km');
   game.add(jump, 'go').name('⤳ jump');
   gui.add(o.stats, 'keys').name('keys held').listen().disable();
   gui.add(o.stats, 'fps').name('fps').listen().disable();

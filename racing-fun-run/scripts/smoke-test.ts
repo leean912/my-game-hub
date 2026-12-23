@@ -265,6 +265,24 @@ console.log('\n— crashing');
   check(lowest > -0.02 && moved < 0.05, `thrown rider: stays above the road all the way through (lowest ${lowest.toFixed(2)} m), starting from where they sat (moved ${moved.toFixed(2)} m)`);
 }
 
+// ---------------------------------------------------------------- off the grid
+
+console.log('\n— off the grid');
+for (const v of VEHICLES) {
+  // Two cars side by side once took each other for something in front: they crawled off the line, or both waited there.
+  let slowest = 0;
+  const N = 12;
+  for (let k = 0; k < N; k++) {
+    const g = new Game(null, events);
+    startRace(g, k % 3, v.id);
+    const bot = botFor(g);
+    let t = 0;
+    for (; t < 20 && g.rivals.some((r) => r.s < START_S + 60); t += DT) g.fixedUpdate(DT, g.player.state === 'riding' ? bot() : NO_CONTROLS);
+    slowest = Math.max(slowest, t);
+  }
+  check(slowest < 8, `${v.name}: nobody's left standing (the last rival is 60 m up the road within ${slowest.toFixed(1)} s, in ${N} starts)`);
+}
+
 // ---------------------------------------------------------------- full races
 
 console.log('\n— the races (a bot rides to the top)');

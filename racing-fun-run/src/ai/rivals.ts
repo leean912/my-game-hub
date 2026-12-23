@@ -33,6 +33,9 @@ export interface RivalCtx {
 /** Over the line it eases off, to this share of its race pace over this far (m), starting EASE_FROM m past it. */
 const EASED_OFF = 0.6, EASE_FROM = 60, EASE_OVER = 300;
 
+/** Two racers pressed together (m of overlap) are still side by side, not one in front of the other. */
+const TOUCH = 0.1;
+
 const F: Frame = { x: 0, y: 0, z: 0, h: 0, k: 0, grade: 0 };
 const EDGES = { left: 0, right: 0 };
 
@@ -134,19 +137,22 @@ export class RivalAI {
       if (d < -o.spec.length - 3 || d > look + 10) continue;
       obstacles.push({ s: r.s + d, v: o.v, len: o.spec.length, lo: o.x - o.spec.width / 2, hi: o.x + o.spec.width / 2, racer: o });
     }
-    /** Clear distance ahead at x (and the speed of whatever ends it). */
+    /** Clear distance ahead at x, the speed of whatever ends it, and whether that's too close to a racer beside it. */
     const clearAt = (x: number) => {
-      let dist = look, sp = 99;
+      let dist = look, sp = 99, tight = false;
       const a = x - w / 2 - margin, b = x + w / 2 + margin;
       for (const o of obstacles) {
         if (b < o.lo || a > o.hi) continue;
         const gap = o.s - r.s - (o.len + len) / 2;
         if (o.s - r.s < -(o.len + len) / 2) continue; // behind
         if (gap > 3 && o.v > v - 0.3) continue; // pulling away (or keeping pace): not in the way
+        // Level with another racer, it would rather have more room, but there's nothing to brake for: side by side
+        // on the grid, both would wait for the other, for ever.
+        if (gap < 0 && o.racer && (a + margin + TOUCH > o.hi || b - margin - TOUCH < o.lo)) { tight = true; continue; }
         const d = Math.max(0, gap);
         if (d < dist) { dist = d; sp = o.v; }
       }
-      return { dist, sp };
+      return { dist, sp, tight };
     };
     /** Can it get across from where it is to x without hitting something beside it? */
     const reachable = (x: number) => {
@@ -169,11 +175,12 @@ export class RivalAI {
     let best = target, bestScore = -1e9, bestClear = look, bestSp = 99;
     // On the circuit the racing line, if it's clear, wins outright.
     const onLine = CIRCUIT ? clearAt(line) : null;
-    if (onLine && onLine.dist >= look && reachable(line)) { bestScore = 0; bestClear = onLine.dist; }
+    if (onLine && !onLine.tight && onLine.dist >= look && reachable(line)) { bestScore = 0; bestClear = onLine.dist; }
     else for (let x = halfR; x <= halfL + 1e-6; x += 0.25) {
       const c = clearAt(x);
       if (!reachable(x)) continue;
-      const score = Math.min(c.dist, look) - Math.abs(x - r.x) * 2.2 - Math.abs(x - target) * (c.dist >= look ? 1.2 : 0.4);
+      const clear = c.tight ? 0 : c.dist;
+      const score = clear - Math.abs(x - r.x) * 2.2 - Math.abs(x - target) * (clear >= look ? 1.2 : 0.4);
       if (score > bestScore) { bestScore = score; best = x; bestClear = c.dist; bestSp = c.sp; }
     }
     const blocked = bestClear < look;

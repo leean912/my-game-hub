@@ -269,10 +269,17 @@ export function house(kit: FacadeKit, pts: V2[], H: number, faces: { mx: number;
   const P = (u: number, y: number, v: number): [number, number, number] => [ux * u - uz * v, y, uz * u + ux * v];
   // Only footprints close to a rectangle get a pitched roof.
   if (Math.abs(area / 2) > len * w * 0.8 && w < 22) {
-    const rise = Math.min(2.6, w * 0.24), mid = (v0 + v1) / 2, e = 0.32;
+    const rise = Math.min(2.6, w * 0.24), mid = (v0 + v1) / 2, e = 0.32, thick = 0.1, board = '#ded9cd';
     const ya = H - 0.06, yb = H + rise;
-    c.bold.quad(P(u1 + e, ya, v0 - e), P(u0 - e, ya, v0 - e), P(u0 - e, yb, mid), P(u1 + e, yb, mid), tile);
-    c.bold.quad(P(u0 - e, ya, v1 + e), P(u1 + e, ya, v1 + e), P(u1 + e, yb, mid), P(u0 - e, yb, mid), tile);
+    // Both slopes: the tiles, the underside, and the boards along the eaves and up the gables (it stands out past the walls, so you see under it).
+    for (const [a, b, v] of [[u1 + e, u0 - e, v0 - e], [u0 - e, u1 + e, v1 + e]]) {
+      const la = ya - thick, lb = yb - thick;
+      c.bold.quad(P(a, ya, v), P(b, ya, v), P(b, yb, mid), P(a, yb, mid), tile);
+      c.bold.quad(P(b, la, v), P(a, la, v), P(a, lb, mid), P(b, lb, mid), board);
+      c.bold.quad(P(a, la, v), P(b, la, v), P(b, ya, v), P(a, ya, v), board);
+      c.bold.quad(P(a, la, v), P(a, ya, v), P(a, yb, mid), P(a, lb, mid), board);
+      c.bold.quad(P(b, lb, mid), P(b, yb, mid), P(b, ya, v), P(b, la, v), board);
+    }
     c.bold.tri(P(u0, H, v0), P(u0, H, v1), P(u0, yb - 0.1, mid), wall);
     c.bold.tri(P(u1, H, v1), P(u1, H, v0), P(u1, yb - 0.1, mid), wall);
     // ridge tiles

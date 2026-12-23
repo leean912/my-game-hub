@@ -3,7 +3,10 @@
 A browser 3D parking game set in the real street layouts of Klang Valley commercial centres. Pick a map on the home
 screen: **Sri Petaling** (Bandar Baru Sri Petaling, KL), **SS15** (Subang Jaya) or **Hartamas** (Desa Sri Hartamas, KL).
 
-Map data © OpenStreetMap contributors (ODbL 1.0), including the names of the real restaurants and shops on their lots. Parking bays and building heights are generated. A lot with no business on OpenStreetMap carries a name seen there in Google Street View (SS15) or an invented one.
+Map data © OpenStreetMap contributors (ODbL 1.0), including the names of the real restaurants and shops on their lots. How
+the streets look, and the names of shops OpenStreetMap doesn't have, were read off street photos © KartaView contributors
+(CC BY-SA 4.0), mostly from mid-2020; no photo is used or stored. Where there's no free photo, names and looks are made up,
+as are all the parking bays.
 The generated maps are in `src/world/maps/`. To rebuild one, download its OSM extract to `data/<map>.osm` (the raw
 downloads aren't in git: they carry OSM editors' usernames and businesses' contact details):
 
@@ -271,19 +274,39 @@ invisible wall (tagged `kerb`: no fine, no crash), so verges, car parks, pavemen
 point is on it, and that driving flat out into the kerb head-on or at 35° never gets the car off the road.
 
 **Buildings and shop fronts** (`src/world/town.ts`; looks only, the colliders still come straight from the footprints):
-shop rows are put together lot by lot (`shoplots.ts`: five-foot way columns, a ground floor for the trade, upstairs
-windows, air-conditioners, arches, gables, tiled roofs) with a signboard painted per business (`shopSigns.ts`); houses
-and flats get their own walls and roofs, and the SS15 landmarks (SS15 Courtyard, Subang Square, the market, the car
-park…) are in `landmarks.ts`. What's real: footprints and most business names are OpenStreetMap's; on SS15 the board
-colours of known businesses, 47 shops OpenStreetMap lacks, the style of each row and the landmarks were read by eye
-from Google Maps and Street View (`streetShops.ts`; no Google imagery is used or stored). The window and shop-front
-pictures, the invented names and nearly all of the other two maps' looks are drawn by hand in code. To dress another
-street the same way, give its row a style in `ROW_STYLES` and its shops in `SEEN`.
+shop rows are put together lot by lot. `shoplots.ts` builds the five-foot way, the shop in the shade behind it and the roof;
+`lotStyles.ts` the storeys above, some twenty kinds of front after the real ones (SS15's arches under tiled roofs, Sri
+Petaling's taupe frames and white fins, Hartamas's long tinted windows…). `facadeParts.ts` has the pieces they're made of
+and `facadeArt.ts` paints the windows and shop fronts, by day and lit up. Every business gets a signboard painted for it
+(`shopSigns.ts`), many a second one standing out over the pavement. Houses and flats get their own walls and roofs, and the
+buildings everyone knows have a builder each: SS15 Courtyard and Subang Square, Sri Petaling's market under its car park,
+Hartamas's fire station and police station… (`landmarks*.ts`).
+
+What's real: footprints and most business names are OpenStreetMap's. How each row is built, its storeys, the boards'
+colours, shops the map lacks and the landmarks were read by eye off KartaView's street photos, one file per town:
+`streetsSs15.ts`, `streetsSriPetaling.ts`, `streetsHartamas.ts` (board colours of chains and other known places are in
+`streetShops.ts`). Where the map and a photo disagree about who trades somewhere, the map wins. The photos show nearly all
+of SS15's shop fronts, about 60% of Sri Petaling's and 30% of Hartamas's (its inner streets are missing); the others are
+built like the rest of their row, with invented names. To dress another street, add its row to `rows` and its shops to
+`shops` in the town's file.
+
+**What things are made of** (`src/world/surface.ts`): walls, roofs, pavements and roads share one material. Each triangle says
+which stuff it is, and a small pattern painted at start-up (plaster, roof tiles, metal, asphalt, paving, grass…) goes over
+its colour, with dark rain streaks running down from the tops of the walls. A whole town is merged into about 120 meshes,
+with no picture files to download.
+
+**Sky and light:** `sky.ts` paints a sky for each time of day: the sun, clouds lit from its side, stars, and the glow of the
+city toward KLCC at night. Shop windows mirror it, and its colours are the light on everything in the shade. `daylight.ts` sets
+the sun to match (in the east in the morning, in the west at dusk) with its shadows, and a haze the colour of the horizon.
+
+**The road** (`roadway.ts`): asphalt with oil down the middle of the lanes, trenches dug up and patched, manhole covers and
+worn paint. Beyond the play area the suburb goes on in the haze, rows of roofs and blocks of flats whose windows light up
+at night (`skyline.ts`, made up).
 
 **The LRT at SS15** (`src/world/lrt.ts`): the Kelana Jaya line's concrete box girders on portal frames; SS15 station
-(louvred concourse with the red SS 15 boards, island platform, the long roof on white arched trusses, the stair and link
-bridge from the SS17 side, lift and covered walk toward Jalan SS 15/4); and four-car Innovia Metro 300 trains in Rapid
-KL colours, running as often as before. Drawn by hand after Google Maps' satellite and Street View: a likeness, not a
+(concourse, island platform, the long curved roof on white trusses, the tower in grey louvres, the entrance under its folded
+canopy with the covered stair up, the stair and link bridge from the SS17 side); and four-car Innovia Metro 300 trains in
+Rapid KL's white and blue, running as often as before. Drawn by hand after street photos: a likeness, not a
 survey. OpenStreetMap's outline of the station roof covers Persiaran Jengka and the game treats it as solid, so the road
 under it is shown closed (water barriers, "Jalan Ditutup"), though some AI traffic still passes through.
 
@@ -360,7 +383,7 @@ traffic keeps flowing.
 | 2 OSM map | ✅ Two whole commercial centres from OpenStreetMap, picked on a home screen: Sri Petaling and SS15 (roads, one-way rules, building footprints, ~95 / ~245 real restaurants, cafés and shops signposted on their own lots, mall tenants along the mall fronts); bays generated along shop fronts |
 | 3 Game loop | ✅ Bays, park detection, count-up clock with best times, states, scoring, HUD, minimap, one-way warning, instant retry |
 | 4 Chaos | ✅ Double-parkers (incl. one-car squeezes) that come and go, and signal and pull out when honked at; lane-graph traffic that queues properly and drives round you when you stop; motorbikes that find the gaps and lane-split; aggressive tailgaters mixed into traffic (honk with rising impatience when stuck behind you, never follow you), parking thieves with indicators, cars leaving bays, wrong-way drivers you can honk back out, pedestrians crossing between parked cars |
-| 5 Art | 🟡 Polyfork vehicle models (19 kinds) with working lamps, Polyfork trees and street lights, land cover, shophouses with five-foot ways, signboards, mamak tables; morning, noon, dusk and night with street lights and headlights |
+| 5 Art | 🟡 Polyfork vehicle models (19 kinds) with working lamps, Polyfork trees and street lights, land cover, shop rows, signboards and landmarks built after street photos, mamak tables; painted skies for morning, noon, dusk and night, with street lights and headlights |
 | 6 Sound | 🟡 Voices are real speech (Kokoro TTS, generated ahead of time in `tools/voices/`); engine, horns, crash and clicks are still synthesised with Web Audio. Swap those for real CC0 sounds later |
 | 7 Mobile | ❌ No touch controls yet |
 | 8 Levels | 🟡 4 levels with stars, best score and fastest time saved in the browser. Every level has only 1–3 free bays; difficulty comes from double-parkers, tailgaters, slow drivers, jams, traffic aggression and spot-snatchers (level 4, Nightmare, at night, turns everything up) |
@@ -375,9 +398,12 @@ src/
   vehicle/             player car (physics + tuning values), vehicleGeo.ts (the vehicle models, their shader),
                        carMesh.ts (vehicle meshes, lights, parked cars instanced), carTypes.ts (sizes, the traffic mix)
   world/               maps.ts (the list of maps: data, real shops, start points), mapData.ts (the current map,
-                       setMap), buildWorld.ts (meshes + colliders), landscape.ts (grass, trees, kerb walls, car parks,
-                       motorway, LRT), sceneryModels.ts (Polyfork models), nightLights.ts (street lights and
-                       headlights after dark), bays, bay markers, five-foot ways
+                       setMap), buildWorld.ts (meshes + colliders), roadway.ts (streets, bays, paint, pavements),
+                       landscape.ts (grass, trees, kerb walls, car parks, motorway), lrt.ts, skyline.ts (what's beyond),
+                       town.ts (the buildings: shoplots.ts, lotStyles.ts, facade*.ts, landmarks*.ts, streets*.ts,
+                       shopSigns.ts, shopAtlas.ts), surface.ts (plaster, tiles, asphalt...), sky.ts and daylight.ts,
+                       sceneryModels.ts (Polyfork models), nightLights.ts (street lights and headlights after dark),
+                       bays, bay markers, five-foot ways
   ai/                  road graph, path follower, traffic (cruisers, tailgaters and slow drivers, thieves, leavers, wrong-way drivers)
   game/                levels.ts (level presets), game.ts (rules, scoring, states)
   ui/                  HUD, menus, minimap

@@ -1,12 +1,16 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { Physics } from '../core/physics.ts';
-import { BOUNDS, bayDims, KERB_H, MAP, MAP_DEF, ROADS, frameAt, polylineLength, type V2 } from './mapData.ts';
+import { BOUNDS, MAP, MAP_DEF, ROADS, frameAt, polylineLength, type V2 } from './mapData.ts';
 import type { Poi, PoiCat } from './maps.ts';
 import { addKerbWalls, buildLandscape, DriveArea } from './landscape.ts';
-import { FacadeKit, hasDOM } from './facadeKit.ts';
+import { FacadeKit, Mesher } from './facadeKit.ts';
 import { buildStation, stationBuilding } from './lrt.ts';
+import { Daylight, type TimeOfDay } from './daylight.ts';
 import { NightLights } from './nightLights.ts';
+import { buildRoadway } from './roadway.ts';
+import { buildSkyline } from './skyline.ts';
+import { hasDOM, surfaceMaterial } from './surface.ts';
 import { ShopAtlas } from './shopAtlas.ts';
 import { dressTown, type Face, type LotSigns } from './town.ts';
 import { VEHICLE_NIGHT } from '../vehicle/carMesh.ts';
@@ -18,104 +22,11 @@ import { VEHICLE_NIGHT } from '../vehicle/carMesh.ts';
 // no-entry signs at the real street entrances, and the colliders.
 // Everything repeated is merged into a few big meshes (one draw call each).
 
-const C = {
-  grass: '#6c7b52',
-  base: '#a39d90',
-  asphalt: '#4d5056',
-  service: '#45484d',
-  bay: '#55585e',
-  walkway: '#c3b8a4',
-  white: '#ecebe4',
-  yellow: '#e2b42b',
-  pole: '#5d646b',
-};
-
 // Real businesses from OpenStreetMap (scripts/osm-pois.ts), per map (MAP_DEF.pois).
 // Each goes on the shop lot it's mapped in; a second one in the same lot gets an upstairs sign.
 
 /** First-come order when two businesses share a lot: food gets the shop front. */
 const SIGN_PRIORITY: Record<PoiCat, number> = { food: 0, fastfood: 0, cafe: 1, bar: 2, shop: 3, bank: 3, health: 4, hotel: 4, office: 5 };
-
-/** Small deterministic random generator so the town looks the same every load. */
-function seeded(seed: number) {
-  let a = seed | 0;
-  return () => {
-    a = (a + 0x6d2b79f5) | 0;
-    let t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
-/** Collects many small geometries with a flat colour each, then merges them into one mesh. */
-class Batch {
-  private parts: THREE.BufferGeometry[] = [];
-  private c = new THREE.Color();
-
-  add(g: THREE.BufferGeometry, color: THREE.ColorRepresentation) {
-    const geo = g.index ? g.toNonIndexed() : g;
-    if (geo !== g) g.dispose();
-    this.c.set(color);
-    const n = geo.attributes.position.count;
-    const arr = new Float32Array(n * 3);
-    for (let i = 0; i < n; i++) { arr[i * 3] = this.c.r; arr[i * 3 + 1] = this.c.g; arr[i * 3 + 2] = this.c.b; }
-    geo.setAttribute('color', new THREE.BufferAttribute(arr, 3));
-    if (!geo.attributes.uv) geo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(n * 2), 2));
-    this.parts.push(geo);
-  }
-
-  box(cx: number, cy: number, cz: number, sx: number, sy: number, sz: number, color: THREE.ColorRepresentation, rotY = 0) {
-    const g = new THREE.BoxGeometry(sx, sy, sz);
-    if (rotY) g.rotateY(rotY);
-    g.translate(cx, cy, cz);
-    this.add(g, color);
-  }
-
-  /** Flat polygon (x, z points) lying at height y, facing up. */
-  poly(pts: V2[], y: number, color: THREE.ColorRepresentation) {
-    const shape = new THREE.Shape(pts.map(([x, z]) => new THREE.Vector2(x, -z)));
-    const g = new THREE.ShapeGeometry(shape);
-    g.rotateX(-Math.PI / 2);
-    g.translate(0, y, 0);
-    this.add(g, color);
-  }
-
-  /** Thin flat strip from a to b, `w` wide, at height y. */
-  strip(a: V2, b: V2, w: number, y: number, color: THREE.ColorRepresentation) {
-    const dx = b[0] - a[0], dz = b[1] - a[1];
-    const l = Math.hypot(dx, dz);
-    if (l < 1e-3) return;
-    const nx = (dz / l) * (w / 2), nz = (-dx / l) * (w / 2);
-    this.poly([[a[0] + nx, a[1] + nz], [b[0] + nx, b[1] + nz], [b[0] - nx, b[1] - nz], [a[0] - nx, a[1] - nz]], y, color);
-  }
-
-  disc(x: number, z: number, r: number, y: number, color: THREE.ColorRepresentation, segs = 14) {
-    const g = new THREE.CircleGeometry(r, segs);
-    g.rotateX(-Math.PI / 2);
-    g.translate(x, y, z);
-    this.add(g, color);
-  }
-
-  /** Footprint extruded from y0 to y1. */
-  prism(pts: V2[], y0: number, y1: number, color: THREE.ColorRepresentation) {
-    const shape = new THREE.Shape(pts.map(([x, z]) => new THREE.Vector2(x, -z)));
-    const g = new THREE.ExtrudeGeometry(shape, { depth: y1 - y0, bevelEnabled: false });
-    g.rotateX(-Math.PI / 2);
-    g.translate(0, y0, 0);
-    this.add(g, color);
-  }
-
-  build(mat: THREE.Material, shadows: { cast?: boolean; receive?: boolean } = {}) {
-    const merged = this.parts.length ? mergeGeometries(this.parts, false) : new THREE.BufferGeometry();
-    for (const p of this.parts) p.dispose();
-    this.parts = [];
-    const mesh = new THREE.Mesh(merged ?? new THREE.BufferGeometry(), mat);
-    mesh.castShadow = !!shadows.cast;
-    mesh.receiveShadow = !!shadows.receive;
-    mesh.matrixAutoUpdate = false;
-    return mesh;
-  }
-}
 
 /** Walls of a footprint that face a road (where shop signboards go). Malls set back behind a driveway reach further. */
 function streetFaces(pts: V2[], reach = 7, aiOnly = true) {
@@ -305,19 +216,6 @@ function textTexture(lines: string[], bg: string, fg: string, w = 512, h = 96, f
   return tex;
 }
 
-function arrowShape() {
-  const s = new THREE.Shape();
-  s.moveTo(-0.2, -1.6);
-  s.lineTo(0.2, -1.6);
-  s.lineTo(0.2, 0.3);
-  s.lineTo(0.6, 0.3);
-  s.lineTo(0, 1.6);
-  s.lineTo(-0.6, 0.3);
-  s.lineTo(-0.2, 0.3);
-  s.closePath();
-  return s;
-}
-
 /** Vertical textured quads (signs) grouped by texture into one mesh each. */
 class SignBatch {
   private groups = new Map<THREE.Texture | null, THREE.BufferGeometry[]>();
@@ -344,8 +242,6 @@ class SignBatch {
   }
 }
 
-export type TimeOfDay = 'morning' | 'noon' | 'dusk' | 'night';
-
 export interface World {
   group: THREE.Group;
   sun: THREE.DirectionalLight;
@@ -358,90 +254,32 @@ export interface World {
   /** After dark, once a frame when everything has moved: the glow of every lamp seen from `cam`; `more` adds the game's vehicles. */
   lights(cam: THREE.Vector3, more: (n: NightLights) => void): void;
   setTimeOfDay(t: TimeOfDay): void;
+  /** Free what disposing the scene's own objects doesn't. */
+  dispose(): void;
 }
 
 export function buildWorld(scene: THREE.Scene, physics: Physics): World {
   const group = new THREE.Group();
   scene.add(group);
-  const flatMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.92, metalness: 0 });
-  const markMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.8, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
-  const bldgMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85 });
   const glowMats: THREE.MeshStandardMaterial[] = [];
-
-  const ground = new Batch();
-  const roads = new Batch();
-  const marks = new Batch();
-  const walks = new Batch();
-  const bldg = new Batch();
-  const props = new Batch();
+  const props = new Mesher();
   const shopSigns = new ShopAtlas();
   const roadSigns = new SignBatch();
 
-  // ---- ground --------------------------------------------------------------
-  const cb = MAP.ctxBounds;
-  // Grass as a frame around the town rather than one huge sheet under it: overlapping
-  // near-coplanar giant triangles z-fight on some GPUs (the grass showed through).
-  const G = 1500;
-  ground.poly([[-G, -G], [G, -G], [G, cb.z0], [-G, cb.z0]], -0.02, C.grass);
-  ground.poly([[-G, cb.z1], [G, cb.z1], [G, G], [-G, G]], -0.02, C.grass);
-  ground.poly([[-G, cb.z0], [cb.x0, cb.z0], [cb.x0, cb.z1], [-G, cb.z1]], -0.02, C.grass);
-  ground.poly([[cb.x1, cb.z0], [G, cb.z0], [G, cb.z1], [cb.x1, cb.z1]], -0.02, C.grass);
-  // With land cover (grass, car parks, paving...) the town sits on grass; otherwise on bare ground.
+  // ---- daylight ---------------------------------------------------------------------
+  // KLCC, from where this map is: the city glows on that side at night.
+  const KLCC = { lat: 3.1579, lon: 101.7117 };
+  const daylight = new Daylight(scene, new THREE.Vector3(KLCC.lon - MAP.meta.lon0, 0, MAP.meta.lat0 - KLCC.lat));
+
+  // ---- ground, streets, parking bays, pavements ---------------------------------
   const land = MAP_DEF.land;
-  ground.poly([[cb.x0, cb.z0], [cb.x1, cb.z0], [cb.x1, cb.z1], [cb.x0, cb.z1]], 0, land ? C.grass : C.base);
   physics.addStaticBox(0, -0.5, 0, 1500, 0.5, 1500, 'ground');
-
-  // ---- roads (play area + context around it) --------------------------------
-  const ribbon = (pts: V2[], w: number, color: string, y: number) => {
-    for (let k = 0; k < pts.length - 1; k++) roads.strip(pts[k], pts[k + 1], w, y, color);
-    for (let k = 1; k < pts.length - 1; k++) roads.disc(pts[k][0], pts[k][1], w / 2, y, color, 10);
-  };
-  for (const r of MAP.ctxRoads) {
-    if (r.pts.every((p) => p[0] > BOUNDS.x0 && p[0] < BOUNDS.x1 && p[1] > BOUNDS.z0 && p[1] < BOUNDS.z1)) continue;
-    ribbon(r.pts, r.width, r.type === 'service' ? C.service : C.asphalt, 0.008);
-  }
-  for (const s of MAP.segments) ribbon(s.pts, s.width, s.ai ? C.asphalt : C.service, 0.01);
-  for (const n of Object.values(MAP.nodes)) if (!n.terminal) roads.disc(n.x, n.z, Math.max(2, n.r - 1), 0.01, C.asphalt, 16);
-
-  // ---- parking bays, lines, five-foot ways ----------------------------------
-  const Y = 0.025;
-  for (const b of MAP.bays) {
-    const { w: W, d: D } = bayDims(b); // (parallel bays: long along the kerb, shallow)
-    const tx = -b.uz, tz = b.ux; // across the bay
-    const mx = b.x - b.ux * (D / 2), mz = b.z - b.uz * (D / 2);
-    const P = (a: number, d: number): V2 => [mx + tx * a + b.ux * d, mz + tz * a + b.uz * d];
-    roads.poly([P(-W / 2, 0), P(W / 2, 0), P(W / 2, D), P(-W / 2, D)], 0.012, C.bay);
-    for (const a of [-W / 2, W / 2]) marks.strip(P(a, 0), P(a, D), 0.1, Y, C.white);
-    marks.strip(P(-W / 2, D - 0.05), P(W / 2, D - 0.05), 0.1, Y, C.white);
-  }
-  for (const w of MAP.walkways) walks.prism(w, 0, KERB_H, C.walkway);
-
-  // one-way arrows down the middle of one-way roads, centre dashes on two-way roads
-  for (const s of MAP.segments) {
-    if (!s.ai) continue;
-    const L = polylineLength(s.pts);
-    const ra = MAP.nodes[s.a].r + 3, rb = MAP.nodes[s.b].r + 3;
-    if (s.oneway) {
-      for (let at = ra + 4; at < L - rb - 2; at += 24) {
-        const f = frameAt(s.pts, at);
-        const g = new THREE.ShapeGeometry(arrowShape());
-        g.rotateX(-Math.PI / 2); // arrow now points to -Z
-        g.rotateY(Math.atan2(-f.tx, -f.tz));
-        g.translate(f.x, Y, f.z);
-        marks.add(g, C.white);
-      }
-    } else {
-      for (let at = ra; at + 3 < L - rb; at += 6) {
-        const a = frameAt(s.pts, at), b = frameAt(s.pts, at + 3);
-        marks.strip([a.x, a.z], [b.x, b.z], 0.12, Y, C.white);
-      }
-    }
-  }
+  buildRoadway(group, !!land);
 
   // ---- buildings --------------------------------------------------------------
   // The colliders come straight from the footprints. How each building looks is
   // town.ts's business: real businesses (OpenStreetMap) go on the lot they're in,
-  // the other lots get what Street View shows there, or made-up names.
+  // the other lots get what the street photos show there, or made-up names.
   for (const b of MAP.buildings) if (b.play) physics.addStaticPrism(b.pts, 0, 6, 'building');
   const big = findBigShops();
   const faces = buildingFaces(big);
@@ -449,11 +287,12 @@ export function buildWorld(scene: THREE.Scene, physics: Physics): World {
   const kit = new FacadeKit();
   // The LRT station is drawn on its own, over the same footprint (and the same collider).
   const station = stationBuilding();
-  if (station >= 0 && MAP_DEF.land) buildStation({ group, kit, signs: shopSigns, drive: new DriveArea(MAP_DEF.land), footprint: MAP.buildings[station].pts, glowMats });
-  dressTown({
+  const drive = land ? new DriveArea(land) : null;
+  if (station >= 0 && drive) buildStation({ group, kit, signs: shopSigns, drive, footprint: MAP.buildings[station].pts, glowMats });
+  const town = dressTown({
     kit,
     signs: shopSigns,
-    prism: (pts, y0, y1, color) => bldg.prism(pts, y0, y1, color),
+    drive,
     faces,
     businesses,
     sections: mallSections,
@@ -475,7 +314,7 @@ export function buildWorld(scene: THREE.Scene, physics: Physics): World {
     return t;
   })() : null;
   const signPost = (x: number, z: number, faceX: number, faceZ: number, tex: THREE.Texture | null) => {
-    props.box(x, 1.35, z, 0.08, 2.7, 0.08, C.pole);
+    props.block(x, 1.35, z, 0.08, 2.7, 0.08, '#5d646b');
     roadSigns.add(tex, x + faceX * 0.06, 2.3, z + faceZ * 0.06, 0.8, 0.8, faceX, faceZ);
   };
   const oneways = MAP.segments.filter((s) => s.ai && s.oneway);
@@ -503,7 +342,7 @@ export function buildWorld(scene: THREE.Scene, physics: Physics): World {
       const n = Math.max(2, Math.round(s.width / 1.5));
       for (let k = 0; k < n; k++) {
         const o = (k - (n - 1) / 2) * 1.5;
-        props.box(f.x + f.tz * o, 0.55, f.z - f.tx * o, 1.5, 0.3, 0.25, k % 2 ? '#f2f2f2' : '#d8342b', Math.atan2(f.tx, f.tz) + Math.PI / 2);
+        props.block(f.x + f.tz * o, 0.55, f.z - f.tx * o, 1.5, 0.3, 0.25, k % 2 ? '#f2f2f2' : '#d8342b', Math.atan2(f.tx, f.tz) + Math.PI / 2);
       }
     }
   }
@@ -517,66 +356,22 @@ export function buildWorld(scene: THREE.Scene, physics: Physics): World {
   physics.addStaticBox(BOUNDS.x0 - T, 3, cz, T, 3, hz + 2, 'wall');
   physics.addStaticBox(BOUNDS.x1 + T, 3, cz, T, 3, hz + 2, 'wall');
 
-  // ---- distant skyline (KL condos) ----------------------------------------------
-  const sky = seeded(4242);
-  for (let i = 0; i < 46; i++) {
-    const a = (i / 46) * Math.PI * 2 + (sky() - 0.5) * 0.1;
-    const r = 520 + sky() * 260;
-    const h = 30 + sky() * 90;
-    bldg.box(Math.cos(a) * r, h / 2, Math.sin(a) * r, 18 + sky() * 22, h, 18 + sky() * 22, ['#b9c3cc', '#c9c4b8', '#a7b4bf', '#d3d0c8'][Math.floor(sky() * 4)]);
-  }
-
-  group.add(ground.build(flatMat, { receive: true }));
-  group.add(roads.build(flatMat, { receive: true }));
-  group.add(marks.build(markMat, { receive: true }));
-  group.add(walks.build(flatMat, { receive: true }));
-  group.add(bldg.build(bldgMat, { receive: true, cast: true }));
-  group.add(props.build(flatMat, { receive: true, cast: true }));
-  kit.build(group, glowMats);
+  group.add(props.build(surfaceMaterial(), { receive: true, cast: true }, true));
+  kit.build(group, glowMats, daylight.sky);
   shopSigns.build(group, glowMats);
   roadSigns.build(group, [], true);
-  const landscape = land ? buildLandscape(group, land, BOUNDS, flatMat, markMat) : null;
+  buildSkyline(group, glowMats);
+  const landscape = land ? buildLandscape(group, land, BOUNDS, town.covered) : null;
   const night = new NightLights();
   night.setStreetLamps(landscape?.lampHeads ?? []);
   scene.add(night.group);
 
-  // ---- lighting -------------------------------------------------------------------
-  const hemi = new THREE.HemisphereLight(0xcfe8ff, 0x8a7a62, 1.0);
-  scene.add(hemi);
-  const sun = new THREE.DirectionalLight(0xfff1d6, 2.4);
-  sun.castShadow = true;
-  sun.shadow.mapSize.set(2048, 2048);
-  const sc = sun.shadow.camera;
-  sc.left = -55; sc.right = 55; sc.top = 55; sc.bottom = -55; sc.near = 1; sc.far = 260;
-  sun.shadow.bias = -0.0004;
-  sun.shadow.normalBias = 0.03;
-  scene.add(sun, sun.target);
-  const sunDir = new THREE.Vector3(0.5, 0.8, 0.35).normalize();
-  const skyTop = new THREE.Color();
-  const skyBottom = new THREE.Color();
-
-  const makeSky = () => {
-    if (!hasDOM) return null;
-    const cv = document.createElement('canvas');
-    cv.width = 2; cv.height = 256;
-    const ctx = cv.getContext('2d')!;
-    const g = ctx.createLinearGradient(0, 0, 0, 256);
-    g.addColorStop(0, '#' + skyTop.getHexString());
-    g.addColorStop(1, '#' + skyBottom.getHexString());
-    ctx.fillStyle = g;
-    ctx.fillRect(0, 0, 2, 256);
-    const t = new THREE.CanvasTexture(cv);
-    t.colorSpace = THREE.SRGBColorSpace;
-    return t;
-  };
-
   return {
     group,
-    sun,
+    sun: daylight.sun,
     night,
     follow(x, z) {
-      sun.position.set(x + sunDir.x * 100, sunDir.y * 100, z + sunDir.z * 100);
-      sun.target.position.set(x, 0, z);
+      daylight.follow(x, z);
       landscape?.follow(x, z);
     },
     tick: (dt) => landscape?.tick(dt),
@@ -591,38 +386,9 @@ export function buildWorld(scene: THREE.Scene, physics: Physics): World {
       // After dark (dusk too) the street lights come on, and everything on the road drives with its lights on.
       VEHICLE_NIGHT.on = t === 'dusk' || t === 'night';
       night.set(VEHICLE_NIGHT.on, t === 'night' ? 1 : 0.55);
-      let glow = 0.12;
-      if (t === 'morning') {
-        sunDir.set(-0.6, 0.55, 0.4).normalize();
-        sun.color.set(0xffe2b8); sun.intensity = 2.2;
-        hemi.color.set(0xcfe4ff); hemi.groundColor.set(0x8a7a62); hemi.intensity = 1.35;
-        skyTop.set('#6fb2ec'); skyBottom.set('#e9f1f4');
-      } else if (t === 'noon') {
-        sunDir.set(0.25, 0.92, 0.3).normalize();
-        sun.color.set(0xfffaf0); sun.intensity = 2.8;
-        hemi.color.set(0xd8ecff); hemi.groundColor.set(0x93826a); hemi.intensity = 1.3;
-        skyTop.set('#3f8fe0'); skyBottom.set('#d6e9f7');
-      } else if (t === 'night') {
-        // Moonlight from high up (short shadows), a navy sky and every shop sign lit.
-        sunDir.set(-0.35, 0.75, 0.4).normalize();
-        sun.color.set(0xa8b8ff); sun.intensity = 1.0;
-        hemi.color.set(0x7080c0); hemi.groundColor.set(0x403848); hemi.intensity = 1.05;
-        skyTop.set('#060a1c'); skyBottom.set('#2a3160');
-        glow = 1.6;
-      } else {
-        sunDir.set(0.75, 0.22, -0.3).normalize();
-        sun.color.set(0xff9a55); sun.intensity = 1.7;
-        hemi.color.set(0xa99be0); hemi.groundColor.set(0x6a5650); hemi.intensity = 1.25;
-        skyTop.set('#2c3c7a'); skyBottom.set('#f08a5d');
-        glow = 0.9;
-      }
-      for (const m of glowMats) m.emissiveIntensity = glow * (m.userData.glow ?? 1);
-      const bg = makeSky();
-      if (bg) {
-        if (scene.background instanceof THREE.Texture) scene.background.dispose();
-        scene.background = bg;
-      }
-      scene.fog = new THREE.Fog(skyBottom.getHex(), 160, 620);
+      daylight.set(t);
+      for (const m of glowMats) m.emissiveIntensity = daylight.glow * (m.userData.glow ?? 1);
     },
+    dispose: () => daylight.dispose(),
   };
 }

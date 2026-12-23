@@ -304,7 +304,7 @@ const TEMPLATE = `
     <div class="maps"></div>
     <div class="menu-foot">
       <button class="btn-mute ghost">🔊 Sound on</button>
-      <span>Prototype · street layouts, one-way rules and real shop names from OpenStreetMap © OpenStreetMap contributors (ODbL) · other shop names were seen in Street View (SS15) or are made up, as are bays and building heights · vehicles, trees and street lights: <a href="https://polyfork.dev" target="_blank" rel="noopener">Polyfork</a> (CC BY 4.0) · voices: Kokoro TTS · other sounds synthesised</span>
+      <span>Prototype · street layouts, one-way rules and real shop names from OpenStreetMap © OpenStreetMap contributors (ODbL) · other shop names and the look of the streets come from street photos © KartaView contributors (CC BY-SA 4.0) or are made up, as are the bays · vehicles, trees and street lights: <a href="https://polyfork.dev" target="_blank" rel="noopener">Polyfork</a> (CC BY 4.0) · voices: Kokoro TTS · other sounds synthesised</span>
     </div>
   </div>
 </div>
@@ -328,7 +328,7 @@ const TEMPLATE = `
     </div>
     <div class="menu-foot">
       <button class="btn-mute ghost">🔊 Sound on</button>
-      <span>Prototype · real street layout of <span class="attrib-place"></span> from OpenStreetMap: map data and real shop names © OpenStreetMap contributors (ODbL) · other shop names were seen in Street View (SS15) or are made up, as are bays and building heights · vehicles, trees and street lights: <a href="https://polyfork.dev" target="_blank" rel="noopener">Polyfork</a> (CC BY 4.0) · voices: Kokoro TTS · other sounds synthesised</span>
+      <span>Prototype · real street layout of <span class="attrib-place"></span> from OpenStreetMap: map data and real shop names © OpenStreetMap contributors (ODbL) · other shop names and the look of the streets come from street photos © KartaView contributors (CC BY-SA 4.0) or are made up, as are the bays · vehicles, trees and street lights: <a href="https://polyfork.dev" target="_blank" rel="noopener">Polyfork</a> (CC BY 4.0) · voices: Kokoro TTS · other sounds synthesised</span>
     </div>
   </div>
 </div>

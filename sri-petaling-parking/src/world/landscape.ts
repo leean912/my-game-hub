@@ -4,10 +4,13 @@ import type { Physics } from '../core/physics.ts';
 import { ParkedInstances } from '../vehicle/carMesh.ts';
 import { CAR_TYPES, colorFor, randomHighwayType, type CarType } from '../vehicle/carTypes.ts';
 import { vehicleGeo } from '../vehicle/vehicleGeo.ts';
+import { Mesher, type P3 } from './facadeKit.ts';
 import { buildViaduct } from './lrt.ts';
 import type { NightLights } from './nightLights.ts';
 import type { Rect } from './mapData.ts';
+import { ASPHALT } from './roadway.ts';
 import { sceneryGeo, type SceneryModel } from './sceneryModels.ts';
+import { groundMaterial, of, surfaceMaterial } from './surface.ts';
 
 // The land between the streets, for maps that have a <map>-land.json (made by
 // scripts/landscape.ts from the map and OpenStreetMap): grass, car parks,
@@ -141,71 +144,19 @@ function seeded(seed: number) {
   };
 }
 
-/** Flat-coloured pieces merged into one mesh (vertex colours). */
-class Parts {
-  private list: THREE.BufferGeometry[] = [];
-  private c = new THREE.Color();
-  add(g: THREE.BufferGeometry, color: THREE.ColorRepresentation) {
-    const geo = g.index ? g.toNonIndexed() : g;
-    if (geo !== g) g.dispose();
-    this.c.set(color);
-    const n = geo.attributes.position.count;
-    const arr = new Float32Array(n * 3);
-    for (let i = 0; i < n; i++) arr.set([this.c.r, this.c.g, this.c.b], i * 3);
-    geo.setAttribute('color', new THREE.BufferAttribute(arr, 3));
-    if (!geo.attributes.uv) geo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(n * 2), 2));
-    if (!geo.attributes.normal) geo.computeVertexNormals();
-    this.list.push(geo);
-  }
-  box(cx: number, cy: number, cz: number, sx: number, sy: number, sz: number, color: THREE.ColorRepresentation, rotY = 0) {
-    const g = new THREE.BoxGeometry(sx, sy, sz);
-    if (rotY) g.rotateY(rotY);
-    g.translate(cx, cy, cz);
-    this.add(g, color);
-  }
-  /** Flat polygon with holes (rings flat [x, z, ...]) at height y. */
-  poly(rings: number[][], y: number, color: THREE.ColorRepresentation) {
-    const toV = (r: number[]) => { const out: THREE.Vector2[] = []; for (let k = 0; k < r.length; k += 2) out.push(new THREE.Vector2(r[k], -r[k + 1])); return out; };
-    const shape = new THREE.Shape(toV(rings[0]));
-    for (const h of rings.slice(1)) shape.holes.push(new THREE.Path(toV(h)));
-    const g = new THREE.ShapeGeometry(shape);
-    g.rotateX(-Math.PI / 2);
-    g.translate(0, y, 0);
-    this.add(g, color);
-  }
-  /** Quad from four corners (counter-clockwise seen from the side it faces). */
-  quad(a: THREE.Vector3Like, b: THREE.Vector3Like, c: THREE.Vector3Like, d: THREE.Vector3Like, color: THREE.ColorRepresentation) {
-    const g = new THREE.BufferGeometry();
-    g.setAttribute('position', new THREE.Float32BufferAttribute([a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z, a.x, a.y, a.z, c.x, c.y, c.z, d.x, d.y, d.z], 3));
-    g.computeVertexNormals();
-    this.add(g, color);
-  }
-  get empty() { return this.list.length === 0; }
-  build(mat: THREE.Material, cast = false, receive = true) {
-    const merged = this.list.length ? mergeGeometries(this.list, false) : null;
-    for (const p of this.list) p.dispose();
-    this.list = [];
-    const m = new THREE.Mesh(merged ?? new THREE.BufferGeometry(), mat);
-    m.castShadow = cast;
-    m.receiveShadow = receive;
-    m.matrixAutoUpdate = false;
-    return m;
-  }
-}
-
 const GROUND: Record<string, string> = {
-  park: '#7b9656',
-  scrub: '#66773f',
-  wood: '#55703f',
-  dirt: '#9b8162',
-  paved: '#b3a893',
-  parking: '#5c5f64',
+  park: of('grass', '#7b9656'),
+  scrub: of('grass', '#66773f'),
+  wood: of('grass', '#55703f'),
+  dirt: of('dirt', '#9b8162'),
+  paved: of('paving', '#b3a893'),
+  parking: of('asphalt', '#6e6d69'),
   playground: '#b86a4c',
   pitch: '#4c8a68',
   water: '#4b7f95',
 };
-const ASPHALT = '#4d5056';
-const CONCRETE = '#bdb8ae';
+const CONCRETE = of('concrete', '#bdb8ae');
+const KERB = of('plaster', '#bdb8ae');
 
 /** A ring pulled in by `d` metres (simple vertex offset; fine for convex-ish courts). */
 function insetRing(r: number[], d: number): number[] {
@@ -224,6 +175,16 @@ function insetRing(r: number[], d: number): number[] {
     out.push(r[2 * k] + nx * d * sgn, r[2 * k + 1] + nz * d * sgn);
   }
   return out;
+}
+
+/** Which way a piece of land lies: along its longest edge (radians). */
+function leaning(r: number[]) {
+  let best = 0, turn = 0;
+  for (let k = 0; k < r.length; k += 2) {
+    const dx = r[(k + 2) % r.length] - r[k], dz = r[(k + 3) % r.length] - r[k + 1], l = Math.hypot(dx, dz);
+    if (l > best) { best = l; turn = Math.atan2(dz, dx); }
+  }
+  return Math.round(turn * 200) / 200;
 }
 
 // ---------------------------------------------------------------- trees
@@ -436,9 +397,11 @@ function highwayRoutes(pieces: MapLand['highway']): Lane[] {
   return routes;
 }
 
-function buildHighway(group: THREE.Group, flatMat: THREE.Material, markMat: THREE.Material, land: MapLand, drive: DriveArea) {
-  const surf = new Parts(), marks = new Parts(), solid = new Parts();
-  const v = (x: number, y: number, z: number) => ({ x, y, z });
+const MOTORWAY = of('asphalt', '#6a6967');
+
+function buildHighway(group: THREE.Group, land: MapLand, drive: DriveArea) {
+  const surf = new Mesher(), marks = new Mesher(), solid = new Mesher();
+  const v = (x: number, y: number, z: number): P3 => [x, y, z];
   for (const p of land.highway) {
     const P = p.pts, n = P.length / 3;
     const hw = p.w / 2;
@@ -451,18 +414,13 @@ function buildHighway(group: THREE.Group, flatMat: THREE.Material, markMat: THRE
       const lift = p.bridge ? 0.02 : 0.03;
       const yA = ay + lift, yB = by + lift;
       // Road surface (two triangles), and a disc at the bend so pieces join up.
-      surf.quad(v(ax - nx * hw, yA, az - nz * hw), v(bx - nx * hw, yB, bz - nz * hw), v(bx + nx * hw, yB, bz + nz * hw), v(ax + nx * hw, yA, az + nz * hw), '#55585d');
-      if (k > 0) {
-        const g = new THREE.CircleGeometry(hw, 12);
-        g.rotateX(-Math.PI / 2);
-        g.translate(ax, yA, az);
-        surf.add(g, '#55585d');
-      }
+      surf.quad(v(ax - nx * hw, yA, az - nz * hw), v(bx - nx * hw, yB, bz - nz * hw), v(bx + nx * hw, yB, bz + nz * hw), v(ax + nx * hw, yA, az + nz * hw), MOTORWAY);
+      if (k > 0) surf.disc(ax, az, hw, yA, MOTORWAY, 12);
       // Edge lines and dashed lane lines.
       const line = (off: number, w: number, s0: number, s1: number) => {
         const x0 = ax + tx * s0 + nx * off, z0 = az + tz * s0 + nz * off, x1 = ax + tx * s1 + nx * off, z1 = az + tz * s1 + nz * off;
         const y0 = yA + (yB - yA) * (s0 / l) + 0.01, y1 = yA + (yB - yA) * (s1 / l) + 0.01;
-        marks.quad(v(x0 - nx * w, y0, z0 - nz * w), v(x1 - nx * w, y1, z1 - nz * w), v(x1 + nx * w, y1, z1 + nz * w), v(x0 + nx * w, y0, z0 + nz * w), '#e8e6df');
+        marks.quad(v(x0 - nx * w, y0, z0 - nz * w), v(x1 - nx * w, y1, z1 - nz * w), v(x1 + nx * w, y1, z1 + nz * w), v(x0 + nx * w, y0, z0 + nz * w), of('line', '#e8e6df'));
       };
       line(hw - 1.0, 0.08, 0, l);
       line(-hw + 1.0, 0.08, 0, l);
@@ -477,17 +435,17 @@ function buildHighway(group: THREE.Group, flatMat: THREE.Material, markMat: THRE
       for (const side of [1, -1]) {
         const ox = mx + nx * side * (hw - 0.2), oz = mz + nz * side * (hw - 0.2);
         if (my < 2 && (drive.contains(ox, oz) || drive.kerbDistance(ox, oz, 1) < 0.6)) continue;
-        solid.box(ox, my + 0.42, oz, 0.4, 0.85, l + 0.1, CONCRETE, yaw);
+        solid.block(ox, my + 0.42, oz, 0.4, 0.85, l + 0.1, CONCRETE, yaw, 0.5);
       }
       if (p.bridge && Math.max(ay, by) > 1.5) {
         // Deck: sides and underside of the slab.
         for (const side of [1, -1]) {
           const ex = nx * side * hw, ez = nz * side * hw;
           const a0 = v(ax + ex, ay - 1.1, az + ez), b0 = v(bx + ex, by - 1.1, bz + ez), b1 = v(bx + ex, by, bz + ez), a1 = v(ax + ex, ay, az + ez);
-          if (side > 0) solid.quad(b0, a0, a1, b1, '#b8b3a8');
-          else solid.quad(a0, b0, b1, a1, '#b8b3a8');
+          if (side > 0) solid.quad(b0, a0, a1, b1, CONCRETE, undefined, 0.1, 0.7);
+          else solid.quad(a0, b0, b1, a1, CONCRETE, undefined, 0.1, 0.7);
         }
-        solid.quad(v(ax + nx * hw, ay - 1.1, az + nz * hw), v(bx + nx * hw, by - 1.1, bz + nz * hw), v(bx - nx * hw, by - 1.1, bz - nz * hw), v(ax - nx * hw, ay - 1.1, az - nz * hw), '#a9a497');
+        solid.quad(v(ax + nx * hw, ay - 1.1, az + nz * hw), v(bx + nx * hw, by - 1.1, bz + nz * hw), v(bx - nx * hw, by - 1.1, bz - nz * hw), v(ax - nx * hw, ay - 1.1, az - nz * hw), of('concrete', '#a9a497'));
       }
     }
     // Piers under the flyovers, every ~30 m (never standing in a street).
@@ -502,16 +460,16 @@ function buildHighway(group: THREE.Group, flatMat: THREE.Material, markMat: THRE
           const yaw = Math.atan2(bx - ax, bz - az);
           const foot = [[0, 0], [1.6, 0], [-1.6, 0], [0, 1], [0, -1]].map(([a, b]) => [x + Math.cos(yaw) * a + Math.sin(yaw) * b, z - Math.sin(yaw) * a + Math.cos(yaw) * b]);
           if (foot.some(([fx, fz]) => drive.contains(fx, fz) || drive.kerbDistance(fx, fz, 1.2) < 1)) continue;
-          solid.box(x, (y - 1.1) / 2, z, 2.2, y - 1.1, 1.4, '#c2bdb1', yaw + Math.PI / 2);
-          solid.box(x, y - 1.6, z, Math.min(p.w * 0.85, 12), 0.9, 1.7, '#c2bdb1', yaw + Math.PI / 2);
+          solid.block(x, (y - 1.1) / 2, z, 2.2, y - 1.1, 1.4, CONCRETE, yaw + Math.PI / 2, 0.7);
+          solid.block(x, y - 1.6, z, Math.min(p.w * 0.85, 12), 0.9, 1.7, CONCRETE, yaw + Math.PI / 2, 0.7);
         }
         acc -= l;
       }
     }
   }
-  group.add(surf.build(flatMat));
-  group.add(marks.build(markMat));
-  group.add(solid.build(flatMat, true));
+  group.add(surf.build(groundMaterial(3), { receive: true }, true));
+  group.add(marks.build(groundMaterial(5, { roughness: 0.8 }), { receive: true }, true));
+  group.add(solid.build(surfaceMaterial(), { cast: true, receive: true }, true));
 }
 
 /** Traffic on the motorway: cars along each route at a steady speed per lane, looping back to the start. */
@@ -581,39 +539,37 @@ export interface Landscape {
 }
 
 /**
- * Draw the land cover into `group` (the play area is `bounds`).
- * `flatMat` / `markMat` are the world's vertex-coloured materials (markings use polygon offset).
+ * Draw the land cover into `group` (the play area is `bounds`), on the grass and round the
+ * streets that roadway.ts has laid; `covered` tells where the shops' upper floors stand out over the pavement.
  */
-export function buildLandscape(group: THREE.Group, land: MapLand, bounds: Rect, flatMat: THREE.Material, markMat: THREE.Material): Landscape {
+export function buildLandscape(group: THREE.Group, land: MapLand, bounds: Rect, covered: (x: number, z: number) => boolean = () => false): Landscape {
   const drive = new DriveArea(land);
 
   // ---- ground: everything that isn't plain grass, then the drivable area (rounded corners and all)
-  const ground = new Parts();
+  const ground = new Mesher();
   for (const [kind, polys] of Object.entries(land.areas)) {
-    for (const poly of polys) ground.poly(poly, 0.003, GROUND[kind] ?? '#888');
+    for (const poly of polys) ground.ground(poly, 0.003, GROUND[kind] ?? '#888888', leaning(poly[0]));
   }
-  const groundMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 });
-  group.add(ground.build(groundMat));
-  const fill = new Parts();
-  for (const poly of land.drive) fill.poly(poly, 0.006, ASPHALT);
-  group.add(fill.build(flatMat));
+  if (!ground.empty) group.add(ground.build(groundMaterial(1), { receive: true }, true));
+  const fill = new Mesher();
+  for (const poly of land.drive) fill.ground(poly, 0.006, ASPHALT);
 
   // Court lines.
-  const lines = new Parts();
+  const lines = new Mesher();
   for (const poly of land.areas.pitch ?? []) {
     const r = insetRing(poly[0], 1.2), n = r.length / 2;
     for (let k = 0; k < n; k++) {
       const ax = r[2 * k], az = r[2 * k + 1], bx = r[(2 * k + 2) % r.length], bz = r[(2 * k + 3) % r.length];
       const l = Math.hypot(bx - ax, bz - az) || 1, nx = ((bz - az) / l) * 0.05, nz = (-(bx - ax) / l) * 0.05;
-      lines.quad({ x: ax - nx, y: 0.02, z: az - nz }, { x: bx - nx, y: 0.02, z: bz - nz }, { x: bx + nx, y: 0.02, z: bz + nz }, { x: ax + nx, y: 0.02, z: az + nz }, '#f2f2ee');
+      lines.ground([[ax - nx, az - nz, bx - nx, bz - nz, bx + nx, bz + nz, ax + nx, az + nz]], 0.02, of('line', '#f2f2ee'));
     }
   }
-  if (!lines.empty) group.add(lines.build(markMat));
+  if (!lines.empty) group.add(lines.build(groundMaterial(5), { receive: true }, true));
 
   // ---- kerbs: painted black and white along the verges, plain concrete by paving and car parks
   const painted: number[] = [], paintedUv: number[] = [];
-  const plain = new Parts();
-  const barrier = new Parts();
+  const plain = new Mesher();
+  const barrier = new Mesher();
   const KH = 0.15, KW = 0.2;
   const rings = land.drive.flat();
   // Street lights on the verges, about every 32 m, not in a tree.
@@ -638,7 +594,7 @@ export function buildLandscape(group: THREE.Group, land: MapLand, bounds: Rect, 
       // Run a little past both ends so neighbouring pieces close up at bends.
       const sx = ax - tx * 0.08, sz = az - tz * 0.08, ex = bx + tx * 0.08, ez = bz + tz * 0.08;
       if (what === 'm') {
-        barrier.box((ax + bx) / 2 + ox * 0.25, 0.42, (az + bz) / 2 + oz * 0.25, 0.4, 0.85, l + 0.1, CONCRETE, Math.atan2(tx, tz));
+        barrier.block((ax + bx) / 2 + ox * 0.25, 0.42, (az + bz) / 2 + oz * 0.25, 0.4, 0.85, l + 0.1, CONCRETE, Math.atan2(tx, tz), 0.5);
         u += l;
         continue;
       }
@@ -646,13 +602,19 @@ export function buildLandscape(group: THREE.Group, land: MapLand, bounds: Rect, 
       if ((what === 'g' || what === 'p') && l >= 3) {
         for (; nextLamp < u + l; nextLamp += 32) {
           if (nextLamp < u) continue;
-          const t = nextLamp - u, x = ax + tx * t + ox * 0.55, z = az + tz * t + oz * 0.55;
+          // (not under a building: a few metres along the kerb, if there's a gap there)
+          const spot = (t: number) => [ax + tx * t + ox * 0.55, az + tz * t + oz * 0.55] as const;
+          const t = [0, 3, -3, 6, -6, 9, -9].map((d) => nextLamp - u + d).find((v) => v > 0.5 && v < l - 0.5 && !covered(...spot(v)));
+          if (t === undefined) continue;
+          const [x, z] = spot(t);
           if (x < bounds.x0 - 30 || x > bounds.x1 + 30 || z < bounds.z0 - 30 || z > bounds.z1 + 30) continue;
           if (drive.contains(x, z) || drive.kerbDistance(x, z, 0.5) < 0.4 || nearTree(x, z)) continue;
           lamps.push({ x, z, yaw: Math.atan2(-ox, -oz) });
         }
       } else if (nextLamp < u + l) nextLamp = u + l + 6;
-      const P = (x: number, z: number, out: number, y: number) => ({ x: x + ox * out, y, z: z + oz * out });
+      const P = (x: number, z: number, out: number, y: number): P3 => [x + ox * out, y, z + oz * out];
+      // Dirt gathers along it, in the gutter.
+      fill.quad(P(sx, sz, 0, 0.0065), P(ex, ez, 0, 0.0065), P(ex, ez, -0.55, 0.0065), P(sx, sz, -0.55, 0.0065), ASPHALT, undefined, 0.75, 0);
       // Each face's corners anticlockwise as seen from the side it faces.
       const faces = [
         [P(ex, ez, 0, 0), P(sx, sz, 0, 0), P(sx, sz, 0, KH), P(ex, ez, 0, KH)], // road side
@@ -663,12 +625,12 @@ export function buildLandscape(group: THREE.Group, land: MapLand, bounds: Rect, 
         // UVs run along the kerb (one painted block per metre, continuing round the ring).
         for (const [a, b, c, d] of faces) {
           for (const p of [a, b, c, a, c, d]) {
-            painted.push(p.x, p.y, p.z);
-            paintedUv.push(u + (p.x - ax) * tx + (p.z - az) * tz, 0.5);
+            painted.push(...p);
+            paintedUv.push(u + (p[0] - ax) * tx + (p[2] - az) * tz, 0.5);
           }
         }
       } else {
-        for (const [a, b, c, d] of faces) plain.quad(a, b, c, d, CONCRETE);
+        for (const [a, b, c, d] of faces) plain.quad(a, b, c, d, KERB);
       }
       u += l;
     }
@@ -691,12 +653,13 @@ export function buildLandscape(group: THREE.Group, land: MapLand, bounds: Rect, 
     m.matrixAutoUpdate = false;
     group.add(m);
   }
-  if (!plain.empty) group.add(plain.build(flatMat));
-  if (!barrier.empty) group.add(barrier.build(flatMat, true));
+  group.add(fill.build(groundMaterial(2), { receive: true }, true));
+  if (!plain.empty) group.add(plain.build(groundMaterial(0), { receive: true }, true));
+  if (!barrier.empty) group.add(barrier.build(surfaceMaterial(), { cast: true, receive: true }, true));
 
   // ---- fences: blue hoarding round the building site, chain-link round the courts
-  const fence = new Parts();
-  const meshPanels = new Parts();
+  const fence = new Mesher();
+  const meshPanels = new Mesher();
   for (const f of land.fences) {
     const P = f.pts;
     for (let k = 0; k + 3 < P.length; k += 2) {
@@ -705,22 +668,23 @@ export function buildLandscape(group: THREE.Group, land: MapLand, bounds: Rect, 
       if (l < 0.05) continue;
       const mx = (ax + bx) / 2, mz = (az + bz) / 2, yaw = Math.atan2(bx - ax, bz - az);
       if (f.kind === 'hoarding') {
-        fence.box(mx, 1.0, mz, 0.06, 2.0, l + 0.02, '#2f62a8', yaw);
-        fence.box(mx, 2.2, mz, 0.07, 0.4, l + 0.02, '#f1f1ee', yaw);
+        fence.block(mx, 1.0, mz, 0.06, 2.0, l + 0.02, '#2f62a8', yaw);
+        fence.block(mx, 2.2, mz, 0.07, 0.4, l + 0.02, '#f1f1ee', yaw);
       } else {
-        fence.box(mx, 3.0, mz, 0.05, 0.05, l, '#2e4a38', yaw);
-        for (let s = 0; s < l; s += 3) fence.box(ax + ((bx - ax) * s) / l, 1.5, az + ((bz - az) * s) / l, 0.06, 3, 0.06, '#2e4a38');
-        meshPanels.quad({ x: ax, y: 0, z: az }, { x: bx, y: 0, z: bz }, { x: bx, y: 3, z: bz }, { x: ax, y: 3, z: az }, '#3e5a48');
+        fence.block(mx, 3.0, mz, 0.05, 0.05, l, '#2e4a38', yaw);
+        for (let s = 0; s < l; s += 3) fence.block(ax + ((bx - ax) * s) / l, 1.5, az + ((bz - az) * s) / l, 0.06, 3, 0.06, '#2e4a38');
+        meshPanels.quad([ax, 0, az], [bx, 0, bz], [bx, 3, bz], [ax, 3, az], '#3e5a48');
       }
     }
   }
-  if (!fence.empty) group.add(fence.build(flatMat, true));
+  if (!fence.empty) group.add(fence.build(surfaceMaterial(), { cast: true, receive: true }, true));
   if (!meshPanels.empty) {
-    group.add(meshPanels.build(new THREE.MeshStandardMaterial({ vertexColors: true, transparent: true, opacity: 0.32, side: THREE.DoubleSide, depthWrite: false })));
+    group.add(meshPanels.build(new THREE.MeshStandardMaterial({ vertexColors: true, transparent: true, opacity: 0.32, side: THREE.DoubleSide, depthWrite: false }), { receive: true }));
   }
 
   // ---- trees and street lights, cars in the car parks, the motorway
-  const scenery = new Scenery(group, land.trees, lamps);
+  const trees = land.trees.filter((_, i, all) => !covered(all[i - (i % 4)], all[i - (i % 4) + 1]));
+  const scenery = new Scenery(group, trees, lamps);
   const n = land.lotCars.length / 3;
   let lot: ParkedInstances | null = null;
   if (n) {
@@ -736,10 +700,10 @@ export function buildLandscape(group: THREE.Group, land: MapLand, bounds: Rect, 
   }
   let traffic: ReturnType<typeof highwayTraffic> | null = null;
   if (land.highway.length) {
-    buildHighway(group, flatMat, markMat, land, drive);
+    buildHighway(group, land, drive);
     traffic = highwayTraffic(group, land);
   }
-  const trains = land.rail?.length ? buildViaduct(group, flatMat, land.rail, drive) : null;
+  const trains = land.rail?.length ? buildViaduct(group, land.rail, drive) : null;
 
   // Where each street light's lamp is: the lens under its head, out over the road.
   const lampGeo = sceneryGeo('streetLight');

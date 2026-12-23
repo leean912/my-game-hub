@@ -157,6 +157,7 @@ async function boot() {
   const destroySession = () => {
     scene.remove(dbgLines);
     disposeScene(scene);
+    world.dispose();
     // The old Rapier world is just dropped: its JS wrappers free the WASM side when
     // they're garbage-collected (world.free() refuses while the car's vehicle
     // controller still holds on to the bodies).

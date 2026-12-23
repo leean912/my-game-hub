@@ -80,4 +80,5 @@ To get the site into Google: in [Google Search Console](https://search.google.co
 ## Licence
 
 Code is MIT licensed (see [LICENSE](LICENSE)). Map data in Parking Rush is © OpenStreetMap contributors, under the
-Open Database License (ODbL 1.0).
+Open Database License (ODbL 1.0); its shop fronts were drawn after street photos © KartaView contributors (CC BY-SA 4.0),
+none of which are included.

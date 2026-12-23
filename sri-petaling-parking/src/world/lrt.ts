@@ -1,27 +1,31 @@
 import * as THREE from 'three';
 import { VEHICLE_NIGHT } from '../vehicle/carMesh.ts';
-import { FacadeKit, Frame, hasDOM, Mesher, windowUv } from './facadeKit.ts';
-import { walls } from './landmarks.ts';
+import { windowUv } from './facadeArt.ts';
+import { FacadeKit, Frame, Mesher } from './facadeKit.ts';
+import { walls } from './landmarkKit.ts';
 import type { DriveArea } from './landscape.ts';
 import { MAP, MAP_DEF, type V2 } from './mapData.ts';
 import type { NightLights } from './nightLights.ts';
 import type { ShopAtlas } from './shopAtlas.ts';
+import { hasDOM, surfaceMaterial } from './surface.ts';
 
-// The Kelana Jaya line past SS15, after Google Maps and Street View: the concrete box
+// The Kelana Jaya line past SS15, after street photos of it: the stained concrete box
 // girders on portal frames, the SS 15 station (concourse, island platform, the long
-// metal roof on white trusses, the stair and link bridge from the SS17 side, the lift
-// by Jalan SS 15/4) and the Innovia Metro 300 trains in Rapid KL's white and blue.
+// curved metal roof on white trusses, a tower in grey louvres, the entrance under its
+// folded canopy with the covered stair up, the stair and link bridge from the SS17 side)
+// and the Innovia Metro 300 trains in Rapid KL's white and blue.
 // All of it is scenery: nothing here has a collider.
 
 type P3 = [number, number, number];
 type XY = [number, number];
 type Rail = { y: number; pts: number[] };
 
-/** Extrude an outline (anticlockwise seen from the far end) from s0 to s1; `at` places it. */
-function extrude(m: Mesher, at: (u: number, y: number, s: number) => P3, outline: XY[], s0: number, s1: number, color: string, caps = false) {
+/** Extrude an outline (anticlockwise seen from the far end) from s0 to s1; `at` places it, `age` says how stained it is by height. */
+function extrude(m: Mesher, at: (u: number, y: number, s: number) => P3, outline: XY[], s0: number, s1: number, color: string, caps = false, age: (y: number) => number = () => 0) {
   for (let i = 0; i < outline.length; i++) {
-    const a = outline[i], b = outline[(i + 1) % outline.length];
-    m.quad(at(a[0], a[1], s0), at(b[0], b[1], s0), at(b[0], b[1], s1), at(a[0], a[1], s1), color);
+    const a = outline[i], b = outline[(i + 1) % outline.length], p = age(a[1]), q = age(b[1]);
+    m.tri(at(a[0], a[1], s0), at(b[0], b[1], s0), at(b[0], b[1], s1), color, undefined, undefined, undefined, [p, q, q]);
+    m.tri(at(a[0], a[1], s0), at(b[0], b[1], s1), at(a[0], a[1], s1), color, undefined, undefined, undefined, [p, q, p]);
   }
   if (!caps) return;
   for (let i = 1; i + 1 < outline.length; i++) {
@@ -31,16 +35,33 @@ function extrude(m: Mesher, at: (u: number, y: number, s: number) => P3, outline
   }
 }
 
+/** A thin bar from one point to another, `w` thick. */
+function bar(m: Mesher, a: P3, b: P3, w: number, color: string) {
+  const l = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]) || 1, t = [(b[0] - a[0]) / l, (b[1] - a[1]) / l, (b[2] - a[2]) / l];
+  // two directions across it
+  const u: P3 = Math.abs(t[1]) > 0.9 ? [1, 0, 0] : [t[2] / Math.hypot(t[0], t[2]), 0, -t[0] / Math.hypot(t[0], t[2])];
+  const v: P3 = [t[1] * u[2] - t[2] * u[1], t[2] * u[0] - t[0] * u[2], t[0] * u[1] - t[1] * u[0]];
+  const at = (p: P3, i: number): P3 => {
+    const [j, k] = ([[-1, -1], [1, -1], [1, 1], [-1, 1]] as const)[i & 3];
+    return [0, 1, 2].map((n) => p[n] + ((u[n] * j + v[n] * k) * w) / 2) as P3;
+  };
+  for (let i = 0; i < 4; i++) m.quad(at(a, i), at(a, i + 1), at(b, i + 1), at(b, i), color);
+}
+
 const rect = (u0: number, u1: number, y0: number, y1: number): XY[] => [[u0, y0], [u1, y0], [u1, y1], [u0, y1]];
 
-/** A square column, narrowing a little toward the top. */
-function column(m: Mesher, x: number, z: number, yaw: number, bottom: number, top: number, y0: number, y1: number, color: string) {
+/** A square column, `bottom` and `top` half as wide there; dark runs down from its head. */
+function column(m: Mesher, x: number, z: number, yaw: number, bottom: number, top: number, y0: number, y1: number, color: string, age = 0.55) {
   const c = Math.cos(yaw), s = Math.sin(yaw);
   const corner = (h: number, y: number, i: number): P3 => {
     const [u, v] = ([[-h, -h], [-h, h], [h, h], [h, -h]] as const)[i % 4];
     return [x + u * c + v * s, y, z - u * s + v * c];
   };
-  for (let i = 0; i < 4; i++) m.quad(corner(bottom, y0, i), corner(bottom, y0, i + 1), corner(top, y1, i + 1), corner(top, y1, i), color);
+  const mid = Math.max(y0, y1 - 3), half = bottom + ((top - bottom) * (mid - y0)) / (y1 - y0 || 1);
+  for (let i = 0; i < 4; i++) {
+    if (mid > y0) m.quad(corner(bottom, y0, i), corner(bottom, y0, i + 1), corner(half, mid, i + 1), corner(half, mid, i), color, undefined, y0 < 0.1 ? 0.25 : 0, 0);
+    m.quad(corner(half, mid, i), corner(half, mid, i + 1), corner(top, y1, i + 1), corner(top, y1, i), color, undefined, 0, age);
+  }
 }
 
 /** Where a track crosses `z` (the first place), or null. */
@@ -102,7 +123,8 @@ export function buildStation({ group, kit, signs, drive, footprint, glowMats }: 
   // (a box from its corners, in either order)
   const block = (bx0: number, bx1: number, y0: number, y1: number, bz0: number, bz1: number, color: string) => m.block((bx0 + bx1) / 2, (y0 + y1) / 2, (bz0 + bz1) / 2, Math.abs(bx1 - bx0), Math.abs(y1 - y0), Math.abs(bz1 - bz0), color);
   const sign = (name: string, bg: string, fg: string, x: number, y: number, z: number, w: number, h: number, ox: number, oz: number, tag?: string) => signs.add({ name, bg, fg, tag }, x, y, z, w, h, ox, oz);
-  const red = '#c8232b', white = '#eef0ef', silver = '#cfd3d6', concrete = '#cbc7bd';
+  const red = '#c8232b', white = '#eef0ef', silver = '#cfd3d6', concrete = 'concrete#c6c4be', render = 'plaster#e6e8e7';
+  const free = (ax0: number, ax1: number, az0: number, az1: number) => { for (let x = ax0; x <= ax1 + 0.01; x += (ax1 - ax0) / Math.ceil(ax1 - ax0)) for (let z = az0; z <= az1 + 0.01; z += (az1 - az0) / Math.ceil(az1 - az0)) if (drive.contains(x, z)) return false; return true; };
 
   // ---- street level. The building can't be driven into (as before), so say why at the
   // roads: water-filled barriers there, a stone wall and mesh fence everywhere else.
@@ -142,8 +164,7 @@ export function buildStation({ group, kit, signs, drive, footprint, glowMats }: 
     sign('JALAN DITUTUP', '#f4c400', '#141414', x, y, z, w2 * 2 - 0.1, 0.9, F.ox, F.oz, 'ROAD CLOSED');
   }
   function fence(F: Frame, a: number, b: number) {
-    m.box(F, a, b, 0, 1.1, -0.35, 0, '#8e877b'); // stone-faced wall
-    for (let y = 0.27; y < 1.05; y += 0.27) m.box(F, a, b, y, y + 0.03, 0, 0.015, '#6f695f');
+    m.box(F, a, b, 0, 1.1, -0.35, 0, 'concrete#a39d92', 0.6);
     m.box(F, a, b, 1.1, 1.18, -0.38, 0.03, '#b9b4aa');
     see.rect(F, a, b, 1.18, 2.55, -0.18, '#aab3b8');
     for (let s = a; s < b; s += 2.4) m.box(F, s, s + 0.07, 1.18, 2.6, -0.22, -0.14, '#5f676e');
@@ -155,15 +176,17 @@ export function buildStation({ group, kit, signs, drive, footprint, glowMats }: 
   for (let z = z0 + 4.9; z < z1 - 2; z += 11.4) {
     for (const x of colX) {
       if (!clear(x, z, 0.8)) continue;
-      column(m, x, z, 0, 0.72, 0.62, 0, 5.6, concrete);
+      column(m, x, z, 0, 0.72, 0.66, 0, 5.6, concrete);
       column(m, x, z, 0, 0.55, 0.55, 6.2, 9.2, concrete);
     }
-    block(x0 + 0.8, x1 - 0.8, 4.98, 5.6, z - 0.45, z + 0.45, '#c3bfb5');
+    // white ones on the street side, right up to the platforms' outer wall
+    if (clear(x1 - 0.95, z, 0.6)) column(m, x1 - 0.95, z, 0, 0.5, 0.5, 0, 9.05, render, 0.3);
+    block(x0 + 0.8, x1 - 0.8, 4.98, 5.6, z - 0.45, z + 0.45, 'concrete#c0beb7');
   }
 
   // ---- concourse: white walls, louvres, a window band and the station's red name boards
   const cw0 = x0 + 2.2, cw1 = x1 - 1.8, cz0 = z0 + 8.9, cz1 = z1 - 8.5;
-  block(cw0 - 0.2, cw1 + 0.2, 5.6, 6.2, cz0 - 0.5, cz1 + 0.5, '#d9dcdf');
+  block(cw0 - 0.2, cw1 + 0.2, 5.6, 6.2, cz0 - 0.5, cz1 + 0.5, 'concrete#cfd0cd');
   const sides = [
     new Frame(cw0, (cz0 + cz1) / 2, -1, 0, cz1 - cz0),
     new Frame(cw1, (cz0 + cz1) / 2, 1, 0, cz1 - cz0),
@@ -172,8 +195,8 @@ export function buildStation({ group, kit, signs, drive, footprint, glowMats }: 
   ];
   for (const F of sides) {
     const len = F.len, mid = len / 2;
-    m.rect(F, 0, len, 6.2, 9.2, 0, white);
-    for (let y = 6.38; y < 7.55; y += 0.29) m.box(F, 0.25, len - 0.25, y, y + 0.08, 0, 0.17, '#b4bbc0');
+    m.worn(F, 0, len, 6.2, 9.2, 0, render, 0.3);
+    m.box(F, 0.25, len - 0.25, 6.34, 7.56, 0, 0.12, 'blinds#c3c8cb');
     const count = Math.max(1, Math.floor(len / 2.1)), w = len / count;
     const [wx, , wz] = F.p(mid, 0, 0);
     for (let i = 0; i < count; i++) {
@@ -190,20 +213,18 @@ export function buildStation({ group, kit, signs, drive, footprint, glowMats }: 
 
   // ---- track level: outer parapets and the posts that carry the roof
   for (const [x, out] of [[x0 + 0.6, -1], [x1 - 0.6, 1]] as const) {
-    block(x - 0.14, x + 0.14, 9.0, 11.3, z0 + 1, z1 - 1, white);
+    block(x - 0.14, x + 0.14, 9.0, 11.3, z0 + 1, z1 - 1, render);
     for (let z = z0 + 4; z < z1 - 2; z += 3.15) block(x + out * 0.14, x + out * 0.17, 9.15, 11.3, z - 0.035, z + 0.035, '#aeb4b9');
     block(x + out * 0.14, x + out * 0.19, 10.62, 10.86, z0 + 1, z1 - 1, red);
-    for (let z = z0 + 4; z < z1 - 2; z += 6.3) block(x - 0.12, x + 0.12, 11.3, 15.05, z - 0.12, z + 0.12, '#e6e8ea');
+    // the roof stands on pairs of raking struts
+    for (let z = z0 + 5.2; z < z1 - 4; z += 6.3) for (const dz of [-1.5, 1.5]) bar(m, [x, 11.25, z], [x + out * 0.1, 15.1, z + dz], 0.17, '#e6e8ea');
     for (const y of [13.55, 13.95, 14.35]) block(x + out * 0.14, x + out * 0.2, y, y + 0.14, z0 + 3, z1 - 3, '#b4bbc0');
   }
 
   // ---- the island platform between the tracks, with its edge screens
   const pw = xw + 1.75, pe = xe - 1.75;
-  block(pw + 0.55, pe - 0.55, 9.2, 11.6, z0 + 6, z1 - 10, '#c4c8cc');
-  for (let y = 9.55; y < 11.3; y += 0.36) {
-    for (const z of [z0 + 5.93, z1 - 9.93]) block(pw + 0.75, pe - 0.75, y, y + 0.1, z - 0.04, z + 0.04, '#8d949a');
-  }
-  block(pw, pe, 11.6, 11.95, z0 + 6, z1 - 10, '#cbc8c1');
+  block(pw + 0.55, pe - 0.55, 9.2, 11.6, z0 + 6, z1 - 10, 'blinds#b4b9bd');
+  block(pw, pe, 11.6, 11.95, z0 + 6, z1 - 10, concrete);
   for (const [x, inward] of [[pw, 1], [pe, -1]] as const) {
     block(x + inward * 0.3, x + inward * 0.45, 11.95, 11.97, z0 + 6, z1 - 10, '#e2b42b');
     for (let z = z0 + 6; z <= z1 - 10; z += 2.1) block(x - 0.04, x + 0.04, 11.95, 13.45, z - 0.04, z + 0.04, '#eef0f2');
@@ -211,24 +232,32 @@ export function buildStation({ group, kit, signs, drive, footprint, glowMats }: 
     see.quad([x, 12.05, z0 + 6], [x, 12.05, z1 - 10], [x, 13.4, z1 - 10], [x, 13.4, z0 + 6], '#bfe0ea');
   }
 
-  // ---- the roof: two metal wings, a raised clerestory, white arched trusses
+  // ---- the roof: two curved metal wings, a raised clerestory, white arched trusses
   const xa = x0 + 0.35, xb = x1 - 0.35, ra = z0 + 3.9, rb = z1 - 3.4;
-  const eave = 15.1, knee = 16.45;
+  const eave = 15.1, knee = 17.1, wing = 7;
   const at = (u: number, y: number, s: number): P3 => [u, y, s];
-  for (let z = ra, i = 0; z < rb - 0.01; z += 1.15, i++) {
-    const to = Math.min(rb, z + 1.15), c = i % 2 ? '#c3c9ce' : '#d6dadd';
-    extrude(m, at, [[xa, eave - 0.12], [xm - 2.6, knee - 0.12], [xm - 2.6, knee], [xa, eave]], z, to, c, true);
-    extrude(m, at, [[xm + 2.6, knee - 0.12], [xb, eave - 0.12], [xb, eave], [xm + 2.6, knee]], z, to, c, true);
-    extrude(m, at, [[xm - 3.3, 16.95], [xm, 17.5], [xm + 3.3, 16.95], [xm + 3.3, 17.07], [xm, 17.62], [xm - 3.3, 17.07]], z, to, c);
+  /** How high the roof is over x: a wing curves up from its eave to the clerestory. */
+  const roofAt = (x: number) => {
+    const t = x < xm ? (x - xa) / (xm - 2.6 - xa) : (xb - x) / (xb - xm - 2.6);
+    return eave + (knee - eave) * Math.sin((Math.min(1, Math.max(0, t)) * Math.PI) / 2);
+  };
+  for (const [e, k] of [[xa, xm - 2.6], [xb, xm + 2.6]] as const) for (let i = 0; i < wing; i++) {
+    const p = e + ((k - e) * i) / wing, q = e + ((k - e) * (i + 1)) / wing, [l, r] = p < q ? [p, q] : [q, p];
+    m.quad([l, roofAt(l), rb], [r, roofAt(r), rb], [r, roofAt(r), ra], [l, roofAt(l), ra], 'metal#cfd4d8');
+    m.quad([r, roofAt(r) - 0.12, rb], [l, roofAt(l) - 0.12, rb], [l, roofAt(l) - 0.12, ra], [r, roofAt(r) - 0.12, ra], 'metal#c3c8cc');
+    for (const [z, front] of [[rb, 1], [ra, -1]] as const) {
+      const [f, g] = front > 0 ? [l, r] : [r, l];
+      m.quad([f, roofAt(f) - 0.3, z], [g, roofAt(g) - 0.3, z], [g, roofAt(g) + 0.04, z], [f, roofAt(f) + 0.04, z], '#e3e6e8');
+    }
   }
+  extrude(m, at, [[xm - 3.3, 17.6], [xm, 18.15], [xm + 3.3, 17.6], [xm + 3.3, 17.72], [xm, 18.27], [xm - 3.3, 17.72]], ra, rb, 'metal#c9ced2', true);
   for (const x of [xa, xb]) block(x - 0.07, x + 0.07, eave - 0.42, eave + 0.06, ra - 0.05, rb + 0.05, white);
-  for (const x of [xm - 2.7, xm + 2.7]) for (let z = ra + 0.2; z < rb; z += 3.9) block(x - 0.07, x + 0.07, knee - 0.1, 17.0, z - 0.07, z + 0.07, '#8d949a');
-  const roofAt = (x: number) => (x < xm - 2.6 ? eave + ((x - xa) / (xm - 2.6 - xa)) * (knee - eave) : x > xm + 2.6 ? eave + ((xb - x) / (xb - xm - 2.6)) * (knee - eave) : knee);
+  for (const x of [xm - 2.7, xm + 2.7]) for (let z = ra + 0.2; z < rb; z += 3.9) block(x - 0.07, x + 0.07, knee - 0.1, 17.65, z - 0.07, z + 0.07, '#8d949a');
   for (let z = ra + 0.1; z < rb; z += (rb - ra - 0.2) / 9) {
     const n = 12;
     const chord = (i: number): XY => {
       const t = i / n;
-      return [xa + 0.1 + (xb - xa - 0.2) * t, 14.75 + 4 * 1.35 * t * (1 - t)];
+      return [xa + 0.1 + (xb - xa - 0.2) * t, 14.75 + 4 * 1.75 * t * (1 - t)];
     };
     for (let i = 0; i < n; i++) {
       const [ax, ay] = chord(i), [bx, by] = chord(i + 1);
@@ -252,11 +281,21 @@ export function buildStation({ group, kit, signs, drive, footprint, glowMats }: 
   glowMats.push(lit);
   group.add(lamp.build(lit));
 
-  // ---- radio mast
-  const mx = x1 - 1.6, mz = z1 - 5;
-  block(mx - 0.08, mx + 0.08, 15, 25.5, mz - 0.08, mz + 0.08, '#b0b5ba');
-  for (let y = 17; y < 25.5; y += 1.7) block(mx - 0.55, mx + 0.55, y, y + 0.07, mz - 0.04, mz + 0.04, '#b0b5ba');
-  block(mx - 0.2, mx + 0.2, 25.5, 26.4, mz - 0.2, mz + 0.2, red);
+  // ---- radio mast: a red and white lattice
+  const mx = x1 - 1.6, mz = z1 - 17.5, leg = 0.42;
+  for (let y = 15, i = 0; y < 26.9; y += 1.5, i++) {
+    const c = (i >> 1) % 2 ? '#e9e9e6' : red, foot = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([a, b]) => [mx + a * leg, y, mz + b * leg] as P3);
+    foot.forEach((p, k) => { const q = foot[(k + 1) % 4]; bar(m, p, [p[0], y + 1.5, p[2]], 0.09, c); bar(m, p, [q[0], y + 1.5, q[2]], 0.05, c); });
+  }
+
+  // ---- a tower by the street, clad in grey louvres from the ground up to the roof
+  const tw = [x1 - 6.8, x1 - 0.3, z1 - 15, z1 - 0.5] as const;
+  if (free(...tw)) {
+    block(tw[0], tw[1], 3.1, 14.7, tw[2], tw[3], 'blinds#989b93');
+    block(tw[0], tw[1], 0, 3.1, tw[2], tw[3], render);
+    block(tw[0] - 0.05, tw[1] + 0.12, 14.7, 15, tw[2] - 0.12, tw[3] + 0.12, '#dfe1df');
+    for (const F of walls([[tw[0], tw[2]], [tw[1], tw[2]], [tw[1], tw[3]], [tw[0], tw[3]]])) m.rect(F, F.len / 2 - 0.5, F.len / 2 + 0.5, 0, 2.2, 0.03, '#6d7276');
+  }
 
   // ---- the stair up from the SS17 pavement and the link bridge over the road
   const sx0 = x0 - 10.35, sx1 = x0 - 7.75, foot = z1 - 12.5, head = foot - 18;
@@ -264,9 +303,9 @@ export function buildStation({ group, kit, signs, drive, footprint, glowMats }: 
     // (u is -z here, so the outline runs from the foot of the stair up to its head)
     const slope = (u: number, y: number, s: number): P3 => [s, y, -u];
     const ramp = (a: number, b: number, h0: number, h1: number, color: string) => extrude(m, slope, [[-foot, h0], [-head, 6.2 + h0], [-head, 6.2 + h1], [-foot, h1]], a, b, color, true);
-    ramp(sx0, sx1, -0.02, 0.28, '#9aa0a6');
+    ramp(sx0, sx1, -0.02, 0.28, 'concrete#a9adb0');
     for (const x of [sx0, sx1 - 0.1]) ramp(x, x + 0.1, 0.28, 1.35, silver);
-    ramp(sx0 - 0.1, sx1 + 0.1, 2.55, 2.75, '#b4bbc0');
+    ramp(sx0 - 0.1, sx1 + 0.1, 2.55, 2.75, 'metal#b4bbc0');
     for (const x of [sx0 + 0.04, sx1 - 0.04]) see.quad([x, 1.35, foot], [x, 7.55, head], [x, 8.75, head], [x, 2.55, foot], '#bfe0ea');
     for (let i = 0; i <= 9; i++) {
       const z = foot - ((foot - head) * i) / 9, y = (6.2 * i) / 9;
@@ -275,7 +314,7 @@ export function buildStation({ group, kit, signs, drive, footprint, glowMats }: 
     }
     // landing and bridge
     const lz0 = head - 3.6, lz1 = head;
-    block(sx0, cw0, 5.9, 6.2, lz0, lz1, '#cbc8c1');
+    block(sx0, cw0, 5.9, 6.2, lz0, lz1, concrete);
     block((sx0 + sx1) / 2 - 0.3, (sx0 + sx1) / 2 + 0.3, 0, 5.9, lz0 + 1.2, lz0 + 1.8, concrete);
     for (const [z, out] of [[lz0, -1], [lz1, 1]] as const) {
       block(z === lz1 ? sx1 : sx0, cw0, 6.2, 7.25, z - 0.06, z + 0.06, silver);
@@ -283,40 +322,59 @@ export function buildStation({ group, kit, signs, drive, footprint, glowMats }: 
       for (let x = sx1; x <= cw0; x += 2) block(x - 0.05, x + 0.05, 7.25, 8.6, z - 0.05, z + 0.05, '#8d949a');
       sign('LRT SS 15', '#ffffff', red, (sx1 + cw0) / 2, 6.72, z + out * 0.08, 4.6, 0.86, 0, out);
     }
-    block(sx0 - 0.1, cw0, 8.55, 8.8, lz0 - 0.15, lz1 + 0.1, '#b4bbc0');
+    block(sx0 - 0.1, cw0, 8.55, 8.8, lz0 - 0.15, lz1 + 0.1, 'metal#b4bbc0');
   }
 
-  // ---- lift tower and covered walkway toward Jalan SS 15/4
-  const lx = x1 - 1.5, lz = z0 - 48;
-  if (clear(lx, lz, 1.5)) {
-    block(lx - 1.5, lx + 1.5, 0, 11.2, lz - 1.5, lz + 1.5, '#e9ebea');
-    block(lx - 1.7, lx + 1.7, 11.2, 11.55, lz - 1.7, lz + 1.7, '#9aa0a6');
-    for (const F of walls([[lx - 1.5, lz - 1.5], [lx + 1.5, lz - 1.5], [lx + 1.5, lz + 1.5], [lx - 1.5, lz + 1.5]])) {
-      for (let y = 3.2; y < 10.8; y += 0.42) m.box(F, 0.12, 1.05, y, y + 0.16, 0, 0.09, '#a9b0b6');
-      for (let y = 3.2; y < 10.8; y += 0.42) m.box(F, F.len - 1.05, F.len - 0.12, y, y + 0.16, 0, 0.09, '#a9b0b6');
-      kit.at(lx, lz).win.rect(F, 1.15, F.len - 1.15, 0.2, 10.8, 0.03, '#ffffff', windowUv('curtain'));
+  // ---- the street entrance: louvred walls under a big folded canopy, and the covered stair
+  // from it up to the concourse, clad in ribbed metal
+  const ex = [x1 - 0.7, x1 + 4.3] as const, ez = [z0 - 46, z0 - 34] as const;
+  if (free(ex[0], ex[1] + 0.8, ez[0] - 1.2, ez[1])) {
+    block(ex[0], ex[1], 0, 0.3, ez[0], ez[1], concrete);
+    block(ex[0], ex[1], 0.3, 3.7, ez[0], ez[1], 'blinds#857d74');
+    const street = new Frame(ex[1], (ez[0] + ez[1]) / 2, 1, 0, ez[1] - ez[0]), end = new Frame((ex[0] + ex[1]) / 2, ez[0], 0, -1, ex[1] - ex[0]);
+    for (const [F, a, b] of [[street, 7.2, 10.6], [end, 0.9, 4.1]] as const) {
+      // the way in: dark, with the first steps showing
+      m.rect(F, a, b, 0.3, 2.75, 0.03, '#25282b');
+      for (let i = 0; i < 5; i++) m.rect(F, a + 0.15, b - 0.15, 0.3 + i * 0.2, 0.42 + i * 0.2, 0.05, i % 2 ? '#8d8f8f' : '#a9abaa');
+      m.box(F, a - 0.25, b + 0.25, 2.8, 3.42, 0, 0.14, red);
+      const [x, y, z] = F.p((a + b) / 2, 3.11, 0.16);
+      sign('SS 15', red, '#ffffff', x, y, z, b - a + 0.4, 0.56, F.ox, F.oz);
     }
-    sign('LIFT · SS 15', '#c8232b', '#ffffff', lx - 1.54, 2.7, lz, 2.4, 0.55, -1, 0);
-    let i = 0;
-    for (let z = lz + 1.6; z < z0 - 0.6; z += 3.6, i++) {
-      const to = Math.min(z0 - 0.4, z + 3.6);
-      if (!clear(lx, z + 0.2, 1.35) || !clear(lx, to - 0.2, 1.35)) continue;
-      for (const x of [lx - 1.1, lx + 1.1]) block(x - 0.05, x + 0.05, 0, 2.9, z, z + 0.1, '#e6e8ea');
-      block(lx - 1.35, lx + 1.35, 2.9, 3.02, z, to, i % 2 ? '#c3c9ce' : '#d6dadd');
-      see.quad([lx - 1.15, 0.15, z], [lx - 1.15, 0.15, to], [lx - 1.15, 1.15, to], [lx - 1.15, 1.15, z], '#aab3b8');
-      block(lx - 1.19, lx - 1.11, 1.15, 1.23, z, to, '#5f676e');
+    // the canopy, its panels folding down to the ground at the far end
+    const c0 = ex[0] - 0.3, c1 = ex[1] + 1.1, n0 = ez[0] - 1.6, n1 = ez[1] + 0.6;
+    m.quad([c0, 4.9, n1], [c1, 4.35, n1], [c1, 4.35, n0], [c0, 4.9, n0], 'panels#d5d7d6');
+    m.quad([c1, 3.75, n1], [c0, 3.75, n1], [c0, 3.75, n0], [c1, 3.75, n0], '#8f9294');
+    m.quad([c1, 3.75, n1], [c1, 3.75, n0], [c1, 4.35, n0], [c1, 4.35, n1], 'panels#cdd0d0');
+    m.quad([c1, 3.75, n0], [c0, 3.75, n0], [c0, 4.9, n0], [c1, 4.35, n0], 'panels#cdd0d0');
+    m.quad([c0, 3.75, n0], [c0, 3.75, n1], [c0, 4.9, n1], [c0, 4.9, n0], 'panels#c3c6c6');
+    m.quad([c1, 0, n1], [c1, 3.75, n1 - 1.6], [c1, 4.35, n1 - 1.4], [c1, 0, n1 + 0.8], 'panels#cdd0d0');
+    m.quad([c1 - 0.25, 0, n1 + 0.8], [c1 - 0.25, 4.35, n1 - 1.4], [c1 - 0.25, 3.75, n1 - 1.6], [c1 - 0.25, 0, n1], 'panels#a9acac');
+    // (u is z, so the outline runs from the foot of the stair up to the concourse)
+    const run = (u: number, y: number, s: number): P3 => [s, y, u], sx = [x1 - 1.05, x1 + 2.15] as const, zt = cz0 - 1.5;
+    extrude(m, run, [[ez[1] - 0.5, 0.7], [zt, 6.0], [zt, 9.3], [ez[1] - 0.5, 4]], sx[0], sx[1], 'metal#c5cacc', true, (y) => (y > 3.9 ? 0.25 : 0));
+    for (let i = 1; i < 5; i++) { const z = ez[1] + ((zt - ez[1]) * i) / 5; if (clear((sx[0] + sx[1]) / 2, z, 0.5)) column(m, (sx[0] + sx[1]) / 2, z, 0, 0.3, 0.3, 0, 0.7 + (5.3 * i) / 5, concrete, 0.3); }
+    block(cw1 - 0.1, sx[1], 5.7, 9.3, zt - 0.1, zt + 4.4, render);
+    block(cw1 - 0.2, sx[1] + 0.15, 9.3, 9.5, zt - 0.3, zt + 4.6, 'metal#c5cacc');
+    for (const z of [zt + 0.9, zt + 3.4]) if (clear(sx[1] - 0.6, z, 0.5)) column(m, sx[1] - 0.6, z, 0, 0.35, 0.35, 0, 5.7, render, 0.3);
+    // a covered walk along the car park beyond it
+    for (let z = ez[0] - 1.8, i = 0; z > ez[0] - 60; z -= 3.6, i++) {
+      const x = x1 - 0.2;
+      if (!free(x - 1.4, x + 1.4, z - 3.6, z)) continue;
+      for (const o of [-1.1, 1.1]) block(x + o - 0.05, x + o + 0.05, 0, 2.75, z - 0.1, z, '#5f676e');
+      m.quad([x - 1.4, 2.7, z], [x + 1.4, 3.05, z], [x + 1.4, 3.05, z - 3.6], [x - 1.4, 2.7, z - 3.6], 'metal#6d7478');
+      m.quad([x + 1.4, 3.0, z], [x - 1.4, 2.65, z], [x - 1.4, 2.65, z - 3.6], [x + 1.4, 3.0, z - 3.6], 'metal#8b9296');
+      see.quad([x - 1.15, 0.15, z - 3.6], [x - 1.15, 0.15, z], [x - 1.15, 1.15, z], [x - 1.15, 1.15, z - 3.6], '#aab3b8');
     }
   }
 
-  const solid = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.7, metalness: 0.1 });
-  m.liftUnder(2.6, 3.4, 5.6);
-  group.add(m.build(solid, { cast: true, receive: true }));
+  group.add(m.build(surfaceMaterial({ roughness: 0.75, metalness: 0.05 }), { cast: true, receive: true }, true));
   if (!see.empty) group.add(see.build(new THREE.MeshStandardMaterial({ vertexColors: true, transparent: true, opacity: 0.34, side: THREE.DoubleSide, depthWrite: false, roughness: 0.2 })));
 }
 
 // ---------------------------------------------------------------- the viaduct
 
 /** Box girder, seen end on (deck top at 0). */
+const GREY = 'concrete#bdbcb6';
 const GIRDER: XY[] = [[-1.35, -1.6], [1.35, -1.6], [1.7, -0.55], [2.3, -0.35], [2.3, 0], [-2.3, 0], [-2.3, -0.35], [-1.7, -0.55]];
 
 function buildDeck(m: Mesher, rail: Rail[], drive: DriveArea) {
@@ -325,26 +383,36 @@ function buildDeck(m: Mesher, rail: Rail[], drive: DriveArea) {
   const inStation = (x: number, z: number) => !!keep && x > keep.x0 - 3 && x < keep.x1 + 3 && z > keep.z0 - 4 && z < keep.z1 + 4;
   for (const t of rail) {
     const P = t.pts, y = t.y;
+    let post = 0.6;
     for (let k = 0; k + 3 < P.length; k += 2) {
       const ax = P[k], az = P[k + 1], bx = P[k + 2], bz = P[k + 3];
       const l = Math.hypot(bx - ax, bz - az);
       if (l < 0.05) continue;
       const tx = (bx - ax) / l, tz = (bz - az) / l;
       const at = (u: number, v: number, s: number): P3 => [ax + tx * s + tz * u, y + v, az + tz * s - tx * u];
-      extrude(m, at, GIRDER, -0.08, l + 0.08, '#c9c5bb');
+      extrude(m, at, GIRDER, -0.08, l + 0.08, GREY, false, (v) => (v > -0.6 ? 0.62 : 0.06));
       for (const side of [1, -1]) {
-        extrude(m, at, rect(side * 2.2 - 0.1, side * 2.2 + 0.1, 0, 0.85), -0.05, l + 0.05, '#d6d2c8');
-        extrude(m, at, rect(side * 2.2 - 0.15, side * 2.2 + 0.15, 0.85, 0.96), -0.05, l + 0.05, '#b9b5ab');
+        extrude(m, at, rect(side * 2.2 - 0.1, side * 2.2 + 0.1, 0, 0.85), -0.05, l + 0.05, GREY, false, (v) => (v > 0.5 ? 0.6 : 0.25));
+        extrude(m, at, rect(side * 2.2 - 0.15, side * 2.2 + 0.15, 0.85, 0.96), -0.05, l + 0.05, GREY);
+        // a pipe rail along the top, with a post every couple of metres
+        for (const v of [1.45, 1.9]) extrude(m, at, rect(side * 2.24 - 0.025, side * 2.24 + 0.025, v, v + 0.05), 0, l, '#c9ced2');
+        for (let d = post; d < l; d += 2.4) extrude(m, at, rect(side * 2.24 - 0.03, side * 2.24 + 0.03, 0.96, 1.9), d, d + 0.06, '#c9ced2', true);
         extrude(m, at, rect(side * 0.72 - 0.06, side * 0.72 + 0.06, 0.02, 0.17), -0.03, l + 0.03, '#46423f');
       }
       extrude(m, at, rect(-1.2, 1.2, 0, 0.03), -0.05, l + 0.05, '#8d8679'); // plinths
       extrude(m, at, rect(-0.24, 0.24, 0.03, 0.1), -0.03, l + 0.03, '#a3a9af'); // the motor's reaction rail
+      post = (((post - l) % 2.4) + 2.4) % 2.4;
     }
   }
 
   // Portal frames every 30 m, carrying both running lines, legs clear of the streets.
   const main = rail.slice().sort((a, b) => length(b.pts) - length(a.pts)).slice(0, 2);
   const free = (x: number, z: number) => ![[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]].some(([a, b]) => drive.contains(x + a, z + b)) && drive.kerbDistance(x, z, 1.2) > 0.8;
+  /** The rainwater pipe down one face of a pier. */
+  const drain = (x: number, z: number, yaw: number, half: number, top: number) => {
+    const c = Math.cos(yaw), s = Math.sin(yaw), u = half * 0.35, v = half + 0.09;
+    m.block(x + u * c + v * s, top / 2, z - u * s + v * c, 0.17, top, 0.17, '#d9dad7', yaw);
+  };
   const done = new Set<Rail>();
   if (main.length === 2) {
     const [A, B] = main;
@@ -363,9 +431,9 @@ function buildDeck(m: Mesher, rail: Rail[], drive: DriveArea) {
       const l0 = leg(p.x, p.z, -1), l1 = leg(q.x, q.z, 1);
       if (!l0 || !l1 || l1.s - l0.s < 4) continue;
       const yaw = Math.atan2(ux, uz), y = A.y;
-      for (const l of [l0, l1]) column(m, l.x, l.z, yaw, 0.85, 0.68, 0, y - 2.6, '#c2bdb1');
+      for (const l of [l0, l1]) { column(m, l.x, l.z, yaw, 0.78, 0.78, 0, y - 2.6, GREY); drain(l.x, l.z, yaw, 0.78, y - 2.6); }
       const s0 = Math.min(l0.s - 0.9, -2.2), s1 = Math.max(l1.s + 0.9, q.d + 2.2);
-      m.block(p.x + ux * ((s0 + s1) / 2), y - 2.15, p.z + uz * ((s0 + s1) / 2), 1.7, 1.1, s1 - s0, '#c6c2b8', yaw);
+      m.block(p.x + ux * ((s0 + s1) / 2), y - 2.15, p.z + uz * ((s0 + s1) / 2), 1.7, 1.1, s1 - s0, GREY, yaw, 0.85);
       done.add(A).add(B);
     }
   }
@@ -374,8 +442,9 @@ function buildDeck(m: Mesher, rail: Rail[], drive: DriveArea) {
     for (const p of along(t.pts, 12, 28)) {
       if (inStation(p.x, p.z) || !free(p.x, p.z)) continue;
       if (done.has(t) && main.some((o) => o !== t && nearest(o.pts, p.x, p.z).d < 22)) continue;
-      column(m, p.x, p.z, p.yaw, 0.8, 0.65, 0, t.y - 2.3, '#c2bdb1');
-      m.block(p.x, t.y - 1.95, p.z, 4.2, 0.7, 1.7, '#c6c2b8', p.yaw);
+      column(m, p.x, p.z, p.yaw, 0.78, 0.78, 0, t.y - 2.3, GREY);
+      drain(p.x, p.z, p.yaw, 0.78, t.y - 2.3);
+      m.block(p.x, t.y - 1.95, p.z, 4.2, 0.7, 1.7, GREY, p.yaw, 0.85);
     }
   }
 }
@@ -510,11 +579,10 @@ function labelTexture() {
 }
 
 /** The viaduct and a train going along each track, again and again. */
-export function buildViaduct(group: THREE.Group, flatMat: THREE.Material, rail: Rail[], drive: DriveArea) {
+export function buildViaduct(group: THREE.Group, rail: Rail[], drive: DriveArea) {
   const deck = new Mesher();
   buildDeck(deck, rail, drive);
-  deck.liftUnder(1.8, 2.4, 4.2);
-  group.add(deck.build(flatMat, { cast: true, receive: true }));
+  group.add(deck.build(surfaceMaterial({ roughness: 0.92 }), { cast: true, receive: true }, true));
 
   const tracks = rail.filter((t) => length(t.pts) > 120).map((t) => {
     const s = [0];

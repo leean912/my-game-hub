@@ -505,12 +505,14 @@ export function dressTown(o: TownOptions): Town {
       const L = leftOf(list, j), R = rightOf(list, j), W = w.F.len;
       if (w.is === 'front') {
         const turnL = L.is === 'front' && L !== w, turnR = R.is === 'front' && R !== w;
-        // where two fronts meet at a corner, both reach as far as they stand out
-        const ext = (k: 'out' | 'back', G: Wall, right: boolean) => corner(w.F, G.F, k === 'out' ? w.out : -w.back, k === 'out' ? G.out : -G.back, right);
-        const U = w.F.sub(turnL ? -ext('out', L, false) : 0, W + (turnR ? ext('out', R, true) : 0), w.out);
-        const S = w.F.sub(turnL ? -ext('back', L, false) : 0, W + (turnR ? ext('back', R, true) : 0), -w.back);
+        // where two fronts meet at a corner, both reach as far as they stand out; the shop
+        // behind reaches the next wall, whatever the angle between them
+        const outTo = (G: Wall, turn: boolean, right: boolean) => (turn ? corner(w.F, G.F, w.out, G.out, right) : 0);
+        const backTo = (G: Wall, turn: boolean, right: boolean) => corner(w.F, G.F, -w.back, turn ? -G.back : 0, right);
+        const U = w.F.sub(-outTo(L, turnL, false), W + outTo(R, turnR, true), w.out);
+        const S = w.F.sub(-backTo(L, turnL, false), W + backTo(R, turnR, true), -w.back);
         const spots = shopFront(c, {
-          U, S, way: w.out + w.back, out: w.out,
+          U, S, foot: w.F, way: w.out + w.back, out: w.out,
           endL: !turnL && !(L.next >= 0 && tiled(L.next)), endR: !turnR && !(R.next >= 0 && tiled(R.next)),
           capL: !turnL, capR: !turnR, roof,
         }, { floors, height: H, look, ground: main.front });
@@ -521,8 +523,9 @@ export function dressTown(o: TownOptions): Town {
         shelter.push([[-0.35, -w.back], [U.len + 0.35, -w.back], [U.len + 0.35, w.out + 0.45], [-0.35, w.out + 0.45]].map(([s, d]) => { const [x, , z] = U.p(s, 0, d - w.out); return [x, z]; }));
         return;
       }
-      // the walkway runs on through the ends of the walls beside it
-      const open0 = L.is === 'front' ? L.back : 0, open1 = R.is === 'front' ? R.back : 0;
+      // the walkway runs on through the ends of the walls beside it (in an inside corner it stops there: less than nothing is open)
+      const openTo = (G: Wall, right: boolean) => (G.is === 'front' ? -corner(w.F, G.F, 0, -G.back, right) : 0);
+      const open0 = openTo(L, false), open1 = openTo(R, true);
       if (w.next < 0 && (w.is === 'side' || (W >= 8 && (L.is === 'front' || R.is === 'front')))) {
         const spots = sideWall(c, w.F, { floors, height: H, look, ground: main.front, near: L.is === 'front', shop: w.is === 'side', open: L.is === 'front' ? open0 : open1, far: L.is === 'front' ? open1 : open0 });
         if (w.is === 'side') { hang(c, spots.main, main.sign); if (upper[0]) hang(c, spots.upper[0], upper[0]); }

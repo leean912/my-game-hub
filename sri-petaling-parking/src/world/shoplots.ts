@@ -23,6 +23,8 @@ export interface LotFront {
   U: Frame;
   /** The shop's wall downstairs, `way` metres behind it. */
   S: Frame;
+  /** The building's own wall, between the two: the footprint. */
+  foot: Frame;
   way: number;
   /** How far the wall upstairs stands out from the building's footprint. */
   out: number;
@@ -77,7 +79,7 @@ export function shopFront(c: Cell, f: LotFront, o: { floors: number; height: num
 const FLOORS = ['#8f867a', '#7d6a5c', '#94908a', '#7a7f80', '#a08f78', '#6d5a50'];
 
 /** The five-foot way: the shop in the shade at the back, columns along the outside, a tiled floor, a lamp on the ceiling. */
-function groundFloor(c: Cell, { U, S, way }: LotFront, bays: number, front: number, kind: FrontKind, look: Look) {
+function groundFloor(c: Cell, { U, S, foot, way, out: over }: LotFront, bays: number, front: number, kind: FrontKind, look: Look) {
   const W = U.len, bw = W / bays, sw = S.len / bays;
   const deep = way > 0.8;
   const dark = look.style === 'dark' || look.style === 'slits' || look.style === 'louvre';
@@ -105,8 +107,15 @@ function groundFloor(c: Cell, { U, S, way }: LotFront, bays: number, front: numb
     }
   }
   if (deep) {
-    c.solid.floor(U, 0, W, -way, 0, 0.17, of('floor', pick(FLOORS, look.seed >>> 6)));
-    c.bold.floor(U, 0, W, -way, 0, SOFFIT, 'plaster#a7a49c', true);
+    // under the part that stands out, and on from there back to the shop
+    const tiles = of('floor', pick(FLOORS, look.seed >>> 6));
+    for (const [A, B, there] of [[U, foot, over > 0.02], [foot, S, way - over > 0.02]] as const) {
+      if (!there) continue;
+      const q = (y: number) => [A.p(0, y, 0), A.p(A.len, y, 0), B.p(B.len, y, 0), B.p(0, y, 0)] as const;
+      const [a, b, e, g] = q(0.17), [h, i, j, k] = q(SOFFIT);
+      c.solid.quad(a, b, e, g, tiles);
+      c.bold.quad(i, h, k, j, 'plaster#a7a49c');
+    }
   }
   c.solid.rect(U, 0, W, 0, 0.17, 0, 'concrete#a7a196'); // the step up
 }
@@ -133,8 +142,9 @@ export function sideWall(c: Cell, F: Frame, o: SideOptions): Spots {
   const wall = modern ? look.wall : of('plaster', look.wall), p = parapetOf(look.style), n = Math.max(1, o.floors - 1), zh = (H - UP) / n;
   const rain: Rain = { top: H + p, age: Math.min(1, look.worn * 1.15), reach: 3.4 };
   const foot = o.near ? [o.open, W - o.far] : [o.far, W - o.open];
-  const w = o.shop ? Math.min(5.4, foot[1] - foot[0] - 0.8) : 0, s0 = o.near ? foot[0] + 0.5 : foot[1] - w - 0.5;
-  const rest = !o.shop ? [foot[0] + 0.4, foot[1] - 0.4] : o.near ? [s0 + w + 0.4, foot[1] - 0.4] : [foot[0] + 0.4, s0 - 0.4];
+  const a = Math.max(0, foot[0]), b = Math.min(W, foot[1]);
+  const w = o.shop ? Math.min(5.4, b - a - 0.8) : 0, s0 = o.near ? a + 0.5 : b - w - 0.5;
+  const rest = !o.shop ? [a + 0.4, b - 0.4] : o.near ? [s0 + w + 0.4, b - 0.4] : [a + 0.4, s0 - 0.4];
   c.bold.worn(F, foot[0], foot[1], 0, SOFFIT, 0, wall, 0);
   c.bold.rect(F, 0, W, SOFFIT, UP, 0, wall);
   c.bold.rect(F, 0, W, SOFFIT, H, -0.3, wall); // (stops the sun shining through the windows)

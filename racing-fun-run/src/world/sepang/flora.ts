@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { lightThrough, sway } from '../foliage.ts';
 import { AREAS, COARSE, FINE, TREES, boxOf, clearOfTrack, groundAt, hash, inside } from './data.ts';
 
 // Sepang's green: the oil palms that line the banks and fill the estates round it, coconut palms, and broad-leaved
@@ -175,6 +176,7 @@ export function buildFlora() {
   const group = new THREE.Group();
   const geos = MAKE.map((make) => [make(0), make(1), make(2)]);
   const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.82, side: THREE.DoubleSide });
+  mat.onBeforeCompile = (sh) => { sway(sh); lightThrough(sh); };
   const cells = new Map<string, Plant[]>();
   for (const p of plants()) {
     const key = `${Math.floor(p.x / CELL)},${Math.floor(p.z / CELL)}`;

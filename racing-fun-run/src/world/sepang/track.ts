@@ -4,6 +4,7 @@ import { CIRCUIT, PIT, SAMPLES, UP, at, groundAt, hash, onRoad } from './data.ts
 import { Builder, Chunks, type V3 } from './mesh.ts';
 import { GRAVEL, RUNOFF_COLORS } from './ground.ts';
 import { asphalt, paleNoise } from './textures.ts';
+import { setGrain } from '../glow.ts';
 
 // The track itself: asphalt with the rubber laid down along the racing line and streaks where they brake and
 // drift, white edge lines, red and white kerbs, the green strips behind them, painted run-off and gravel traps,
@@ -169,6 +170,7 @@ export function buildTrack() {
     return m;
   };
   const road = std({ map: asphalt(), roughness: 0.9, vertexColors: true });
+  setGrain(road.map);
   road.onBeforeCompile = (sh) => {
     sh.uniforms.uWet = uWet;
     sh.vertexShader = 'attribute vec2 aRub;\nvarying vec2 vRub;\n' + sh.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\nvRub = aRub;');

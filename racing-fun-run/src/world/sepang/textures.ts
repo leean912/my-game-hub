@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { pixelTexture, tileNoise } from '../lit.ts';
 import { hash } from './data.ts';
 
 // Sepang's textures, all painted here on a canvas: no image files.
@@ -42,15 +43,14 @@ function blotches(g: CanvasRenderingContext2D, w: number, h: number, n: number, 
   }
 }
 
-/** The track's asphalt: grey with chips of stone (a 5 m square). */
+/** The track's asphalt: grey with fine chips of stone (a 5 m square). */
 export function asphalt() {
-  const [c, g] = canvas(512, 512);
-  g.fillStyle = 'rgb(122,121,120)';
-  g.fillRect(0, 0, 512, 512);
-  blotches(g, 512, 512, 60, 70, 'rgba(146,145,142,0.18)', 'rgba(92,91,90,0.18)', 1);
-  speckle(g, 512, 512, 122, 22, 22000, 2, 2);
-  speckle(g, 512, 512, 160, 16, 2000, 2, 9);
-  return texture(c, { repeat: true });
+  const a = tileNoise(5, 5, 11), b = tileNoise(24, 24, 12), c = tileNoise(128, 128, 13);
+  return pixelTexture(512, 512, (u, v) => {
+    const r = Math.random(), chip = r < 0.04 ? 10 + Math.random() * 20 : r < 0.1 ? -16 : 0;
+    const l = 120 + a(u, v) * 5 + b(u, v) * 4 + c(u, v) * 7 + (Math.random() - 0.5) * 16 + chip;
+    return [l + 2, l, l - 2];
+  });
 }
 
 /** Pale noise to tint with a colour (run-off asphalt, painted strips). */

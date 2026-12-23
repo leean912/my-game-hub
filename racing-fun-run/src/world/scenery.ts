@@ -1,7 +1,7 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { BUILDINGS, DOWN, FINISH_S, HALF_W, LANDMARKS, SIDE_ROADS, START_S, UP, X_LEFT, X_RIGHT, hash01, worldAt } from '../route/route.ts';
-import { buildStandingRider } from '../vehicle/bikeMesh.ts';
-import { randomRider } from '../vehicle/carMesh.ts';
+import { PEOPLE_MAT, buildStanding, randomRider } from '../vehicle/people.ts';
 import { TERRAIN_BOUNDS, groundAt } from './terrain.ts';
 import { Buildings } from './buildings.ts';
 import { buildForest, type Clearing } from './plants.ts';
@@ -149,21 +149,27 @@ export class Scenery {
     this.group.add(new THREE.Mesh(g, new THREE.MeshStandardMaterial({ color: 0x3c5a40, roughness: 1, side: THREE.DoubleSide })));
   }
 
-  /** Friends with phones at the start and the finish, and a starter with a shirt for a flag. */
+  /** Friends come to watch the start and the finish (each group is one mesh). */
   private crowds() {
     const P = { x: 0, y: 0, z: 0 };
     const place = (s: number, side: number, n: number) => {
+      const road = worldAt(s, 0), parts: THREE.BufferGeometry[] = [];
       for (let k = 0; k < n; k++) {
-        const look = randomRider();
-        const m = buildStandingRider(look, [0x222222, 0x8a1c1c, 0x1f4e9c, 0x2e6b46, 0xd8d8d8][k % 5]);
+        const m = buildStanding(randomRider(), [0x222222, 0x8a1c1c, 0x1f4e9c, 0x2e6b46, 0xd8d8d8][k % 5]);
         const ds = (k - n / 2) * 1.6 + (hash01(s + k) - 0.5);
         const x = side > 0 ? X_LEFT + 0.8 + hash01(k * 3.7 + s) * 1.6 : X_RIGHT - 0.8 - hash01(k * 3.7 + s) * 1.6;
         worldAt(s + ds, x, P);
-        m.position.set(P.x, Math.max(P.y, groundAt(P.x, P.z)) , P.z);
-        m.rotation.y = Math.atan2(UP.x[Math.round(s / UP.ds)] - P.x, UP.z[Math.round(s / UP.ds)] - P.z) + (hash01(k + s) - 0.5);
-        m.userData.cull = 300;
-        this.group.add(m);
+        m.position.set(P.x - road.x, Math.max(P.y, groundAt(P.x, P.z)) - road.y, P.z - road.z);
+        m.rotation.y = Math.atan2(road.x - P.x, road.z - P.z) + (hash01(k + s) - 0.5);
+        m.updateMatrix();
+        parts.push(m.geometry.applyMatrix4(m.matrix));
       }
+      const crowd = new THREE.Mesh(mergeGeometries(parts, false)!, PEOPLE_MAT);
+      for (const g of parts) g.dispose();
+      crowd.castShadow = crowd.receiveShadow = true;
+      crowd.position.set(road.x, road.y, road.z);
+      crowd.userData.cull = 300;
+      this.group.add(crowd);
     };
     place(START_S + 6, 1, 7);
     place(START_S + 4, -1, 4);

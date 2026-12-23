@@ -2,9 +2,10 @@ import * as THREE from 'three';
 import { clamp, damp, lerp } from '../core/math.ts';
 import { LOOP, frameAt, laneX, surfaceAt, trackAt, wallsAt, worldAt, type Frame, type Surface } from '../route/route.ts';
 import { buildBikeRig, poseRider, type BikeRig } from './bikeMesh.ts';
-import { buildCarMeshFast, setLights, type CarMesh, type RiderLook } from './carMesh.ts';
+import { disposeCarMesh, setCarDetail, setLights, type CarMesh } from './carMesh.ts';
 import { SPORTS } from './carTypes.ts';
-import { buildGt3Mesh } from './gt3.ts';
+import { buildSportsCar } from './gt3.ts';
+import type { RiderLook } from './people.ts';
 import { VEHICLES, type VehicleSpec } from './vehicles.ts';
 
 // A racer: you, or one of the seven rivals (the same physics for everyone; the
@@ -107,7 +108,8 @@ export class Racer {
   drifting = false;
   throttle = 0;
   braking = false;
-  state: 'riding' | 'down' = 'riding';
+  /** `gone`: finished, and off the road: not drawn, and in nobody's way. */
+  state: 'riding' | 'down' | 'gone' = 'riding';
   downT = 0;
   invuln = 0;
   grip = 1;
@@ -129,6 +131,8 @@ export class Racer {
   private frame: Frame = { x: 0, y: 0, z: 0, h: 0, k: 0, grade: 0 };
   private p = { x: 0, y: 0, z: 0 };
   private look: RiderLook;
+  /** The car's nose dipping as it brakes (rad). */
+  private dive = 0;
 
   constructor(scene: THREE.Object3D | null, spec: VehicleSpec, id: number, name: string, color: number, look: RiderLook) {
     this.scene = scene;
@@ -147,11 +151,10 @@ export class Racer {
       this.scene?.add(this.rig.root);
       return this.rig.root;
     }
-    this.car = buildGt3Mesh(this.color) ?? buildCarMeshFast(SPORTS, this.color);
+    const car = (this.car = buildSportsCar(this.color));
     this.rig = null;
-    this.car.root.traverse((o) => { o.castShadow = true; });
-    this.scene?.add(this.car.root);
-    return this.car.root;
+    this.scene?.add(car.root);
+    return car.root;
   }
 
   /** Swap to another vehicle (rebuilds the model). */
@@ -159,11 +162,14 @@ export class Racer {
     if (spec === this.spec && color === this.color) return;
     this.spec = spec;
     this.color = color;
-    this.root.removeFromParent();
+    this.dispose();
     this.root = this.build();
   }
 
-  dispose() { this.root.removeFromParent(); }
+  dispose() {
+    if (this.car) disposeCarMesh(this.car);
+    else this.root.removeFromParent();
+  }
 
   get isBike() { return this.spec.kind === 'bike'; }
   get kmh() { return this.v * 3.6; }
@@ -253,7 +259,17 @@ export class Racer {
     if (this.rig) this.rig.root.add(this.rig.rider);
   }
 
+  /** Off the road for the rest of the race. `s`: where the maps show it from now on. */
+  leave(s: number) {
+    this.state = 'gone';
+    this.s = s;
+    this.v = 0;
+    this.throttle = 0;
+    this.braking = this.drifting = false;
+  }
+
   update(dt: number, c: RaceControls) {
+    if (this.state === 'gone') return;
     this.savePrev();
     const f = frameAt(this.s, this.frame);
     if (this.state === 'down') {
@@ -302,7 +318,10 @@ export class Racer {
     if (this.isBike) {
       const leanTarget = Math.atan((this.v * this.omega) / 9.81) * LEAN_LOOK;
       this.lean = clamp(damp(this.lean, leanTarget, LEAN_RATE, dt), -0.85, 0.85) + Math.sin(this.wobbleT * 11) * this.wobble * 0.05;
-    } else this.lean = damp(this.lean, -clamp(this.v * this.omega * 0.006, -0.06, 0.06), 6, dt);
+    } else {
+      this.lean = damp(this.lean, -clamp(this.v * this.omega * 0.006, -0.06, 0.06), 6, dt);
+      this.dive = damp(this.dive, this.braking && this.v > 3 ? 0.022 : -0.012 * c.throttle * (1 - this.v / vtop), 6, dt);
+    }
     const slipMax = this.isBike ? 0.45 : 0.6;
     const slipTarget = this.drifting ? clamp(this.omega * (this.isBike ? 0.4 : 0.55), -slipMax, slipMax) : clamp(this.omega * 0.04, -0.05, 0.05);
     this.slip = damp(this.slip, slipTarget, this.drifting ? 5 : 3, dt);
@@ -365,8 +384,9 @@ export class Racer {
     }
   }
 
-  /** Where it is in the world (interpolated between physics steps). */
-  sync(alpha: number, time: number, lightsOn: boolean) {
+  /** Where it is in the world (interpolated between physics steps). `flash`: its headlights are being flashed; `far`: how far from you it is (m). */
+  sync(alpha: number, time: number, lightsOn: boolean, flash = false, far = 0) {
+    if (this.state === 'gone') { this.root.visible = false; return; }
     const s = lerp(this.prev.s, this.s, alpha);
     const x = lerp(this.prev.x, this.x, alpha);
     const f = frameAt(s, this.frame);
@@ -374,7 +394,7 @@ export class Racer {
     const yaw = lerp(this.prev.yaw, this.yaw, alpha);
     this.drawnSlip = lerp(this.prev.slip, this.slip, alpha);
     this.root.position.set(p.x, p.y, p.z);
-    const spin = (this.s / (this.rig?.wheelR ?? 0.32)) % (Math.PI * 2);
+    const spin = (this.s / (this.rig?.wheelR ?? SPORTS.wheelR)) % (Math.PI * 2);
     if (this.rig) {
       const r = this.rig;
       r.root.rotation.set(-Math.atan(f.grade), f.h + yaw + (this.state === 'riding' ? this.drawnSlip : 0), 0, 'YXZ');
@@ -382,7 +402,7 @@ export class Racer {
       for (const w of r.wheels) w.rotation.x = spin;
       r.fork.rotation.y = this.state === 'riding' ? clamp((1.3 * this.omega) / Math.max(this.v, 2), -0.4, 0.4) : 0;
       // Headlight on by day too, the tail lamp brighter when braking.
-      r.mat.lamps(lightsOn ? 2.4 : 1.3, this.braking ? (lightsOn ? 1.5 : 1.15) : lightsOn ? 0.7 : 0.2, 0, 0, 0);
+      r.mat.lamps(flash ? 6 : lightsOn ? 2.4 : 1.3, this.braking ? (lightsOn ? 1.5 : 1.15) : lightsOn ? 0.7 : 0.2, 0, 0, 0);
       if (this.state === 'riding') {
         // Down over the tank, tucking in further out of the wind as you go faster.
         poseRider(r, 0.84 + 0.16 * clamp((this.v - 16) / 26, 0, 1), 0, 0, this.headYaw);
@@ -404,14 +424,14 @@ export class Racer {
         r.rider.position.y += Math.max(0, worldAt(cr.rs, cr.rx).y - this.riderBox.setFromObject(r.rider, true).min.y);
       }
     } else if (this.car) {
-      this.car.root.rotation.set(-Math.atan(f.grade), f.h + yaw + this.drawnSlip, lerp(this.prev.lean, this.lean, alpha), 'YXZ');
+      const car = this.car;
+      car.root.rotation.set(-Math.atan(f.grade), f.h + yaw + this.drawnSlip, 0, 'YXZ');
       const steer = this.state === 'riding' ? clamp((this.spec.minRadius * this.omega) / Math.max(this.v, 2) * 2, -0.5, 0.5) : 0;
-      this.car.wheels.forEach((w, i) => {
-        (w.children[0] as THREE.Object3D).rotation.x = spin;
-        if (i < 2) w.rotation.y = steer;
-      });
-      setLights(this.car, { head: lightsOn ? 2.4 : 0.3, brake: this.braking, night: lightsOn });
-      this.car.root.visible = this.invuln <= 0 || Math.floor(time * 10) % 2 === 0;
+      car.mat.wheels(spin, steer);
+      car.mat.sway(this.dive, lerp(this.prev.lean, this.lean, alpha));
+      setCarDetail(car, far);
+      setLights(car, { head: flash ? 5 : 0.3, flashing: flash, brake: this.braking });
+      car.root.visible = this.invuln <= 0 || Math.floor(time * 10) % 2 === 0;
     }
   }
 

@@ -3,15 +3,16 @@ import * as THREE from 'three';
 import { Input } from './core/input.ts';
 import { CameraRig, type CamTarget } from './core/cameraRig.ts';
 import { createDebug } from './core/debug.ts';
-import { NightLights } from './world/nightLights.ts';
 import type { World, WorldModule } from './world/world.ts';
 import { Game } from './game/game.ts';
 import { LEVELS } from './game/levels.ts';
+import { Lights } from './game/lights.ts';
 import { MAPS } from './game/maps.ts';
+import { Sharpness } from './core/sharpness.ts';
+import { Cockpit } from './vehicle/cockpit.ts';
 import { VEHICLES } from './vehicle/vehicles.ts';
 import { loadGt3 } from './vehicle/gt3.ts';
-import { loadNpcModels } from './vehicle/npcModels.ts';
-import { setVehicleWet } from './vehicle/vehicleGeo.ts';
+import { loadVehicleModels, setVehicleWet } from './vehicle/vehicleGeo.ts';
 import { frameAt } from './route/route.ts';
 import { MAP_ID } from './route/current.ts';
 import { Hud } from './ui/hud.ts';
@@ -34,7 +35,8 @@ const MAP = MAPS.find((m) => m.id === MAP_ID)!;
 function boot(build: WorldModule['buildWorld']) {
   const app = document.getElementById('app')!;
   const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  const sharp = new Sharpness(Math.min(window.devicePixelRatio, 2));
+  renderer.setPixelRatio(sharp.ratio);
   renderer.setSize(window.innerWidth, window.innerHeight);
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFShadowMap;
@@ -46,11 +48,7 @@ function boot(build: WorldModule['buildWorld']) {
   const t0 = performance.now();
   const world: World = build(scene, renderer);
   console.info(`World built in ${Math.round(performance.now() - t0)} ms`);
-  // Your headlight: in the mist (and when you flash).
-  const headLight = new THREE.SpotLight(0xfff0d6, 0, 90, 0.45, 0.6, 1);
-  scene.add(headLight, headLight.target);
-  const lamps = new NightLights();
-  scene.add(lamps.group);
+  const lights = new Lights(scene), cockpit = new Cockpit();
   const rig = new CameraRig(window.innerWidth / window.innerHeight);
   const input = new Input(window);
   const sfx = new Sfx();
@@ -112,9 +110,15 @@ function boot(build: WorldModule['buildWorld']) {
     },
   });
 
+  /** How wet the road is (0..1). It takes a minute to dry after a shower, but a race starts with its own weather. */
+  let wet = 0;
+  const load = (level: number, race: boolean) => {
+    game.loadRun(level, VEHICLES[vIndex], race);
+    wet = game.rain;
+  };
   /** The scene behind the menu: everyone on the grid. */
   const showcase = () => {
-    game.loadRun(game.levelIndex, VEHICLES[vIndex], false);
+    load(game.levelIndex, false);
     rig.setMode('orbit');
   };
 
@@ -140,12 +144,12 @@ function boot(build: WorldModule['buildWorld']) {
       }
     }
     const heading = p.state === 'down' ? frameAt(p.s).h + p.yaw : r.rotation.y - p.drawnSlip * 0.6;
-    return { x: r.position.x, y: r.position.y, z: r.position.z, heading, speed: p.v, lean: p.isBike ? p.lean : 0, head: p.isBike ? 1.5 : 1.1, eye, size };
+    return { x: r.position.x, y: r.position.y, z: r.position.z, heading, speed: p.v, lean: p.isBike ? p.lean : 0, head: p.isBike ? 1.5 : 1.1, eye, size, outside: !p.isBike && p.state === 'down' };
   };
 
   const play = (i: number) => {
     sfx.unlock();
-    game.loadRun(i, VEHICLES[vIndex], true);
+    load(i, true);
     game.syncVisuals(1, 0);
     rig.setMode('chase', camTarget());
   };
@@ -271,13 +275,12 @@ function boot(build: WorldModule['buildWorld']) {
   let time = 0;
   let fpsT = 0;
   let fpsN = 0;
-  let wet = 0;
   let wasDown = false;
   const rivalSounds: { speed: number; throttle: number; vol: number; pan: number }[] = [];
 
   const frame = (now: number) => {
     requestAnimationFrame(frame);
-    const dt = Math.min(0.1, (now - last) / 1000);
+    const gone = (now - last) / 1000, dt = Math.min(0.1, gone);
     last = now;
     time += dt;
 
@@ -295,22 +298,16 @@ function boot(build: WorldModule['buildWorld']) {
 
     game.syncVisuals(alpha, time);
     const p = game.player;
-    {
-      const r = p.root, h = r.rotation.y;
-      const base = game.lightsOn ? 30 : 0;
-      headLight.intensity = p.state === 'riding' ? base * (game.flashing ? 2.6 : 1) + (game.flashing && !base ? 25 : 0) : 0;
-      headLight.position.set(r.position.x + Math.sin(h) * 1.2, r.position.y + 1.0, r.position.z + Math.cos(h) * 1.2);
-      headLight.target.position.set(r.position.x + Math.sin(h) * 30, r.position.y, r.position.z + Math.cos(h) * 30);
-    }
-    if (p.rig) p.rig.head.visible = !(rig.mode === 'helmet' && !rig.rear && p.state === 'riding');
+    const inside = rig.mode === 'helmet' && !rig.rear;
+    if (p.rig) p.rig.head.visible = !(inside && p.state === 'riding');
+    cockpit.update(inside && p.state === 'riding' ? p.car : null);
     // Back on after a crash, at the spot where it happened: the camera jumps back there with you.
     if (p.state === 'riding' && wasDown) rig.snap(camTarget());
     wasDown = p.state === 'down';
     const t = camTarget();
     rig.update(dt, t);
-    lamps.setOn(game.lightsOn);
-    lamps.update(rig.camera.position, game.traffic, game.racers);
-    world.update(dt, rig.camera, t, game.rain, game.fog, game.lightsOn, game.level.storm ? 'storm' : game.level.sky);
+    lights.update(dt, time, game, rig.camera.position, wet, world);
+    world.update(dt, rig.camera, t, game.level.sky, game.rain, game.fog, game.lightsOn);
     wet += ((game.rain > 0.05 ? 1 : 0) - wet) * Math.min(1, dt * (game.rain > 0.05 ? 0.5 : 0.05));
     world.setWet(wet);
     setVehicleWet(wet);
@@ -335,12 +332,13 @@ function boot(build: WorldModule['buildWorld']) {
     stats.keys = input.held();
     input.endFrame();
 
-    fpsT += dt;
+    fpsT += gone;
     fpsN++;
     if (fpsT > 0.5) {
       stats.fps = Math.round(fpsN / fpsT);
       stats.vehicles = game.traffic.cars.length;
       stats.drawCalls = renderer.info.render.calls;
+      if (game.state === 'playing' && sharp.sample(fpsN / fpsT)) renderer.setPixelRatio(sharp.ratio);
       fpsT = 0;
       fpsN = 0;
     }
@@ -352,15 +350,14 @@ function boot(build: WorldModule['buildWorld']) {
 const app = document.getElementById('app')!;
 app.innerHTML = `<div class="overlay loading"><div class="small-box"><h2>Racing Fun Run</h2><p class="tag">${MAP.loading}</p></div></div>`;
 // The map's world (only its code is fetched), then the vehicle and scenery models (a moment at most). Without the
-// racers' car they get the box one; traffic models that are slow to come in carry on loading, and the traffic picks
-// each one up as soon as it's there (none round the circuit). Scenery models that aren't in by then are left to
-// their stand-ins (the world is built once).
+// racers' car they get the box one, and so does the traffic without its pack of models (none round the circuit).
+// Scenery models that aren't in by then are left to their stand-ins (the world is built once).
 const models = `${import.meta.env.BASE_URL}models/`;
 const worldModule: Promise<WorldModule> = MAP_ID === 'sepang' ? import('./world/sepang/world.ts') : import('./world/genting.ts');
 const ready = Promise.race([
   Promise.all([
     loadGt3(`${models}gt3.glb`).catch((err) => console.warn('Car model not loaded, using the box car:', err)),
-    MAP_ID === 'genting' ? loadNpcModels(models) : null,
+    MAP_ID === 'genting' ? loadVehicleModels(`${models}vehicles.bin`) : null,
     worldModule.then((w) => w.loadModels(models)),
   ]),
   new Promise((done) => setTimeout(done, 8000)),

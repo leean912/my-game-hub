@@ -3,6 +3,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { BUILDINGS, DOWN, HALF_W, UP, hash01 } from '../route/route.ts';
 import { TERRAIN_BOUNDS, groundAt, lastEdge } from './terrain.ts';
 import { sceneryGeo, type SceneryModel } from './sceneryModels.ts';
+import { lightThrough, sway } from './foliage.ts';
 
 // The rainforest along both carriageways, thick by the road and thinning out up the slopes, changing with the
 // height as it does on the real road:
@@ -13,7 +14,8 @@ import { sceneryGeo, type SceneryModel } from './sceneryModels.ts';
 //
 // Trees are drawn as one InstancedMesh per kind per 500 m region (switched off by distance, see cull.ts). Their
 // crowns are shaded darker underneath and lighter on top (baked into the vertex colours); the per-instance colour
-// tints only the leaves (the `tint` attribute), so the trunks keep their own colour.
+// tints only the leaves (the `tint` attribute), so the trunks keep their own colour. They sway in the wind (foliage.ts;
+// not the far ones, where nobody would see it), and the sun shines through the crowns.
 //
 // The plants by the road are Polyfork models (sceneryModels.ts) close up, and cheap stand-ins of the same size
 // further away: both are drawn, and the vertex shader drops each instance from whichever of the two it doesn't
@@ -37,7 +39,10 @@ export const SHADOW_LAYER = 1;
 
 // ------------------------------------------------------------------ materials
 
-type Lod = 'all' | 'near' | 'far';
+/** `still`: too far off to see it sway. */
+type Lod = 'all' | 'near' | 'far' | 'still';
+/** How much of the sun gets through a crown. */
+const THROUGH = '0.055';
 const materials = new Map<string, THREE.MeshStandardMaterial>();
 
 /**
@@ -51,12 +56,20 @@ function plantMaterial(lod: Lod, dist = NEAR_LOD) {
   m = new THREE.MeshStandardMaterial({ color: 0xffffff, vertexColors: true, roughness: 0.92, side: THREE.DoubleSide });
   m.onBeforeCompile = (sh) => {
     sh.vertexShader = sh.vertexShader
-      .replace('#include <common>', '#include <common>\nattribute float tint;')
+      .replace('#include <common>', '#include <common>\nattribute float tint;\nvarying float vLeaf;')
       .replace('#include <color_vertex>', THREE.ShaderChunk.color_vertex.replace(
         'vColor.rgb *= instanceColor.rgb;',
         'vColor.rgb *= mix( vec3( 1.0 ), instanceColor.rgb, tint );',
-      ));
-    if (lod !== 'all') {
+      ) + '\nvLeaf = step( 0.001, tint );');
+    // The sun through the leaves: the far side of a crown and its underside glow a warm green (they'd be black, lit only
+    // off the ground).
+    sh.fragmentShader = 'varying float vLeaf;\n' + sh.fragmentShader.replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
+#if NUM_DIR_LIGHTS > 0
+	reflectedLight.indirectDiffuse += vLeaf * diffuseColor.rgb * vec3( 1.15, 1.05, 0.55 ) * directionalLights[ 0 ].color * ${THROUGH} * ( 1.0 - dot( normal, directionalLights[ 0 ].direction ) );
+#endif`);
+    lightThrough(sh);
+    if (lod !== 'still') sway(sh);
+    if (lod === 'near' || lod === 'far') {
       sh.vertexShader = sh.vertexShader.replace('#include <project_vertex>', `#include <project_vertex>
 #ifdef USE_INSTANCING
 	{
@@ -382,7 +395,7 @@ export function buildForest(group: THREE.Group, clearings: Clearing[]) {
       group.add(im);
       if (!isNear && kind.far) {
         // The same trees in their far version, drawn instead once the stretch is FAR_LOD away (cull.ts).
-        const lo = new THREE.InstancedMesh(kind.far, mat, items.length);
+        const lo = new THREE.InstancedMesh(kind.far, plantMaterial('still'), items.length);
         lo.instanceMatrix = im.instanceMatrix;
         lo.instanceColor = im.instanceColor;
         lo.boundingSphere = im.boundingSphere!.clone();

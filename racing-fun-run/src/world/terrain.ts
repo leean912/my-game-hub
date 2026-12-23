@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import tdata from '../route/genting-terrain.json' with { type: 'json' };
 import { DOWN, HALF_W, ROUNDABOUT, SIDE_ROADS, UP, hash01 } from '../route/route.ts';
+import { mat } from './lit.ts';
 
 // The mountains: the real elevation around the road (SRTM, ~31 m cells, see
 // scripts/build-map.ts), with the roads cut into them. Near a road the ground
@@ -193,7 +194,7 @@ function detailTexture() {
   return detailTex;
 }
 
-export const GROUND_MAT = new THREE.MeshStandardMaterial({ color: 0xffffff, vertexColors: true, roughness: 1 });
+export const GROUND_MAT = mat(0xffffff, { vertexColors: true, roughness: 1 });
 
 const C = new THREE.Color(), C2 = new THREE.Color();
 const FOREST = new THREE.Color(0x2f5a2a), FOREST_HIGH = new THREE.Color(0x355b3a), VERGE = new THREE.Color(0x6f9a45);

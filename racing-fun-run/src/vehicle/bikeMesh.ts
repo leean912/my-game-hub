@@ -1,7 +1,6 @@
 import * as THREE from 'three';
 import { buildKapcai, buildSuperbike } from './bikeParts.ts';
-import { boxPart, riderMat, type RiderLook } from './carMesh.ts';
-import { helmet } from './people.ts';
+import { helmet, type RiderLook } from './people.ts';
 import { MATT, SHINY, Sculpt } from './sculpt.ts';
 import { VehicleMaterial, type LampSpots } from './vehicleGeo.ts';
 import type { BikeId } from './vehicles.ts';
@@ -258,20 +257,4 @@ export function poseRider(r: BikeRig, torsoPitch: number, kickSide: number, kick
     reach(a, T, sx);
   }
   r.head.rotation.set(-pitch * (superman > 0 ? 0.88 : 0.92), headYaw, 0, 'YXZ');
-}
-
-/** A rider standing next to his parked bike under a flyover, in a raincoat. */
-export function buildStandingRider(look: RiderLook, raincoat: number): THREE.Group {
-  const g = new THREE.Group();
-  const coat = riderMat(raincoat), pants = riderMat(look.pants), skin = riderMat(look.skin), helmet = riderMat(look.helmet);
-  for (const sx of [1, -1]) g.add(boxPart(pants, 0.14, 0.8, 0.16, 0.11 * sx, 0.4, 0));
-  g.add(
-    boxPart(coat, 0.46, 0.7, 0.28, 0, 1.12, 0),
-    boxPart(coat, 0.1, 0.55, 0.1, 0.28, 1.1, 0.04, -0.2),
-    boxPart(coat, 0.1, 0.55, 0.1, -0.28, 1.1, 0.04, -0.2),
-    boxPart(skin, 0.2, 0.22, 0.2, 0, 1.6, 0),
-    boxPart(helmet, 0.29, 0.27, 0.31, 0, 1.73, -0.02),
-  );
-  g.traverse((o) => { if ((o as THREE.Mesh).isMesh) o.castShadow = true; });
-  return g;
 }

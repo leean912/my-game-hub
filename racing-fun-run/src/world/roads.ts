@@ -1,11 +1,15 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import {
-  DIVIDER_MAX, DOWN, DOWN_HW, FINISH_S, HALF_W, LANDMARKS, LINE_GAP, ROUNDABOUT, RoadLine, SIDE_ROADS, START_S, UP, X_LEFT, X_LEFT_LINE,
+  DIVIDER_MAX, DOWN, DOWN_HW, FINISH_S, HALF_W, LANDMARKS, LANE_W, LINE_GAP, ROUNDABOUT, RoadLine, SIDE_ROADS, START_S, UP, X_LEFT, X_LEFT_LINE,
   X_RIGHT, X_RIGHT_LINE, downMedianAt, hash01, medianAt, type Frame, type MedianAt,
 } from '../route/route.ts';
+import { ASPHALT, CRACK, MARK, MARK_Y, OIL, PATCH, SIDE_ASPHALT, SKID, TILE, WEAR, initAsphalt } from './asphalt.ts';
 import { demAt, groundAt } from './terrain.ts';
 import type { Culler } from './cull.ts';
+import { AMBER_RGB, Glows, Reflectors, STREET_RGB } from './glow.ts';
+import { mat } from './lit.ts';
+import { SODIUM, WorldLamps, type WorldLamp } from './worldLamps.ts';
 
 // The roads: the race road (asphalt, lines, a guardrail on the valley side and
 // a drain along the hillside, chevrons round the hairpins, signs), the way
@@ -16,13 +20,8 @@ import type { Culler } from './cull.ts';
 
 const CH = 400;
 
-const mat = (color: number, o: Partial<THREE.MeshStandardMaterialParameters> = {}) => new THREE.MeshStandardMaterial({ color, roughness: 0.9, ...o });
-export const ASPHALT = mat(0xffffff, { roughness: 0.92 });
-const SIDE_ASPHALT = mat(0xffffff, { roughness: 0.95, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2 });
-const MARK = mat(0xf2f2f2, { roughness: 0.6, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 });
-const MARK_Y = mat(0xf0c020, { roughness: 0.6, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 });
-const RAIL = mat(0xc3c7cc, { roughness: 0.4, metalness: 0.6, side: THREE.DoubleSide });
-const POST = mat(0x8a8f96, { roughness: 0.6, metalness: 0.4 });
+const RAIL = mat(0xb4b9be, { roughness: 0.38, metalness: 0.7, side: THREE.DoubleSide });
+const POST = mat(0x8e9499, { roughness: 0.5, metalness: 0.5 });
 const CONCRETE = mat(0x9d9a92, { side: THREE.DoubleSide });
 const SIGN_POST = mat(0x9aa0a6, { metalness: 0.5, roughness: 0.5 });
 const KERB_A = mat(0xf2f2f2), KERB_B = mat(0x222222);
@@ -32,31 +31,6 @@ const HEDGE = mat(0xc8d6bc, { roughness: 1, side: THREE.DoubleSide });
 /** The dividing wall: pale cast concrete, so it stands out from the asphalt as the real one does. */
 const WALL = mat(0xd0ccc2, { roughness: 0.85, side: THREE.DoubleSide });
 const LAMP_HEAD = mat(0x666666, { emissive: 0xffd9a0, emissiveIntensity: 0.1 });
-
-/** The asphalt: a noisy grey texture, darker and shinier when wet. */
-function asphaltTexture() {
-  if (typeof document === 'undefined') return null;
-  const cv = document.createElement('canvas');
-  cv.width = cv.height = 256;
-  const g = cv.getContext('2d')!;
-  g.fillStyle = '#5a5d61';
-  g.fillRect(0, 0, 256, 256);
-  const img = g.getImageData(0, 0, 256, 256);
-  for (let i = 0; i < img.data.length; i += 4) {
-    const n = (Math.random() - 0.5) * 30;
-    img.data[i] += n; img.data[i + 1] += n; img.data[i + 2] += n;
-  }
-  g.putImageData(img, 0, 0);
-  for (let i = 0; i < 7; i++) {
-    g.fillStyle = `rgba(${28 + Math.random() * 20},${28 + Math.random() * 20},${30 + Math.random() * 20},0.22)`;
-    g.fillRect(Math.random() * 256, Math.random() * 256, 20 + Math.random() * 60, 10 + Math.random() * 40);
-  }
-  const t = new THREE.CanvasTexture(cv);
-  t.wrapS = t.wrapT = THREE.RepeatWrapping;
-  t.anisotropy = 8;
-  t.colorSpace = THREE.SRGBColorSpace;
-  return t;
-}
 
 /** Leaves, for the hedges. */
 function leafTexture() {
@@ -79,16 +53,6 @@ function leafTexture() {
   return t;
 }
 
-/** Wet road: darker and glossier. */
-export function setWet(w: number) {
-  for (const m of [ASPHALT, SIDE_ASPHALT]) {
-    m.color.setScalar(1 - w * 0.45);
-    m.roughness = 0.92 - w * 0.6;
-    m.metalness = w * 0.15;
-  }
-  MARK.roughness = MARK_Y.roughness = 0.6 - w * 0.4;
-}
-
 /** Lamps lit (in thick fog). */
 export function setLampsOn(on: boolean) {
   LAMP_HEAD.emissiveIntensity = on ? 2.5 : 0.1;
@@ -96,24 +60,27 @@ export function setLampsOn(on: boolean) {
 
 // ---- geometry helpers
 
-type Buf = { pos: number[]; idx: number[]; uv?: number[] };
-const newBuf = (uv = false): Buf => ({ pos: [], idx: [], uv: uv ? [] : undefined });
+type Buf = { pos: number[]; idx: number[]; uv?: number[]; col?: number[] };
+const newBuf = (uv = false, col = false): Buf => ({ pos: [], idx: [], uv: uv ? [] : undefined, col: col ? [] : undefined });
 const F: Frame = { x: 0, y: 0, z: 0, h: 0, k: 0, grade: 0 };
+type Along = (s: number) => number;
+/** Texture coordinates and colour (linear rgb) of a corner; `edge` 0 is the xa side, 1 the xb side. */
+type UvAt = (s: number, x: number, y: number, edge: 0 | 1) => [number, number];
+type ColAt = (s: number, x: number) => readonly number[];
 
-/**
- * A ribbon along a road line between x = xa(s) and xb(s), at heights ya/yb above the road. Its texture runs
- * across x and along s, or (`uvUp`, for walls and hedges) along s and up the face.
- */
-function ribbon(line: RoadLine, b: Buf, s0: number, s1: number, ds: number, xa: (s: number) => number, xb: (s: number) => number, ya: (s: number) => number, yb: (s: number) => number, uvScale = 0, uvUp = false) {
+/** A ribbon along a road line between x = xa(s) and xb(s), at heights ya/yb above the road. */
+function ribbon(line: RoadLine, b: Buf, s0: number, s1: number, ds: number, xa: Along, xb: Along, ya: Along, yb: Along, uv?: UvAt, col?: ColAt) {
   const n = Math.max(1, Math.ceil((s1 - s0) / ds));
   const base = b.pos.length / 3;
   for (let i = 0; i <= n; i++) {
     const s = s0 + ((s1 - s0) * i) / n;
     line.frame(s, F);
     const cx = Math.cos(F.h), cz = -Math.sin(F.h);
-    for (const [x, y] of [[xa(s), ya(s)], [xb(s), yb(s)]]) {
+    for (const edge of [0, 1] as const) {
+      const x = edge ? xb(s) : xa(s), y = edge ? yb(s) : ya(s);
       b.pos.push(F.x + cx * x, F.y + y, F.z + cz * x);
-      if (b.uv) b.uv.push(uvUp ? s * uvScale : x * uvScale, uvUp ? (y + x) * uvScale : s * uvScale);
+      if (b.uv) b.uv.push(...(uv?.(s, x, y, edge) ?? [0, 0]));
+      if (b.col) b.col.push(...(col?.(s, x) ?? [1, 1, 1]));
     }
   }
   for (let i = 0; i < n; i++) {
@@ -122,10 +89,37 @@ function ribbon(line: RoadLine, b: Buf, s0: number, s1: number, ds: number, xa: 
   }
 }
 
+/** Asphalt: one lane across the texture. */
+const laneUv: UvAt = (s, x) => [x / LANE_W, s / TILE];
+/** Hedges: along the road and up the face. */
+const hedgeUv: UvAt = (s, x, y) => [s / 1.6, (y + x) / 1.6];
+/**
+ * How pale a stretch of asphalt is: resurfaced here, older there, lane by lane; the shoulders dusty and hardly worn,
+ * and mossy along their outer edge.
+ */
+function tone(road: number, lane: number, edge = Infinity): ColAt {
+  return (s, x) => {
+    const n = Math.sin(s * 0.013 + lane * 2.1 + road) * 0.05 + Math.sin(s * 0.047 + lane * 5.3) * 0.035 + (hash01(Math.round(s / 5) + lane * 31 + road * 7) - 0.5) * 0.05;
+    const k = 1 + n, g = Math.abs(x - edge) < 0.02 ? 0.3 + 0.12 * Math.sin(s * 0.21) + 0.1 * Math.sin(s * 0.057) : 0;
+    return [k * (1 - g), k * (1 - g * 0.88), k * 0.985 * (1 - g * 1.25)];
+  };
+}
+
+/** A W-beam guardrail's face: [height, how far it stands out towards the road]. */
+const BEAM: [number, number][] = [[0.5, 0], [0.555, 0.055], [0.625, 0.055], [0.67, 0.005], [0.715, 0.055], [0.785, 0.055], [0.84, 0]];
+/** A rail along x = at(s), its face towards the road (`toRoad`: +1 that way is +x). */
+function beam(line: RoadLine, b: Buf, s0: number, s1: number, at: Along, toRoad: number) {
+  for (let k = 0; k + 1 < BEAM.length; k++) {
+    const [[y0, o0], [y1, o1]] = toRoad > 0 ? [BEAM[k + 1], BEAM[k]] : [BEAM[k], BEAM[k + 1]];
+    ribbon(line, b, s0, s1, 2, (s) => at(s) + o0 * toRoad, (s) => at(s) + o1 * toRoad, () => y0, () => y1);
+  }
+}
+
 function toGeo(b: Buf) {
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.Float32BufferAttribute(b.pos, 3));
   if (b.uv) g.setAttribute('uv', new THREE.Float32BufferAttribute(b.uv, 2));
+  if (b.col) g.setAttribute('color', new THREE.Float32BufferAttribute(b.col, 3));
   g.setIndex(b.idx);
   g.computeVertexNormals();
   return g;
@@ -322,16 +316,15 @@ function placeUp(o: THREE.Object3D, s: number, x: number) {
 
 export class Roads {
   readonly group = new THREE.Group();
-  /** Street lamps (for the fog): their positions. */
-  readonly lamps: THREE.Vector3[] = [];
+  /** The street lamps' light (they're on in the mist). */
+  light!: WorldLamps;
   private tmpObj = new THREE.Object3D();
 
   private cull: Culler;
 
   constructor(cull: Culler) {
     this.cull = cull;
-    ASPHALT.map = asphaltTexture();
-    SIDE_ASPHALT.map = ASPHALT.map;
+    initAsphalt();
     HEDGE.map = leafTexture();
     for (let s0 = 0; s0 < UP.len; s0 += CH) this.upChunk(s0, Math.min(UP.len, s0 + CH));
     for (let s0 = 0; s0 < DOWN.len; s0 += CH) this.downChunk(s0, Math.min(DOWN.len, s0 + CH));
@@ -348,7 +341,7 @@ export class Roads {
     mesh.matrixAutoUpdate = false;
     this.group.add(mesh);
     // Roads are seen from far (across the valleys); lines, rails and drains only close up.
-    this.cull.add(mesh, m === ASPHALT || m === SIDE_ASPHALT ? 2600 : m === MARK || m === MARK_Y ? 700 : 450);
+    this.cull.add(mesh, m === ASPHALT || m === SIDE_ASPHALT ? 2600 : m === MARK || m === MARK_Y ? 700 : m === WEAR ? 260 : 450);
     return mesh;
   }
 
@@ -356,10 +349,17 @@ export class Roads {
 
   private upChunk(s0: number, s1: number) {
     const z = () => 0;
-    const a = newBuf(true);
-    // (On a double line its right edge stops between the two lines, where the way down's asphalt takes over.)
-    ribbon(UP, a, s0, s1, 2, (s) => medianAt(s, M).up, () => X_LEFT, z, z, 1 / 7);
+    const a = newBuf(true, true);
+    // Each lane, and the shoulders. (On a double line the right edge stops between the two lines, where the way
+    // down's asphalt takes over.)
+    const right = (s: number) => medianAt(s, M).up, inner = (s: number) => Math.max(right(s), X_RIGHT_LINE);
+    ribbon(UP, a, s0, s1, 2, right, inner, z, z, laneUv, tone(0, 2));
+    ribbon(UP, a, s0, s1, 2, inner, () => 0, z, z, laneUv, tone(0, 1));
+    ribbon(UP, a, s0, s1, 2, () => 0, () => X_LEFT_LINE, z, z, laneUv, tone(0, 0));
+    ribbon(UP, a, s0, s1, 2, () => X_LEFT_LINE, () => X_LEFT, z, z, laneUv, tone(0, 3, X_LEFT));
     this.add(toGeo(a), ASPHALT);
+    this.wear(UP, s0, s1, 0);
+    this.glints(s0, s1);
     // Lines: white on the left edge, yellow on the right (white where it's half of a double line down the
     // middle of one road), the lane line dashed on the straights and solid (no overtaking) round the tight bends.
     const m = newBuf(), my = newBuf();
@@ -379,6 +379,46 @@ export class Roads {
     this.add(toGeo(my), MARK_Y);
     this.edges(UP, UP_SIDES, X_LEFT, X_RIGHT, s0, s1, true);
     this.divider(s0, s1);
+  }
+
+  /** Cat's eyes along the lines and reflectors on the guardrails: they shine back in your headlight, in the mist. */
+  private glints(s0: number, s1: number) {
+    const g = new Reflectors(), WHITE = [1, 0.98, 0.92], RED = [1, 0.18, 0.09];
+    const put = (s: number, x: number, y: number, rgb: readonly number[], size = 0.16) => {
+      UP.frame(s, F);
+      g.add(F.x + Math.cos(F.h) * x, F.y + y, F.z - Math.sin(F.h) * x, rgb, size);
+    };
+    for (let s = Math.ceil(s0 / 9) * 9; s < s1; s += 9) {
+      put(s + 6, 0, 0.03, WHITE);
+      put(s + 6, X_LEFT_LINE + 0.22, 0.03, RED);
+      put(s + 6, X_RIGHT_LINE - 0.2, 0.03, AMBER_RGB);
+      for (const side of [1, -1]) if (sideAt(s, side) === 'drop') put(s, side > 0 ? X_LEFT + 0.38 : X_RIGHT - 0.38, 0.67, side > 0 ? RED : AMBER_RGB, 0.24);
+    }
+    const p = g.build();
+    this.group.add(p);
+    this.cull.add(p, 260);
+  }
+
+  /** Patches, sealed cracks and oil in the lanes; rubber where they brake for a tight bend. */
+  private wear(line: RoadLine, s0: number, s1: number, road: number) {
+    const b = newBuf(true), y = () => 0.008;
+    const put = (pic: number, s: number, len: number, x: number, w: number) => {
+      const e = Math.min(s1, s + len), u = (k: 0 | 1) => (pic + 0.02 + k * 0.96) / 4;
+      ribbon(line, b, s, e, 2, () => x - w / 2, () => x + w / 2, y, y, (t, _x, _y, k) => [u(k), (t - s) / len]);
+    };
+    const seed = s0 + road * 5000;
+    for (let k = 0; k < Math.round((s1 - s0) / 22); k++) {
+      const r = hash01(seed * 0.71 + k * 17.3), mid = LANE_W * (hash01(seed + k * 3.1) < 0.6 ? 0.5 : -0.5);
+      const s = s0 + hash01(seed * 1.9 + k * 7.7) * (s1 - s0 - 8);
+      if (r < 0.2) { const half = hash01(k * 5 + seed) < 0.4; put(PATCH, s, 5 + hash01(k + seed) * 18, mid + (half ? 0.85 * Math.sign(mid) : 0), half ? 1.6 : 3.2); }
+      else if (r < 0.74) put(CRACK, s, 9 + hash01(k + seed) * 16, mid + (hash01(k * 9 + seed) - 0.5) * 2, 1.3);
+      else put(OIL, s, 5 + hash01(k + seed) * 5, mid, 2);
+    }
+    for (let s = Math.ceil(s0 / 20) * 20; s + 30 < s1; s += 20) {
+      const now = Math.abs(line.frame(s, F).k), then = Math.abs(line.frame(s + 45, F).k), n = hash01(s * 0.37 + road);
+      if (then > 1 / 60 && now < 1 / 90 && n < 0.8) put(SKID, s + n * 12, 14 + n * 18, LANE_W * (n < 0.45 ? 0.5 : -0.5) + (n - 0.4) * 0.8, 2.2);
+    }
+    if (b.idx.length) this.add(toGeo(b), WEAR);
   }
 
   /**
@@ -406,12 +446,12 @@ export class Roads {
           // Two rails back to back (one where there's no room for two), posts between.
           ribbon(UP, floor, a, b, 2, outer, inner, c(-0.03), c(-0.03));
           const off = (s: number) => Math.min(0.25, half(s) * 0.5);
-          ribbon(UP, rails, a, b, 2, (s) => inner(s) - off(s), (s) => inner(s) - off(s), c(0.45), c(0.8));
-          ribbon(UP, rails, a, b, 2, (s) => outer(s) + off(s), (s) => outer(s) + off(s), c(0.45), c(0.8));
+          beam(UP, rails, a, b, (s) => inner(s) - off(s), 1);
+          beam(UP, rails, a, b, (s) => outer(s) + off(s), -1);
           for (let s = Math.ceil(a / 4) * 4; s < b; s += 4) {
             UP.frame(s, F);
             const x = mid(s);
-            posts.push(new THREE.BoxGeometry(0.12, 1.4, 0.12).translate(F.x + Math.cos(F.h) * x, F.y + 0.1, F.z - Math.sin(F.h) * x));
+            posts.push(new THREE.BoxGeometry(0.12, 1.5, 0.14).rotateY(F.h).translate(F.x + Math.cos(F.h) * x, F.y + 0.13, F.z - Math.sin(F.h) * x));
           }
         } else if (part === 'wall') {
           // A safety-shape concrete wall: 0.6 m at the foot, 0.2 m on top, 0.82 m high.
@@ -432,8 +472,8 @@ export class Roads {
           if (part === 'hedge') {
             const hw = (s: number) => Math.max(0, half(s) - 0.3);
             const top = (s: number) => kh + 0.75 + (hash01(Math.round(s / 6)) - 0.5) * 0.16;
-            for (const side of [1, -1]) ribbon(UP, hedge, a, b, 2, (s) => mid(s) + side * hw(s), (s) => mid(s) + side * hw(s) * 0.85, c(kh), top, 1 / 1.6, true);
-            ribbon(UP, hedge, a, b, 2, (s) => mid(s) - hw(s) * 0.85, (s) => mid(s) + hw(s) * 0.85, top, top, 1 / 1.6, true);
+            for (const side of [1, -1]) ribbon(UP, hedge, a, b, 2, (s) => mid(s) + side * hw(s), (s) => mid(s) + side * hw(s) * 0.85, c(kh), top, hedgeUv);
+            ribbon(UP, hedge, a, b, 2, (s) => mid(s) - hw(s) * 0.85, (s) => mid(s) + hw(s) * 0.85, top, top, hedgeUv);
           }
         }
       }
@@ -460,11 +500,11 @@ export class Roads {
       const xe = side > 0 ? xl : xr;
       for (const [a, b] of runs(s0, s1, (s) => kind(s) === 'drop')) {
         const xr0 = xe + side * 0.45;
-        ribbon(line, rails, a, b, 2, () => xr0, () => xr0, () => 0.45, () => 0.8);
+        beam(line, rails, a, b, () => xr0, -side);
         for (let s = Math.ceil(a / 4) * 4; s < b; s += 4) {
           line.frame(s, F);
           const px = F.x + Math.cos(F.h) * (xr0 + side * 0.08), pz = F.z - Math.sin(F.h) * (xr0 + side * 0.08);
-          posts.push(new THREE.BoxGeometry(0.12, 1.4, 0.12).translate(px, F.y + 0.8 - 0.7, pz));
+          posts.push(new THREE.BoxGeometry(0.1, 1.5, 0.14).rotateY(F.h).translate(px, F.y + 0.88 - 0.75, pz));
         }
       }
       if (!drains) continue;
@@ -496,11 +536,14 @@ export class Roads {
     };
     const z = () => 0, y = () => 0.012;
     for (const [a, b] of runs(s0, s1, off)) {
-      const ab = newBuf(true);
+      const ab = newBuf(true, true);
       // Its edge on the race road's side: where the race road's asphalt ends (on a double line, a hair under it so
       // no crack shows), or its own shoulder.
-      ribbon(DOWN, ab, a, b, 2, (s) => downMedianAt(s).edge - (downMedianAt(s).line ? 0.06 : 0), () => DOWN_HW, (s) => (downMedianAt(s).line ? -0.01 : 0), z, 1 / 7);
+      ribbon(DOWN, ab, a, b, 2, (s) => downMedianAt(s).edge - (downMedianAt(s).line ? 0.06 : 0), () => 0, (s) => (downMedianAt(s).line ? -0.01 : 0), z, laneUv, tone(1, 1));
+      ribbon(DOWN, ab, a, b, 2, () => 0, () => LANE_W, z, z, laneUv, tone(1, 0));
+      ribbon(DOWN, ab, a, b, 2, () => LANE_W, () => DOWN_HW, z, z, laneUv, tone(1, 3, DOWN_HW));
       this.add(toGeo(ab), ASPHALT);
+      this.wear(DOWN, a, b, 1);
       const m = newBuf(), my = newBuf();
       ribbon(DOWN, m, a, b, 2, () => 3.4, () => 3.55, y, y);
       // The line on the race road's side: yellow, or white where it's the other half of a double line.
@@ -545,7 +588,7 @@ export class Roads {
           const x = px[i] + lx * side * r.w / 2, zz = pz[i] + lz * side * r.w / 2;
           const yy = Math.max(py[i], groundAt(x, zz) + 0.05) + 0.06;
           b.pos.push(x, yy, zz);
-          b.uv!.push((side * r.w) / 2 / 7, along / 7);
+          b.uv!.push(side, along / TILE);
         }
       }
       // Wound to face up (each pair is right edge, then left), like the roundabout's ring.
@@ -568,7 +611,7 @@ export class Roads {
       for (const rr of [rin, rout]) {
         const px = x + Math.cos(a) * rr, pz = z + Math.sin(a) * rr;
         ring.pos.push(px, groundAt(px, pz) + 0.27, pz);
-        ring.uv!.push(px / 7, pz / 7);
+        ring.uv!.push((rr - rin) / (11 / 3), (a * r) / TILE);
       }
     }
     for (let i = 0; i < seg; i++) { const a = i * 2; ring.idx.push(a, a + 2, a + 1, a + 1, a + 2, a + 3); }
@@ -629,6 +672,9 @@ export class Roads {
       list.forEach((m, i) => { face.setMatrixAt(i, m); back.setMatrixAt(i, m); });
       this.group.add(face, back);
     }
+    const shine = new Reflectors(), at = new THREE.Vector3();
+    for (const m of [...chevL, ...chevR]) { at.set(0, 1.28, -0.1).applyMatrix4(m); shine.add(at.x, at.y, at.z, AMBER_RGB, 0.34); }
+    this.group.add(shine.build());
     // Distance to the top every kilometre, and the height every 100 m climbed.
     for (let km = 1; km * 1000 < FINISH_S - START_S; km++) {
       const left = (FINISH_S - START_S) / 1000 - km;
@@ -663,7 +709,7 @@ export class Roads {
     // Street lamps where there are buildings about (Gohtong Jaya, the top).
     const lampGeo = mergeGeometries([new THREE.CylinderGeometry(0.07, 0.1, 8, 6).translate(0, 4, 0), new THREE.BoxGeometry(0.12, 0.12, 1.6).translate(0, 8, -0.8)], false)!;
     const headGeo = new THREE.BoxGeometry(0.35, 0.12, 0.6).translate(0, 7.9, -1.5);
-    for (const l of LANDMARKS) void l;
+    const lamps: WorldLamp[] = [], glows = new Glows(160, false);
     for (let s = START_S; s < UP.len - 20; s += 36) {
       if (!this.townAt(s)) continue;
       const o = new THREE.Group();
@@ -671,8 +717,14 @@ export class Roads {
       placeUp(o, s, X_LEFT + 1.0);
       o.rotation.y += Math.PI / 2;
       sg.add(o);
-      this.lamps.push(new THREE.Vector3().copy(o.position).add(new THREE.Vector3(0, 7.8, 0)));
+      o.updateMatrix();
+      at.set(0, 7.84, -1.5).applyMatrix4(o.matrix);
+      lamps.push({ x: at.x, y: at.y, z: at.z, h: 7.8, rgb: SODIUM });
+      glows.add(at.x, at.y - 0.1, at.z, STREET_RGB, 0.9, 2.4);
     }
+    this.light = new WorldLamps(lamps);
+    glows.commit();
+    this.group.add(glows.points);
     sg.traverse((o) => { o.matrixAutoUpdate = false; o.updateMatrix(); });
     sg.updateMatrixWorld(true);
     for (const o of sg.children) this.cull.add(o, 380);

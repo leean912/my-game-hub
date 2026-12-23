@@ -15,6 +15,8 @@ import type { Veh } from './traffic.ts';
 // or sit behind if there's none.
 // Rough stuff: if you're right behind and faster, it moves across to cover
 // your line; alongside, the rough ones lean into you.
+// Once it's finished it eases off and drives on, until it's out of everybody's
+// way (see Game).
 
 export interface RivalCtx {
   racers: Racer[];
@@ -27,6 +29,12 @@ export interface RivalCtx {
   /** The finish (s); past it they ease off. */
   finishS?: number;
 }
+
+/** Over the line it eases off, to this share of its race pace over this far (m), starting EASE_FROM m past it. */
+const EASED_OFF = 0.6, EASE_FROM = 60, EASE_OVER = 300;
+
+/** Two racers pressed together (m of overlap) are still side by side, not one in front of the other. */
+const TOUCH = 0.1;
 
 const F: Frame = { x: 0, y: 0, z: 0, h: 0, k: 0, grade: 0 };
 const EDGES = { left: 0, right: 0 };
@@ -76,7 +84,8 @@ export class RivalAI {
     const r = this.r;
     out.throttle = 0; out.brake = 0; out.steer = 0; out.drift = false;
     if (r.state !== 'riding') return out;
-    if (r.s > (ctx.finishS ?? FINISH_S) + 60) { out.brake = 0.6; return out; }
+    // Over the line it drives on: standing there it would block the road for whoever is still racing.
+    const past = r.s - (ctx.finishS ?? FINISH_S) - EASE_FROM, done = past > 0;
     const f = frameAt(r.s, F);
     const v = r.v;
     const w = r.spec.width;
@@ -94,6 +103,7 @@ export class RivalAI {
     if (r.s < this.mistakeUntil) vAllowed *= 1.13;
     this.hidden = !ctx.trafficNear(r.s);
     if (this.hidden) vAllowed *= 1 - ctx.hiddenTraffic;
+    if (done) vAllowed *= 1 - (1 - EASED_OFF) * Math.min(1, past / EASE_OVER);
 
     // ---- where across the road: the racing line
     const kNear = curvatureAhead(r.s, 4, 4 + Math.max(16, v * 1.1));
@@ -122,24 +132,27 @@ export class RivalAI {
       obstacles.push({ s: r.s + d, v: c.v, len: c.len, lo, hi, racer: null });
     }
     for (const o of ctx.racers) {
-      if (o === r || o.state !== 'riding' && o.v > 1) continue;
+      if (o === r || o.state === 'gone' || o.state === 'down' && o.v > 1) continue;
       const d = gapAlong(o.s, r.s);
       if (d < -o.spec.length - 3 || d > look + 10) continue;
       obstacles.push({ s: r.s + d, v: o.v, len: o.spec.length, lo: o.x - o.spec.width / 2, hi: o.x + o.spec.width / 2, racer: o });
     }
-    /** Clear distance ahead at x (and the speed of whatever ends it). */
+    /** Clear distance ahead at x, the speed of whatever ends it, and whether that's too close to a racer beside it. */
     const clearAt = (x: number) => {
-      let dist = look, sp = 99;
+      let dist = look, sp = 99, tight = false;
       const a = x - w / 2 - margin, b = x + w / 2 + margin;
       for (const o of obstacles) {
         if (b < o.lo || a > o.hi) continue;
         const gap = o.s - r.s - (o.len + len) / 2;
         if (o.s - r.s < -(o.len + len) / 2) continue; // behind
         if (gap > 3 && o.v > v - 0.3) continue; // pulling away (or keeping pace): not in the way
+        // Level with another racer, it would rather have more room, but there's nothing to brake for: side by side
+        // on the grid, both would wait for the other, for ever.
+        if (gap < 0 && o.racer && (a + margin + TOUCH > o.hi || b - margin - TOUCH < o.lo)) { tight = true; continue; }
         const d = Math.max(0, gap);
         if (d < dist) { dist = d; sp = o.v; }
       }
-      return { dist, sp };
+      return { dist, sp, tight };
     };
     /** Can it get across from where it is to x without hitting something beside it? */
     const reachable = (x: number) => {
@@ -162,11 +175,12 @@ export class RivalAI {
     let best = target, bestScore = -1e9, bestClear = look, bestSp = 99;
     // On the circuit the racing line, if it's clear, wins outright.
     const onLine = CIRCUIT ? clearAt(line) : null;
-    if (onLine && onLine.dist >= look && reachable(line)) { bestScore = 0; bestClear = onLine.dist; }
+    if (onLine && !onLine.tight && onLine.dist >= look && reachable(line)) { bestScore = 0; bestClear = onLine.dist; }
     else for (let x = halfR; x <= halfL + 1e-6; x += 0.25) {
       const c = clearAt(x);
       if (!reachable(x)) continue;
-      const score = Math.min(c.dist, look) - Math.abs(x - r.x) * 2.2 - Math.abs(x - target) * (c.dist >= look ? 1.2 : 0.4);
+      const clear = c.tight ? 0 : c.dist;
+      const score = clear - Math.abs(x - r.x) * 2.2 - Math.abs(x - target) * (clear >= look ? 1.2 : 0.4);
       if (score > bestScore) { bestScore = score; best = x; bestClear = c.dist; bestSp = c.sp; }
     }
     const blocked = bestClear < look;
@@ -184,9 +198,9 @@ export class RivalAI {
     this.stuck = blocked && bestClear < 30 && bestSp < vAllowed - 2;
     const blocker = blocked && bestClear < 40;
 
-    // ---- rough stuff with you
+    // ---- rough stuff with you (not once either of you has finished)
     const p = ctx.player;
-    if (p.state === 'riding' && !blocker) {
+    if (p.state === 'riding' && p.finishT < 0 && !blocker && !done) {
       const ds = gapAlong(r.s, p.s);
       // You're right behind and coming: cover your line.
       if (ds > 3 && ds < 22 && p.v > v - 0.5 && Math.abs(kNear) < 1 / 90 && this.coverT <= 0 && chance(this.aggro * dt * 2)) this.coverT = rand(1, 2.5);

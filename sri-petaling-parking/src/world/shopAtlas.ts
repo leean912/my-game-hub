@@ -7,7 +7,12 @@ import { hasDOM } from './surface.ts';
 // points at its place there, so hundreds of shop names still cost a single draw call.
 
 /** Sharpness by size: big boards are read from further off, small ones are seen up close. */
-const dotsPerMetre = (shape: SignShape, h: number) => (shape === 'round' ? 104 : shape === 'upright' ? 84 : h > 1.05 ? 66 : h > 0.85 ? 56 : 60);
+const dotsPerMetre = (shape: SignShape, h: number) => (shape === 'round' ? 104 : shape === 'upright' ? 84 : h > 0.85 && h < 1.05 ? 56 : 60);
+/**
+ * How wide a board is painted: in small steps, so nearly the same widths share a painting. Made-up names
+ * turn up all over town: theirs come in a few widths, and are stretched a little to fit.
+ */
+const paintedWidth = (dots: number, common?: boolean) => (common ? Math.round(384 * 1.3 ** Math.round(Math.log(dots / 384) / Math.log(1.3))) : Math.round(dots / 24) * 24);
 const PAD = 2;
 /** Widest texture every phone can take. */
 const MAX = 4096;
@@ -25,8 +30,7 @@ export class ShopAtlas {
 
   private design(spec: SignSpec, shape: SignShape, wide: number, high: number) {
     const k = dotsPerMetre(shape, high);
-    // (sizes in steps, so lots of nearly the same width share a painting)
-    const w = Math.min(640, Math.max(48, Math.round((wide * k) / 24) * 24)), h = Math.max(36, Math.round((high * k) / 6) * 6);
+    const w = Math.min(640, Math.max(48, paintedWidth(wide * k, shape === 'board' && spec.common))), h = Math.max(36, Math.round((high * k) / 6) * 6);
     const key = [shape, w, h, spec.name, spec.zh, spec.bg, spec.fg, spec.accent, spec.design, spec.emblem, spec.tag].join('|');
     let d = this.designs.get(key);
     if (!d) this.designs.set(key, (d = { spec, shape, w, h, x: 0, y: 0 }));
@@ -75,19 +79,20 @@ export class ShopAtlas {
     return this.designs.size;
   }
 
-  /** Lays the signs out in rows, tallest first. Returns the texture's size. */
+  /** Lays the signs out in rows, tallest first, each in the first row with room left for it. Returns the texture's size. */
   private pack() {
     const list = [...this.designs.values()].sort((a, b) => b.h - a.h || b.w - a.w);
     const area = list.reduce((a, d) => a + d.w * d.h, 0);
     const W = Math.min(MAX, Math.max(1024, Math.ceil(Math.sqrt(area * 1.06) / 256) * 256));
-    let x = 0, y = 0, row = 0;
+    const rows: { x: number; y: number }[] = [];
+    let H = 0;
     for (const d of list) {
-      if (x + d.w > W) { x = 0; y += row; row = 0; }
-      d.x = x; d.y = y;
-      x += d.w;
-      row = Math.max(row, d.h);
+      let row = rows.find((r) => r.x + d.w <= W);
+      if (!row) { rows.push((row = { x: 0, y: H })); H += d.h; }
+      d.x = row.x; d.y = row.y;
+      row.x += d.w;
     }
-    return [W, Math.ceil((y + row) / 4) * 4];
+    return [W, Math.ceil(H / 4) * 4];
   }
 
   build(group: THREE.Group, glowMats: THREE.MeshStandardMaterial[]) {

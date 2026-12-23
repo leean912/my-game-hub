@@ -8,7 +8,7 @@
 export type SignDesign = 'plain' | 'emblem' | 'twoLine' | 'wood' | 'serif' | 'script' | 'band' | 'plate' | 'stripes';
 /** A board on the wall, or a sign standing out from it: a disc, or tall and narrow. */
 export type SignShape = 'board' | 'round' | 'upright';
-export type Emblem = 'bowl' | 'cup' | 'cross' | 'scissors' | 'tooth' | 'bag' | 'fork' | 'book' | 'wheel' | 'bank' | 'bed' | 'glasses' | 'fruit';
+export type Emblem = 'bowl' | 'cup' | 'cross' | 'scissors' | 'tooth' | 'bag' | 'fork' | 'book' | 'wheel' | 'bank' | 'bed' | 'glasses' | 'fruit' | 'drop';
 
 export interface SignSpec {
   name: string;
@@ -21,6 +21,8 @@ export interface SignSpec {
   emblem?: Emblem;
   /** Small words in the top corner, e.g. RESTORAN. */
   tag?: string;
+  /** A made-up name that hangs in many places. */
+  common?: boolean;
 }
 
 const SANS = '"Arial Black", "Helvetica Neue", Arial, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif';
@@ -88,6 +90,7 @@ function emblem(g: G, kind: Emblem, cx: number, cy: number, r: number, disc: str
     case 'bed': R(-6, 0, 12, 4); R(-6, -4, 2, 10); R(4, -1, 2, 7); R(-3.5, -2.5, 4, 2.5); break;
     case 'glasses': ring(-3.6, 1, 2.8); ring(3.6, 1, 2.8); line(-1, 0.4, 1, 0.4); break;
     case 'fruit': g.beginPath(); g.arc(cx - 2 * u, cy + 2 * u, 4 * u, 0, Math.PI * 2); g.arc(cx + 3 * u, cy + 1 * u, 3.4 * u, 0, Math.PI * 2); g.fill(); line(0, -2, 2, -6); break;
+    case 'drop': g.beginPath(); g.moveTo(cx, cy - 7 * u); g.quadraticCurveTo(cx + 9 * u, cy + 5 * u, cx, cy + 6 * u); g.quadraticCurveTo(cx - 9 * u, cy + 5 * u, cx, cy - 7 * u); g.fill(); break;
   }
 }
 
@@ -233,7 +236,8 @@ export function drawShopSign(g: G, x: number, y: number, w: number, h: number, s
   }
   const mid = (left + right) / 2, room = right - left;
   const H = bottom - top;
-  if (s.zh && (design === 'twoLine' || w < h * 4)) {
+  const wide = w > h * 6; // (over two shops or more: on one line)
+  if (s.zh && !wide && (design === 'twoLine' || w < h * 4)) {
     // Chinese name large on top, the Latin one under it.
     g.fillStyle = accent;
     fit(g, s.zh, room, Math.round(H * 0.6), CJK);
@@ -254,7 +258,7 @@ export function drawShopSign(g: G, x: number, y: number, w: number, h: number, s
     g.fillText(s.name, left + used + (room - used) / 2, top + H / 2 + 2);
   } else {
     g.fillStyle = s.fg;
-    const lines = wrap(s.name);
+    const lines = wide ? [s.name] : wrap(s.name);
     const lh = H / lines.length;
     lines.forEach((line, i) => {
       fit(g, line, room, Math.round(Math.min(H * 0.64, lh * 0.86)) * (design === 'script' ? 1.15 : 1), family, weight);

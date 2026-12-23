@@ -83,8 +83,8 @@ const KNOWN: [string, ShopLook][] = [
   ['rt pastry', L('#d63a5e', '#ffffff', { design: 'script', front: 'cafe' })],
   ['chilly pan mee', L('#b6d63a', '#c8232b', { front: 'hawker' })],
   // other chains
-  ['pressto', L('#f6f6f4', '#1f6fc4', { accent: '#e2458c', design: 'band', front: 'cafe', blade: 'upright' })],
-  ['press to', L('#f6f6f4', '#1f6fc4', { accent: '#e2458c', design: 'band', front: 'cafe', blade: 'upright' })],
+  ['pressto', L('#f6f6f4', '#1f6fc4', { accent: '#e2458c', design: 'band', front: 'dobi', blade: 'upright' })],
+  ['press to', L('#f6f6f4', '#1f6fc4', { accent: '#e2458c', design: 'band', front: 'dobi', blade: 'upright' })],
   ['panasonic', L('#1d3f9a', '#ffffff', { front: 'office' })],
   ['sports toto', L('#e2231a', '#ffffff', { front: 'office' })],
   ['magnum', L('#111111', '#ffd100', { front: 'office' })],

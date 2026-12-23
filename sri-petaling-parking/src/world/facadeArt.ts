@@ -21,8 +21,8 @@ export function windowUv(kind: WindowKind, lit = false): UvRect {
   return tile(WINDOWS.indexOf(name as (typeof WINDOWS)[number]), WIN_COLS, WIN_ROWS, WIN_W, WIN_H);
 }
 
-const FRONT_W = 512, FRONT_H = 256, FRONT_COLS = 4, FRONT_ROWS = 4;
-const FRONTS = ['eatery', 'hawker', 'cafe', 'clinic', 'pharmacy', 'mart', 'salon', 'boutique', 'phones', 'fruit', 'office', 'bank', 'shutter', 'shutterOld', 'gate', 'workshop'] as const;
+const FRONT_W = 512, FRONT_H = 256, FRONT_COLS = 4, FRONT_ROWS = 5;
+const FRONTS = ['eatery', 'hawker', 'cafe', 'clinic', 'pharmacy', 'mart', 'salon', 'boutique', 'phones', 'fruit', 'office', 'bank', 'shutter', 'shutterOld', 'gate', 'workshop', 'dobi'] as const;
 export type FrontKind = (typeof FRONTS)[number];
 
 export const frontUv = (kind: FrontKind): UvRect => tile(FRONTS.indexOf(kind), FRONT_COLS, FRONT_ROWS, FRONT_W, FRONT_H);
@@ -438,6 +438,17 @@ function paintFront(g: G, kind: FrontKind) {
       for (let x = -H; x < W; x += 30) { g.beginPath(); g.moveTo(x, H); g.lineTo(x + H, 0); g.moveTo(x, 0); g.lineTo(x + H, H); g.stroke(); }
       for (let x = 0; x <= W; x += 64) box(g, Math.min(x, W - 8), 0, 8, H, '#8c9296');
       box(g, 0, 0, W, 10, '#6d7378'); box(g, 0, H - 10, W, 10, '#6d7378');
+      break;
+    case 'dobi': // a laundry you work yourself: two rows of drums, lit up day and night
+      inside('#e9f3f7', '#b9ccd4');
+      lamps(12, 4);
+      for (let k = 0; k < 2; k++) for (let i = 0; i < 7; i++) {
+        const x = 14 + i * 70, y = 48 + k * 92;
+        box(g, x, y, 62, 84, '#f4f6f7'); box(g, x + 6, y + 6, 50, 10, '#2f8fbf');
+        dot(g, x + 31, y + 50, 25, '#8c979d'); dot(g, x + 31, y + 50, 19, pick(['#33424a', '#4a6f86', '#7a4a52', '#3f5a4a']));
+      }
+      floor('#c9c4b8');
+      posts('#d9dde0', 2);
       break;
     case 'workshop':
       inside('#4c5156', '#1d2023');

@@ -114,7 +114,7 @@ export const UP = 4.46;
 /** A place for a signboard on a wall: its middle, its size, and how far behind its face the wall is. */
 export interface Board { F: Frame; s: number; y: number; w: number; h: number; d: number }
 
-/** What there is to build on: the front wall above the shops, `bays` lots wide. */
+/** What there is to build on: the front wall above the shops, `bays` of them side by side. */
 export interface Upstairs {
   c: Cell;
   F: Frame;
@@ -162,9 +162,9 @@ function crest(x: Upstairs, s0: number, s1: number, up: number, thick: number, c
   x.c.bold.quad(x.F.p(s1, x.H, d - thick), x.F.p(s0, x.H, d - thick), x.F.p(s0, x.H + up, d - thick), x.F.p(s1, x.H + up, d - thick), color, undefined, 0.2, x.rain.age);
 }
 
-/** The usual place for an upstairs business's board: across the wall `up` above the shop's own. */
-function upperAt(x: Upstairs, up: number, d: number, plane = 0): Board[] {
-  return [{ F: plane ? x.F.sub(0, x.W, plane) : x.F, s: (((x.bays - 1) >> 1) + 0.5) * x.bw, y: UP + up, w: Math.min(x.bw * 0.84, 5.7), h: 0.95, d }];
+/** The usual place for an upstairs business's board: across the wall `up` above the shop's own (the first shop's: the others follow). */
+function upperAt(x: Upstairs, up: number, d: number, plane = 0): Board {
+  return { F: plane ? x.F.sub(0, x.W, plane) : x.F, s: x.bw / 2, y: UP + up, w: Math.min(x.bw * 0.84, 5.7), h: 0.95, d };
 }
 
 /**
@@ -193,8 +193,8 @@ function finned(x: Upstairs, crown: 'plain' | 'slats' | 'beam') {
 
 const hexOf = (color: string) => color.slice(color.indexOf('#'));
 
-/** Builds the storeys above the shops; returns where an upstairs business hangs its board, if not in the usual place. */
-export const STYLES: Record<LotStyle, (x: Upstairs) => Board[] | void> = {
+/** Builds the storeys above the shops; returns where the business over the first of them hangs its board, if not in the usual place. */
+export const STYLES: Record<LotStyle, (x: Upstairs) => Board | void> = {
   // ------------------------------------------------------------ SS15
 
   // One half of each storey a deep round arch, the other a wide window; steep tiles between tall fins.
@@ -294,7 +294,7 @@ export const STYLES: Record<LotStyle, (x: Upstairs) => Board[] | void> = {
     c.solid.ledge(F, 0, x.W, H - 0.2, H - 0.04, 0, 0.16, '#e9e5da', 0.3);
     tiledRoof(c, F, 0, x.W, roof.y, roof.d, roof.rise, roof.run, look.roof);
     fins(x, [[roof.d, H - 0.1], [roof.d, H + 0.3], [roof.d - roof.run, H + roof.rise + 0.26], [roof.d - roof.run * 2, H + 0.4], [roof.d - roof.run * 2, H - 0.1]], '#8a4a3a', 0.3);
-    return [{ F, s: x.W / 2, y: H - 0.68, w: Math.min(bw - 0.3, 6.4), h: 0.98, d: 0.22 }];
+    return { F, s: bw / 2, y: H - 0.68, w: Math.min(bw - 0.3, 6.4), h: 0.98, d: 0.22 };
   },
 
   // A white frame with a deep balcony on every floor, their fronts slanting; metal sheets leaning back over the roof.
@@ -421,7 +421,7 @@ export const STYLES: Record<LotStyle, (x: Upstairs) => Board[] | void> = {
     fins(x, [[back - 0.2, SOFFIT], [0.05, SOFFIT], [0.05, H + 1.05], [back - 0.2, H + 1.05]], look.wall, 0.2, H + 1.05, 2.4);
     c.bold.floor(F, 0, W, back, 0, H, 'concrete#8d8a84');
     edge(x);
-    return [{ F, s: (((x.bays - 1) >> 1) + 0.5) * x.bw, y: UP + (n > 1 ? zh + 0.52 : 0.55), w: Math.min(x.bw * 0.86, 5.9), h: 0.98, d: 0.1 }];
+    return { F, s: x.bw / 2, y: UP + (n > 1 ? zh + 0.52 : 0.55), w: Math.min(x.bw * 0.86, 5.9), h: 0.98, d: 0.1 };
   },
 
   // Pale metal panels, dark windows with blue ones above and below some of them, a curved canopy on the roof.

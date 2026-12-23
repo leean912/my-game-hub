@@ -66,6 +66,8 @@ function footprintArea(P: V2[]) {
 
 /** Bigger than this with 2+ businesses mapped inside, it's a mall or market hall rather than one shop lot. */
 const MALL_AREA = 1000;
+/** A shoplot is about this big (m²): there are this many of them in a building the map has as one. */
+const LOT_AREA = 150;
 /** Width of one shop front along a mall's walls. */
 const MALL_SECTION = 9;
 
@@ -105,13 +107,15 @@ function mallSections(faces: Face[]): Face[] {
 }
 
 /**
- * Which real business goes on which building: the lot it's mapped inside, or
- * failing that the nearest shop lot within 15 m. Food goes first; if its lot
- * already has a shop front, a business gets the upstairs sign, then the lot next door.
+ * Which real business goes on which building: the one it's mapped inside, or
+ * failing that the nearest shop lot within 15 m. Food goes first; if every shop of its
+ * building is taken, a business gets an upstairs sign, then a shop next door.
  * In a mall every business inside gets its own board along the walls (and upstairs once those run out).
  */
 function placeBusinesses(faces: Face[][], malls: Set<number>) {
   const placed = new Map<number, LotSigns>();
+  const shopsIn = MAP.buildings.map((b) => Math.max(1, Math.round(footprintArea(b.pts) / LOT_AREA)));
+  const room = (i: number) => { const sl = placed.get(i); return !sl?.main || 1 + (sl.more?.length ?? 0) < shopsIn[i]; };
   const order = MAP_DEF.pois.slice().sort((a, b) => SIGN_PRIORITY[a.cat] - SIGN_PRIORITY[b.cat]);
   for (const p of order) {
     const cands: { i: number; d: number }[] = [];
@@ -138,33 +142,40 @@ function placeBusinesses(faces: Face[][], malls: Set<number>) {
       }
       continue;
     }
-    const freeFront = cands.find((c) => !placed.get(c.i)?.main);
+    const open = (i: number) => {
+      const sl = slot(i);
+      if (sl.main) (sl.more ??= []).push(p); else sl.main = p;
+    };
+    const freeFront = cands.find((c) => room(c.i));
     const freeUpstairs = cands.find((c) => !placed.get(c.i)?.upper);
     const own = slot(cands[0].i);
     const eatery = p.cat === 'food' || p.cat === 'fastfood' || p.cat === 'cafe' || p.cat === 'bar';
     if (eatery) {
       // Restaurants are on the ground floor: the lot next door rather than upstairs.
-      if (freeFront) slot(freeFront.i).main = p;
+      if (freeFront) open(freeFront.i);
       else if (freeUpstairs) slot(freeUpstairs.i).upper = p;
-    } else if (!own.main) own.main = p;
+    } else if (room(cands[0].i)) open(cands[0].i);
     else if (!own.upper) own.upper = p; // clinic, spa, tuition, office: upstairs is normal
-    else if (freeFront) slot(freeFront.i).main = p;
+    else if (freeFront) open(freeFront.i);
     else if (freeUpstairs) slot(freeUpstairs.i).upper = p;
   }
   for (const [i, sl] of placed) if (!sl.main && !sl.upper && !sl.tenants?.length) placed.delete(i);
   return placed;
 }
 
+/**
+ * The town over the map's footprints, by town.ts: real businesses (OpenStreetMap) go on the building
+ * they're in, the other shops get what the street photos show there, or made-up names.
+ */
+function buildTown(kit: FacadeKit, signs: ShopAtlas, drive: DriveArea | null, skip: number) {
+  const big = findBigShops(), faces = buildingFaces(big);
+  return dressTown({ kit, signs, drive, faces, businesses: placeBusinesses(faces, mallsOf(big)), sections: mallSections, skip: new Set([skip]) });
+}
+
 /** Which real businesses get a signboard, and which don't (for tests and debugging). */
 export function shopSignPlan() {
-  const big = findBigShops();
-  const placed = placeBusinesses(buildingFaces(big), mallsOf(big));
-  const onSign = new Set<Poi>();
-  for (const slot of placed.values()) {
-    if (slot.main) onSign.add(slot.main);
-    if (slot.upper) onSign.add(slot.upper);
-    for (const t of slot.tenants ?? []) onSign.add(t);
-  }
+  const { signed } = buildTown(new FacadeKit(), new ShopAtlas(), MAP_DEF.land ? new DriveArea(MAP_DEF.land) : null, stationBuilding());
+  const onSign = new Set([...signed.street, ...signed.upstairs]);
   // (Not counting places inside scenery buildings outside the streets you play in, like a petrol station at the edge.)
   const inPoly = (P: [number, number][], x: number, z: number) => {
     let c = false;
@@ -179,8 +190,7 @@ export function shopSignPlan() {
     inArea: inArea.length,
     placed: inArea.filter((p) => onSign.has(p)),
     missing: inArea.filter((p) => !onSign.has(p)),
-    upstairs: [...placed.values()].filter((s) => s.upper).map((s) => s.upper!),
-    malls: [...placed.entries()].filter(([, s]) => s.tenants).map(([i, s]) => ({ building: i, tenants: s.tenants!.map((t) => t.name) })),
+    upstairs: [...signed.upstairs],
   };
 }
 
@@ -277,27 +287,14 @@ export function buildWorld(scene: THREE.Scene, physics: Physics): World {
   buildRoadway(group, !!land);
 
   // ---- buildings --------------------------------------------------------------
-  // The colliders come straight from the footprints. How each building looks is
-  // town.ts's business: real businesses (OpenStreetMap) go on the lot they're in,
-  // the other lots get what the street photos show there, or made-up names.
+  // The colliders come straight from the footprints. How each building looks is town.ts's business.
   for (const b of MAP.buildings) if (b.play) physics.addStaticPrism(b.pts, 0, 6, 'building');
-  const big = findBigShops();
-  const faces = buildingFaces(big);
-  const businesses = placeBusinesses(faces, mallsOf(big));
   const kit = new FacadeKit();
   // The LRT station is drawn on its own, over the same footprint (and the same collider).
   const station = stationBuilding();
   const drive = land ? new DriveArea(land) : null;
   if (station >= 0 && drive) buildStation({ group, kit, signs: shopSigns, drive, footprint: MAP.buildings[station].pts, glowMats });
-  const town = dressTown({
-    kit,
-    signs: shopSigns,
-    drive,
-    faces,
-    businesses,
-    sections: mallSections,
-    skip: new Set([station]),
-  });
+  const town = buildTown(kit, shopSigns, drive, station);
 
   // ---- one-way / no-entry signs at real street entrances ------------------------
   const oneWayTex = textTexture(['⬆', 'SEHALA'], '#1d4fa3', '#ffffff', 192, 192, 70);

@@ -12,10 +12,12 @@ import { of, shade } from './surface.ts';
 
 // ---------------------------------------------------------------- a lot's front
 
-/** Widest bay a wall is cut into (a Malaysian shoplot is about 6.5 m across). */
+/** A Malaysian shoplot is about 6.5 m across. */
 const BAY = 6.6;
+/** How many shops there are along a front: often the map has a few of them, or a whole row, as one building. */
+export const shopsAlong = (length: number) => Math.max(1, Math.round(length / BAY));
 
-/** Where signboards may go: over the shop, upstairs (best place first), and where a sign can stand out from the wall. */
+/** Where a shop's signboards may go: over it, upstairs (best place first), and where a sign can stand out from the wall. */
 export interface Spots { main: Board; upper: Board[]; blade: { F: Frame; s: number; y: number; d: number }[] }
 
 export interface LotFront {
@@ -39,15 +41,16 @@ export interface LotFront {
 }
 
 /**
- * The street front of a shoplot: the five-foot way and the shop behind it, the storeys
- * above, the roof's edge. Returns where its signboards go.
+ * The street front of a building, one shop after another from its left end: the five-foot
+ * way and the shops behind it, the storeys above, the roof's edge. Returns where each
+ * shop's signboards go.
  */
-export function shopFront(c: Cell, f: LotFront, o: { floors: number; height: number; look: Look; ground: FrontKind; bays?: number }): Spots {
+export function shopFront(c: Cell, f: LotFront, o: { floors: number; height: number; look: Look; shops: FrontKind[] }): Spots[] {
   const F = f.U, W = F.len, H = o.height, look = o.look;
-  const bays = o.bays ?? Math.max(1, Math.round(W / BAY)), bw = W / bays, front = (bays - 1) >> 1;
+  const bays = o.shops.length, bw = W / bays;
   const n = Math.max(1, o.floors - 1), zh = (H - UP) / n;
   const wall = of('plaster', look.wall), top = H + parapetOf(look.style);
-  groundFloor(c, f, bays, front, o.ground, look);
+  groundFloor(c, f, o.shops, look);
   // Behind the shop picture and behind the windows: never seen, but the sun mustn't shine through.
   c.bold.rect(f.S, 0, f.S.len, 0, SOFFIT, 0, '#77736b');
   c.bold.rect(F, 0, W, SOFFIT, H, -1.4, wall);
@@ -66,29 +69,34 @@ export function shopFront(c: Cell, f: LotFront, o: { floors: number; height: num
     }
   }
   const x: Upstairs = { c, F, W, bays, bw, n, y0: UP, zh, H, look: { ...look, wall }, rain: { top: H + parapetOf(look.style), age: look.worn, reach: 2.6 }, endL: f.endL, endR: f.endR };
-  c.bold.rect(F, 0, W, SOFFIT, UP, 0, wall); // the beam the signboard hangs on
-  const upper = STYLES[look.style](x);
-  const s = (front + 0.5) * bw, side = look.flip ? 0.3 : bw - 0.3;
-  return {
-    main: { F, s, y: 3.86, w: Math.min(bw - 0.36, 9), h: 1.14, d: 0.2 },
-    upper: upper ?? [{ F, s, y: UP + (n > 1 ? zh + 0.04 : 0.4), w: Math.min(bw * 0.82, 5.6), h: n > 1 ? 0.95 : 0.74, d: 0.24 }],
-    blade: [{ F, s: front * bw + side, y: 3.72, d: 0.12 }, { F, s: front * bw + (look.flip ? bw - 0.3 : 0.3), y: UP + zh * 0.55, d: 0.12 }],
-  };
+  c.bold.rect(F, 0, W, SOFFIT, UP, 0, wall); // the beam the signboards hang on
+  const upper = STYLES[look.style](x) ?? { F, s: bw / 2, y: UP + (n > 1 ? zh + 0.04 : 0.4), w: Math.min(bw * 0.82, 5.6), h: n > 1 ? 0.95 : 0.74, d: 0.24 };
+  // On a tall building there's room for a second board, a storey further up (or down).
+  const more = n < 3 ? [] : [upper.y + zh < H - 0.6 ? zh : -zh];
+  const side = look.flip ? 0.3 : bw - 0.3;
+  return o.shops.map((_, k) => {
+    const at = k * bw;
+    return {
+      main: { F, s: at + bw / 2, y: 3.86, w: Math.min(bw - 0.36, 9), h: 1.14, d: 0.2 },
+      upper: [0, ...more].map((up) => ({ ...upper, s: at + upper.s, y: upper.y + up })),
+      blade: [{ F, s: at + side, y: 3.72, d: 0.12 }, { F, s: at + bw - side, y: UP + zh * 0.55, d: 0.12 }],
+    };
+  });
 }
 
 const FLOORS = ['#8f867a', '#7d6a5c', '#94908a', '#7a7f80', '#a08f78', '#6d5a50'];
 
-/** The five-foot way: the shop in the shade at the back, columns along the outside, a tiled floor, a lamp on the ceiling. */
-function groundFloor(c: Cell, { U, S, foot, way, out: over }: LotFront, bays: number, front: number, kind: FrontKind, look: Look) {
-  const W = U.len, bw = W / bays, sw = S.len / bays;
+/** The five-foot way: the shops in the shade at the back, columns along the outside, a tiled floor, lamps on the ceiling. */
+function groundFloor(c: Cell, { U, S, foot, way, out: over }: LotFront, shops: FrontKind[], look: Look) {
+  const W = U.len, bays = shops.length, bw = W / bays, sw = S.len / bays;
   const deep = way > 0.8;
   const dark = look.style === 'dark' || look.style === 'slits' || look.style === 'louvre';
   const col = dark ? '#33363a' : look.style === 'gable' || look.style === 'deck' ? 'plaster#eceae2' : of('plaster', look.style === 'panel' ? shade(look.wall, 0.9) : look.trim);
   for (let b = 0; b < bays; b++) {
-    const h = hash(look.seed, b), k = b === front ? kind : pick<FrontKind>(['shutter', 'gate', 'office', 'shutterOld', kind], h >>> 3);
+    const h = hash(look.seed, b);
     if (sw > 1.2) {
       const a = b * sw + 0.14, e = (b + 1) * sw - 0.14;
-      c.front.picture(S, a, e, 0.17, 3.0, 0.03, frontUv(k), deep ? '#b9b8b6' : '#ffffff', deep ? '#6d6e71' : '#ffffff');
+      c.front.picture(S, a, e, 0.17, 3.0, 0.03, frontUv(shops[b]), deep ? '#b9b8b6' : '#ffffff', deep ? '#6d6e71' : '#ffffff');
       c.solid.box(S, a, e, 3.0, 3.24, 0, 0.1, deep ? '#24282c' : '#43484e'); // the shutter's box
     }
     if (deep) {

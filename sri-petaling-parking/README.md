@@ -277,7 +277,8 @@ point is on it, and that driving flat out into the kerb head-on or at 35° never
 shop rows are put together lot by lot. `shoplots.ts` builds the five-foot way, the shop in the shade behind it and the roof;
 `lotStyles.ts` the storeys above, some twenty kinds of front after the real ones (SS15's arches under tiled roofs, Sri
 Petaling's taupe frames and white fins, Hartamas's long tinted windows…). `facadeParts.ts` has the pieces they're made of
-and `facadeArt.ts` paints the windows and shop fronts, by day and lit up. Every business gets a signboard painted for it
+and `facadeArt.ts` paints the windows and shop fronts, by day and lit up. The map often has a whole row of shops as one
+building: a front is cut into shops of about 6.6 m, and each gets its own shop front and a signboard painted for it
 (`shopSigns.ts`), many a second one standing out over the pavement. Houses and flats get their own walls and roofs, and the
 buildings everyone knows have a builder each: SS15 Courtyard and Subang Square, Sri Petaling's market under its car park,
 Hartamas's fire station and police station… (`landmarks*.ts`).
@@ -285,10 +286,10 @@ Hartamas's fire station and police station… (`landmarks*.ts`).
 What's real: footprints and most business names are OpenStreetMap's. How each row is built, its storeys, the boards'
 colours, shops the map lacks and the landmarks were read by eye off KartaView's street photos, one file per town:
 `streetsSs15.ts`, `streetsSriPetaling.ts`, `streetsHartamas.ts` (board colours of chains and other known places are in
-`streetShops.ts`). Where the map and a photo disagree about who trades somewhere, the map wins. The photos show nearly all
-of SS15's shop fronts, about 60% of Sri Petaling's and 30% of Hartamas's (its inner streets are missing); the others are
-built like the rest of their row, with invented names. To dress another street, add its row to `rows` and its shops to
-`shops` in the town's file.
+`streetShops.ts`). Where the map and a photo disagree about who trades somewhere, the map wins; which of a building's shops
+it is, the photo knows better. The photos show nearly all of SS15's shop fronts, about 60% of Sri Petaling's and 40% of
+Hartamas's (its inner streets are missing); the others are built like the rest of their row, with invented names
+(`madeUpShops.ts`). To dress another street, add its row to `rows` and its shops to `shops` in the town's file.
 
 **What things are made of** (`src/world/surface.ts`): walls, roofs, pavements and roads share one material. Each triangle says
 which stuff it is, and a small pattern painted at start-up (plaster, roof tiles, metal, asphalt, paving, grass…) goes over
@@ -401,7 +402,7 @@ src/
                        setMap), buildWorld.ts (meshes + colliders), roadway.ts (streets, bays, paint, pavements),
                        landscape.ts (grass, trees, kerb walls, car parks, motorway), lrt.ts, skyline.ts (what's beyond),
                        town.ts (the buildings: shoplots.ts, lotStyles.ts, facade*.ts, landmarks*.ts, streets*.ts,
-                       shopSigns.ts, shopAtlas.ts), surface.ts (plaster, tiles, asphalt...), sky.ts and daylight.ts,
+                       madeUpShops.ts, shopSigns.ts, shopAtlas.ts), surface.ts (plaster, tiles, asphalt...), sky.ts and daylight.ts,
                        sceneryModels.ts (Polyfork models), nightLights.ts (street lights and headlights after dark),
                        bays, bay markers, five-foot ways
   ai/                  road graph, path follower, traffic (cruisers, tailgaters and slow drivers, thieves, leavers, wrong-way drivers)
@@ -420,8 +421,8 @@ tools/vehicle-viewer.html every vehicle side by side, by day and night (dev serv
 - Real shop names: `node scripts/osm-pois.ts <map>` re-reads `data/<map>.osm` and rewrites
   `src/world/maps/<map>-pois.json` (name, Chinese name, kind, position; branch suffixes like "SS15" or
   "@ SS15 Courtyard" are trimmed for the signboard). Each business is signposted on the lot it's mapped in
-  (`placeBusinesses` in `src/world/buildWorld.ts`); a big building with several businesses inside is a mall and gets a
-  row of boards, one per tenant. To add a place that's missing, add it on openstreetmap.org, re-download the area to
+  (`placeBusinesses` in `src/world/buildWorld.ts`), over the shop nearest its place on the map if the building has several;
+  a mall gets a row of boards, one per tenant. To add a place that's missing, add it on openstreetmap.org, re-download the area to
   `data/<map>.osm` and re-run the script.
 - Start points: `starts` for each map in `src/world/maps.ts` is a list of GPS coordinates (lat, lng, straight from
   Google Maps) plus which way to face on a two-way road; each is snapped onto the right lane automatically. Each round

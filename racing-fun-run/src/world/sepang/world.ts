@@ -1,7 +1,9 @@
 import * as THREE from 'three';
+import { Environment } from '../env.ts';
+import { SEPANG_SKIES } from '../skies.ts';
+import { blow } from '../foliage.ts';
 import type { World } from '../world.ts';
 import { buildBarriers } from './barriers.ts';
-import { Environment, type SkyKind } from './env.ts';
 import { buildFlora } from './flora.ts';
 import { buildGround } from './ground.ts';
 import { buildStructures } from './structures.ts';
@@ -13,7 +15,7 @@ import { buildTrack } from './track.ts';
 export const loadModels = () => Promise.resolve();
 
 export function buildWorld(scene: THREE.Scene, renderer: THREE.WebGLRenderer): World {
-  const env = new Environment(scene, renderer);
+  const env = new Environment(scene, renderer, SEPANG_SKIES);
   const ground = buildGround();
   const track = buildTrack();
   const barriers = buildBarriers();
@@ -21,9 +23,10 @@ export function buildWorld(scene: THREE.Scene, renderer: THREE.WebGLRenderer): W
   const flora = buildFlora();
   scene.add(ground.group, track.group, barriers.group, structures.group, flora.group);
   return {
-    update(dt, cam, at, rain, _fog, lights, sky: SkyKind = 'noon') {
+    update(dt, cam, at, sky, rain, _fog, lights) {
       env.setSky(sky);
       env.update(dt, cam, at.x, at.y, at.z, rain);
+      blow(dt, env.wind * (1 + rain));
       structures.setLights(lights);
       flora.update(cam.position.x, cam.position.z);
     },
@@ -31,5 +34,6 @@ export function buildWorld(scene: THREE.Scene, renderer: THREE.WebGLRenderer): W
       track.setWet(w);
       ground.material.roughness = 0.96 - 0.3 * w;
     },
+    floodlights(each) { for (const f of barriers.floods) each(...f); },
   };
 }

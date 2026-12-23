@@ -1,4 +1,5 @@
 import { MAP_ID, type MapId } from '../route/current.ts';
+import type { SkyKind } from '../world/env.ts';
 
 // The three races on each map. Tune them here.
 //
@@ -41,9 +42,10 @@ export interface LevelDef {
   hiddenTraffic: [number, number];
   /** Seconds between drivers just ahead of you deciding they want your lane. */
   signalEvery: number;
-  /** Round a circuit: how many laps, and the sky it's run under (storm overrides). */
+  /** The sky it's run under (world/skies.ts). */
+  sky: SkyKind;
+  /** Round a circuit: how many laps. */
   laps?: number;
-  sky?: 'noon' | 'afternoon';
   /** Pouring from the grid to the flag, under a black sky with lightning (lights on). */
   storm?: boolean;
 }
@@ -66,6 +68,7 @@ const GENTING: LevelDef[] = [
     sportsEvery: 170,
     rainChance: 0.6,
     fog: 0,
+    sky: 'morning',
     rivalSkill: [0.8, 0.9],
     rivalAggro: [0.25, 0.55],
     hiddenTraffic: [0.05, 0.3],
@@ -88,6 +91,7 @@ const GENTING: LevelDef[] = [
     sportsEvery: 100,
     rainChance: 0.75,
     fog: 0,
+    sky: 'noon',
     rivalSkill: [0.85, 0.94],
     rivalAggro: [0.45, 0.8],
     hiddenTraffic: [0.06, 0.35],
@@ -110,6 +114,7 @@ const GENTING: LevelDef[] = [
     sportsEvery: 75,
     rainChance: 0,
     fog: 1,
+    sky: 'mist',
     rivalSkill: [0.89, 0.97],
     rivalAggro: [0.6, 1],
     hiddenTraffic: [0.07, 0.4],
@@ -152,6 +157,7 @@ const SEPANG: LevelDef[] = [
     subtitle: 'Ribut petang',
     blurb: 'The afternoon thunderstorm: three laps in pouring rain and lightning, gravel traps waiting, and rivals who race as if it\'s dry.',
     laps: 3,
+    sky: 'storm',
     storm: true,
     rainChance: 1,
     rivalSkill: [0.91, 0.98],

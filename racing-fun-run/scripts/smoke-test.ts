@@ -5,6 +5,7 @@
 // The road, the physics, the rivals, the traffic, the weather and the voices.
 // A bot rides your bike (or drives your car) to the top on every race.
 
+import { Sharpness } from '../src/core/sharpness.ts';
 import { Game, type GameEvents } from '../src/game/game.ts';
 import { LEVELS } from '../src/game/levels.ts';
 import { VEHICLES, vehicleById } from '../src/vehicle/vehicles.ts';
@@ -311,6 +312,35 @@ for (const v of VEHICLES) {
   }
 }
 
+// ---------------------------------------------------------------- past the finish
+
+console.log('\n— arriving late (the rivals are in long before you)');
+for (const v of VEHICLES) {
+  // You wait on the shoulder 420 m short of the line while they come in, then ride on. They once parked across both
+  // lanes past the line: the traffic queued behind them back over it, and there was no way through.
+  let late = 0, standing = 0, queue = 0, slowest = 0;
+  const N = 8;
+  for (let k = 0; k < N; k++) {
+    const g = new Game(null, events), p = g.player;
+    startRace(g, 2, v.id);
+    g.jumpTo(FINISH_S - 420, 3.7, 0);
+    g.rivals.forEach((r, i) => r.placeAt(FINISH_S - 40 - 25 * i, laneX(i % 2), 12));
+    for (let t = 0; t < 90; t += DT) {
+      if (p.state === 'riding') { p.v = 0; p.x = 3.7; }
+      g.fixedUpdate(DT, NO_CONTROLS);
+    }
+    standing += g.rivals.filter((r) => r.state === 'riding' && r.v < 0.5).length;
+    queue += g.traffic.cars.filter((c) => c.s > FINISH_S - 100 && c.v < 0.5).length;
+    const bot = botFor(g);
+    let t = 0;
+    for (; t < 90 && p.finishT < 0; t += DT) g.fixedUpdate(DT, p.state === 'riding' ? bot() : NO_CONTROLS);
+    if (p.finishT < 0) late++;
+    slowest = Math.max(slowest, t);
+  }
+  check(standing === 0 && queue === 0, `${v.name}: nobody stands about past the line (${standing} rivals, ${queue} vehicles queueing, in ${N} races)`);
+  check(late === 0, `${v.name}: you get through to the line (${N - late} of ${N}, the slowest in ${slowest.toFixed(0)} s)`);
+}
+
 // ---------------------------------------------------------------- rain
 
 console.log('\n— weather');
@@ -411,6 +441,20 @@ console.log('\n— honking the traffic');
   });
   check(stillAt2, 'a lane hogger ignores the first honks');
   check(overAt > 0 && hog.style === 'normal', `... but gives in and moves over in the end (after ${overAt.toFixed(1)} s)`);
+}
+
+// ---------------------------------------------------------------- slow graphics cards
+
+console.log('\n— the picture');
+{ // a slow graphics card gets a coarser picture until it keeps up; a fast one, or one that coarser doesn't help, keeps the sharp one
+  const ride = (max: number, fps: (ratio: number, t: number) => number) => {
+    const q = new Sharpness(max);
+    for (let t = 0; t < 120; t++) q.sample(fps(q.ratio, t));
+    return q.ratio;
+  };
+  const fast = ride(2, () => 60), hiccup = ride(2, (_, t) => (t % 10 < 3 ? 20 : 60)), slow = ride(2, (r) => 100 / (r * r)), capped = ride(2, () => 30);
+  check(fast === 2 && hiccup === 2 && slow < 1.5 && 100 / (slow * slow) >= 45 && capped === 2,
+    `a graphics card that manages 25 frames a second at full sharpness gets ${slow.toFixed(2)} pixels per pixel instead of 2 (${(100 / (slow * slow)).toFixed(0)} a second); a fast one, a hiccup or a 30 Hz screen changes nothing`);
 }
 
 // ---------------------------------------------------------------- voices

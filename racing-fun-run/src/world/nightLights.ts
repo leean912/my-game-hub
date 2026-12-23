@@ -1,113 +1,78 @@
 import * as THREE from 'three';
-import { Traffic } from '../ai/traffic.ts';
-import { lampSpots, type LampSpots } from '../vehicle/carMesh.ts';
-import type { CarType } from '../vehicle/carTypes.ts';
-import { SPORTS } from '../vehicle/carTypes.ts';
-import { gt3LampSpots } from '../vehicle/gt3.ts';
-import { npcLampSpots } from '../vehicle/npcModels.ts';
-import type { Racer } from '../vehicle/racer.ts';
+import type { LampSpots } from '../vehicle/vehicleGeo.ts';
+import { AMBER_RGB, Glows, HEAD_POOL, HEAD_RGB, TAIL_RGB } from './glow.ts';
+import { Streaks } from './wetLights.ts';
 
-// (From Rempit Run's night.) In the thick mist every vehicle drives with its lights on. The lamp boxes on the models
-// are lit (setLights), but from a distance they're a pixel or two, so each lamp
-// also gets a soft glow, seen only from the side it faces (headlights coming at
-// you, tail lights going away, brighter when braking), and every vehicle's
-// headlights throw a pool of light on the road ahead of it. You have a real
-// headlight (main.ts), so for you there's just the glow. Three draw calls in all,
-// however much traffic there is.
+// In the mist (and in a storm) everything on the road drives with its lights on, as in Rempit
+// Run after dark. The lamps on the models are lit (setLights), but from a distance they're a pixel or two,
+// so each lamp also gets a soft glow, seen only from the side it faces (headlights coming at
+// you, tail lamps going away, brighter when braking, indicators blinking), and every vehicle's
+// headlights throw a pool of light on the road ahead of it (yours are the longest, and there's a
+// real light as well, game/lights.ts). In the wet they all, and the street lights, shine back off the road
+// too. Three draw calls in all, however much traffic there is.
+//
+// Each frame, once the camera and the vehicles are where they'll be drawn:
+//   begin(camera, s, wet) · vehicle({...}) for every vehicle, you too · lamp(...) for street lights near you · end()
 
-const MAX_LAMPS = 512;
-/** The rivals' big bikes, for the size of their headlight pools. */
-const BIKE_TYPE: CarType = { key: 'rival-bike', length: 2.1, width: 0.86, bodyH: 0.5, cabinH: 1, cabinLen: 0.6, cabinZ: 0, wheelR: 0.33, bike: true };
-const MAX_POOLS = 192;
-const HEAD_RGB = [1, 0.93, 0.78];
-const TAIL_RGB = [1, 0.1, 0.06];
+const MAX_POOLS = 160;
+/** Pools out to this far from the camera (a sliver on the road by then); the lamps' glow carries right down the highway. */
+const POOL_FAR = 420;
 
 const smooth = (a: number, b: number, t: number) => { const x = Math.min(1, Math.max(0, (t - a) / (b - a))); return x * x * (3 - 2 * x); };
 
-/** A soft radial gradient on a canvas; `sides` also fades it out towards the left and right edges. */
-function gradientTexture(w: number, h: number, cx: number, cy: number, r: number, stops: [number, string][], sides = false): THREE.Texture | null {
-  if (typeof document === 'undefined') return null;
-  const c = document.createElement('canvas');
-  c.width = w;
-  c.height = h;
-  const g = c.getContext('2d')!;
-  const grad = g.createRadialGradient(cx, cy, 0, cx, cy, r);
-  for (const [o, col] of stops) grad.addColorStop(o, col);
-  g.fillStyle = grad;
-  g.fillRect(0, 0, w, h);
-  if (sides) {
-    g.globalCompositeOperation = 'destination-in';
-    const across = g.createLinearGradient(0, 0, w, 0);
-    across.addColorStop(0, 'rgba(0,0,0,0)');
-    across.addColorStop(0.32, 'rgba(0,0,0,1)');
-    across.addColorStop(0.68, 'rgba(0,0,0,1)');
-    across.addColorStop(1, 'rgba(0,0,0,0)');
-    g.fillStyle = across;
-    g.fillRect(0, 0, w, h);
-  }
-  const tex = new THREE.CanvasTexture(c);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  return tex;
-}
-
-class LampLayer {
-  readonly points: THREE.Points;
-  readonly pos = new Float32Array(MAX_LAMPS * 3);
-  readonly col = new Float32Array(MAX_LAMPS * 3);
-  n = 0;
-  constructor(size: number, map: THREE.Texture | null) {
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.BufferAttribute(this.pos, 3).setUsage(THREE.DynamicDrawUsage));
-    geo.setAttribute('color', new THREE.BufferAttribute(this.col, 3).setUsage(THREE.DynamicDrawUsage));
-    geo.setDrawRange(0, 0);
-    const mat = new THREE.PointsMaterial({
-      size, map, vertexColors: true, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, sizeAttenuation: true, fog: false,
-    });
-    this.points = new THREE.Points(geo, mat);
-    this.points.frustumCulled = false;
-  }
-  add(p: THREE.Vector3, rgb: number[], k: number) {
-    if (this.n >= MAX_LAMPS) return;
-    const i = this.n++ * 3;
-    this.pos[i] = p.x; this.pos[i + 1] = p.y; this.pos[i + 2] = p.z;
-    this.col[i] = rgb[0] * k; this.col[i + 1] = rgb[1] * k; this.col[i + 2] = rgb[2] * k;
-  }
-  commit() {
-    const g = this.points.geometry;
-    g.setDrawRange(0, this.n);
-    g.attributes.position.needsUpdate = true;
-    g.attributes.color.needsUpdate = true;
-  }
+export interface LampVehicle {
+  /** Where it is (its world matrix: origin on the ground under its middle, nose +Z), and how far along the road. */
+  m: THREE.Matrix4;
+  s: number;
+  spots: LampSpots;
+  /** Its size (the pool starts at its nose). */
+  length: number;
+  width: number;
+  bike?: boolean;
+  heavy?: boolean;
+  braking?: boolean;
+  /** Flashing its headlights right now. */
+  flash?: boolean;
+  /** Which indicator is lit right now: +1 left, -1 right. */
+  signal?: number;
+  /** A pool of light on the road ahead of it. */
+  pool?: boolean;
+  /** Your own beam: longer and wider (it comes on top of the real light that picks out what's ahead). */
+  you?: boolean;
+  /** How far ahead the road goes straight on (m): the pool stops there, or it would hang in the air off the side of a hairpin. */
+  reach?: number;
 }
 
 export class NightLights {
   readonly group = new THREE.Group();
-  private heads: LampLayer;
-  private tails: LampLayer;
+  private glows = new Glows(1600, true);
+  private streaks: Streaks;
   private pools: THREE.InstancedMesh;
   private nPools = 0;
+  private nHeads = 0;
+  private nTails = 0;
+  private cam = new THREE.Vector3();
   private fwd = new THREE.Vector3();
   private to = new THREE.Vector3();
   private p = new THREE.Vector3();
-  private m = new THREE.Matrix4();
-  private sc = new THREE.Vector3();
+  private o = new THREE.Vector3();
+  private q = new THREE.Quaternion();
+  private e = new THREE.Euler(0, 0, 0, 'YXZ');
+  private s = new THREE.Vector3();
+  private mm = new THREE.Matrix4();
   on = false;
 
-  constructor() {
-    const glow = gradientTexture(64, 64, 32, 32, 32, [[0, 'rgba(255,255,255,1)'], [0.18, 'rgba(255,255,255,0.75)'], [0.45, 'rgba(255,255,255,0.18)'], [1, 'rgba(255,255,255,0)']]);
-    this.heads = new LampLayer(1.5, glow);
-    this.tails = new LampLayer(1.0, glow);
-    // The pool: bright just in front of the lamps, fading out down the road (the near end is the top of the canvas).
-    const pool = gradientTexture(64, 128, 32, 6, 124, [[0, 'rgba(255,240,215,0.85)'], [0.35, 'rgba(255,236,205,0.4)'], [0.75, 'rgba(255,230,200,0.1)'], [1, 'rgba(255,230,200,0)']], true);
-    const geo = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
-    const mat = new THREE.MeshBasicMaterial({
-      map: pool, color: 0xb0a690, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
-      polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4,
-    });
-    this.pools = new THREE.InstancedMesh(geo, mat, MAX_POOLS);
+  /**
+   * `roadY(s)`: how high the road is, s metres along it (leave it out on flat ground, and pass s = 0 everywhere).
+   * `offRoad(s, x, z)`: how far x, z is off the side of it there (m; below 0: on it).
+   */
+  constructor(roadY?: (s: number) => number, offRoad?: (s: number, x: number, z: number) => number) {
+    this.streaks = new Streaks(roadY, offRoad);
+    this.pools = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), HEAD_POOL, MAX_POOLS);
     this.pools.count = 0;
     this.pools.frustumCulled = false;
-    this.group.add(this.pools, this.heads.points, this.tails.points);
+    this.pools.renderOrder = 2;
+    this.group.add(this.pools, this.streaks.mesh, this.glows.points);
     this.group.visible = false;
   }
 
@@ -116,48 +81,63 @@ export class NightLights {
     this.group.visible = on;
   }
 
-  /** How many lamps are glowing and pools are lit right now (tests). */
-  get counts() { return { heads: this.heads.n, tails: this.tails.n, pools: this.nPools }; }
+  /** How many lamps are glowing, pools are lit and streaks shine on the road right now (tests). */
+  get counts() { return { heads: this.nHeads, tails: this.nTails, pools: this.nPools, streaks: this.streaks.n }; }
 
-  /** After the vehicles have been placed for this frame, and the camera has moved. You have a real headlight, so no pool for you. */
-  update(cam: THREE.Vector3, traffic: Traffic, racers: Racer[]) {
-    this.heads.n = this.tails.n = this.nPools = 0;
-    if (this.on) {
-      for (const c of traffic.cars) this.vehicle(cam, c.mesh.root, this.spots(c.type), Traffic.braking(c), c.type);
-      for (const o of traffic.oncoming) if (o.mesh.visible) this.vehicle(cam, o.mesh, this.spots(o.type), false, o.type);
-      racers.forEach((r, i) => {
-        if (r.state !== 'riding' || !r.root.visible) return;
-        if (r.rig) this.vehicle(cam, r.root, r.rig.spots, r.braking, i === 0 ? null : BIKE_TYPE);
-        else this.vehicle(cam, r.root, gt3LampSpots() ?? lampSpots(SPORTS), r.braking, i === 0 ? null : SPORTS);
-      });
+  /** Start a frame: the camera, how far along the road it is, and how wet the road is. */
+  begin(cam: THREE.Vector3, s: number, wet: number) {
+    this.cam.copy(cam);
+    this.streaks.begin(cam, s, wet);
+    this.glows.n = this.nPools = this.nHeads = this.nTails = 0;
+  }
+
+  /** A street light (at x, y, z, `s` along the road) shining back off a wet road. Its glow and the light it throws are the map's business. */
+  lamp(x: number, y: number, z: number, s: number, rgb: readonly number[], k: number, size: number) {
+    if (this.on) this.streaks.add(x, y, z, s, rgb, k, size);
+  }
+
+  /** One vehicle with its lights on: its lamps' glow (from the side each faces) and the pool ahead of it. */
+  vehicle(v: LampVehicle) {
+    if (!this.on) return;
+    const m = v.m;
+    this.o.setFromMatrixPosition(m);
+    const d = this.o.distanceTo(this.cam);
+    this.fwd.setFromMatrixColumn(m, 2).normalize();
+    this.to.subVectors(this.cam, this.o).normalize();
+    const facing = this.fwd.dot(this.to);
+    const hk = smooth(-0.1, 0.4, facing), tk = smooth(-0.1, 0.4, -facing);
+    const lamps = (spots: THREE.Vector3[], rgb: readonly number[], k: number, size: number) => {
+      for (const s of spots) {
+        this.p.copy(s).applyMatrix4(m);
+        this.glows.add(this.p.x, this.p.y, this.p.z, rgb, k, size);
+        this.streaks.add(this.p.x, this.p.y, this.p.z, v.s, rgb, k, size);
+      }
+      return spots.length;
+    };
+    if (hk > 0.02) this.nHeads += lamps(v.spots.head, HEAD_RGB, hk * (v.flash ? 1.8 : 1), v.flash ? 2.4 : 1.7);
+    if (tk > 0.02) this.nTails += lamps(v.spots.tail, TAIL_RGB, tk * (v.braking ? 1.6 : 0.85), v.braking ? 1.35 : 0.95);
+    if (v.signal) {
+      // At its corner, on whichever end you see.
+      const spots = facing > 0 ? v.spots.head : v.spots.tail, s = spots[0];
+      this.p.set(v.signal * v.width * 0.45, s.y, s.z).applyMatrix4(m);
+      this.glows.add(this.p.x, this.p.y, this.p.z, AMBER_RGB, 1.1, 1.1);
+      this.streaks.add(this.p.x, this.p.y, this.p.z, v.s, AMBER_RGB, 1.1, 1.1);
     }
-    this.heads.commit();
-    this.tails.commit();
+    if (!v.pool || d > POOL_FAR || this.nPools >= MAX_POOLS) return;
+    const full = v.you ? 46 : v.bike ? 11 : v.heavy ? 22 : 19, len = Math.min(full, Math.max(9, v.reach ?? full));
+    const w = (v.you ? 7 : v.bike ? 2.6 : v.heavy ? 5.4 : 4.8) * (0.55 + 0.45 * (len / full));
+    this.p.copy(this.o).addScaledVector(this.fwd, v.length / 2 - 0.3 + len / 2);
+    this.p.y += 0.05;
+    // Along the road (up a hill too), not leaning with a bike.
+    this.q.setFromEuler(this.e.set(-Math.asin(Math.max(-1, Math.min(1, this.fwd.y))), Math.atan2(this.fwd.x, this.fwd.z), 0));
+    this.pools.setMatrixAt(this.nPools++, this.mm.compose(this.p, this.q, this.s.set(w, 1, len)));
+  }
+
+  /** Finish the frame: upload what's lit. */
+  end() {
+    this.glows.commit();
+    this.streaks.end();
     this.pools.count = this.nPools;
     this.pools.instanceMatrix.needsUpdate = true;
-  }
-
-  /** One vehicle: its lamps' glow (from the side each one faces) and, unless it's you, the pool ahead of it. */
-  /** Where a traffic vehicle's lamps are: on its model if it has one (the sports cars are the racers' GT3), else the box one's. */
-  private spots(t: CarType): LampSpots {
-    return (t.sports ? gt3LampSpots() : npcLampSpots(t)) ?? lampSpots(t);
-  }
-
-  private vehicle(cam: THREE.Vector3, root: THREE.Object3D, spots: LampSpots, braking: boolean, type: CarType | null) {
-    root.updateMatrix();
-    const m = root.matrix;
-    this.fwd.setFromMatrixColumn(m, 2).normalize();
-    this.to.subVectors(cam, root.position).normalize();
-    const facing = this.fwd.dot(this.to);
-    const hk = smooth(-0.1, 0.35, facing), tk = smooth(-0.1, 0.35, -facing) * (braking ? 1.6 : 0.8);
-    if (hk > 0.02) for (const s of spots.head) this.heads.add(this.p.copy(s).setZ(s.z + 0.1).applyMatrix4(m), HEAD_RGB, hk);
-    if (tk > 0.02) for (const s of spots.tail) this.tails.add(this.p.copy(s).setZ(s.z - 0.1).applyMatrix4(m), TAIL_RGB, tk);
-    if (!type || this.nPools >= MAX_POOLS) return;
-    const bike = !!type.bike, heavy = !!type.heavy;
-    const len = bike ? 9 : heavy ? 17 : 14, w = bike ? 1.9 : heavy ? 3.8 : 3.3;
-    this.p.copy(root.position).addScaledVector(this.fwd, type.length / 2 + 0.4 + len / 2);
-    this.p.y += 0.06;
-    this.m.compose(this.p, root.quaternion, this.sc.set(w, 1, len));
-    this.pools.setMatrixAt(this.nPools++, this.m);
   }
 }

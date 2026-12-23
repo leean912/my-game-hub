@@ -17,6 +17,8 @@ export interface CamTarget {
   lean: number;
   /** Rider's head height above the road. */
   head: number;
+  /** Seen from outside even in the helmet cam: a car spinning after a crash (it has no inside behind you). */
+  outside?: boolean;
   /** The rider's eyes in the world (helmet cam), if known. */
   eye?: { x: number; y: number; z: number };
   /** How big the thing you're following is (1 = a bike; a car sits the camera further back and higher). */
@@ -84,7 +86,8 @@ export class CameraRig {
     const k = this.rear ? -1 : 1;
     const fx = Math.sin(t.heading) * k, fz = Math.cos(t.heading) * k;
     const sp = Math.min(t.speed, 60);
-    if (this.mode === 'helmet' && !this.rear) {
+    const inside = this.mode === 'helmet' && !this.rear && !t.outside;
+    if (inside) {
       // From the rider's eyes, rolling with the bike.
       if (t.eye) this.pos.set(t.eye.x, t.eye.y, t.eye.z);
       else this.pos.set(t.x + Math.cos(t.heading) * Math.sin(t.lean) * t.head, t.y + t.head * Math.cos(t.lean), t.z - Math.sin(t.heading) * Math.sin(t.lean) * t.head);
@@ -106,7 +109,7 @@ export class CameraRig {
       cam.up.set(Math.cos(t.heading) * this.roll, 1, -Math.sin(t.heading) * this.roll).normalize();
       cam.lookAt(this.look);
     }
-    const fov = (this.mode === 'helmet' ? 70 : 62) + sp * 0.25;
+    const fov = (inside || (this.mode === 'helmet' && this.rear) ? 70 : 62) + sp * 0.25;
     if (Math.abs(cam.fov - fov) > 0.05) {
       cam.fov = damp(cam.fov, fov, 3, dt);
       cam.updateProjectionMatrix();

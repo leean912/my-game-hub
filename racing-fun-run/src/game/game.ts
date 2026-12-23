@@ -5,8 +5,10 @@ import {
 } from '../route/route.ts';
 import { Racer, tuning, NO_CONTROLS, type RaceControls } from '../vehicle/racer.ts';
 import { VEHICLES, type VehicleSpec } from '../vehicle/vehicles.ts';
-import type { RiderLook } from '../vehicle/carMesh.ts';
-import { AHEAD, BEHIND, Traffic, type RiderObstacle, type Veh } from '../ai/traffic.ts';
+import { ContactShadows, VEHICLE_NIGHT } from '../vehicle/carMesh.ts';
+import { SPORTS } from '../vehicle/carTypes.ts';
+import type { RiderLook } from '../vehicle/people.ts';
+import { AHEAD, BEHIND, LEAVE_S, Traffic, type RiderObstacle, type Veh } from '../ai/traffic.ts';
 import { RivalAI } from '../ai/rivals.ts';
 import { LEVELS, type LevelDef } from './levels.ts';
 import {
@@ -78,6 +80,9 @@ export function fmtTime(t: number, tenths = false) {
 }
 export const ordinal = (n: number) => `${n}${n === 1 ? 'st' : n === 2 ? 'nd' : n === 3 ? 'rd' : 'th'}`;
 
+/** Racers further from you than this aren't drawn (m; less in the mist). */
+const SIGHT = 420;
+
 /** How hard a knock shakes the camera, from how fast the two met (m/s): a touch or a rub is only heard. */
 const felt = (speed: number) => clamp((speed - 2.5) / 8, 0, 0.7);
 
@@ -91,6 +96,7 @@ const RIVALS: { name: string; voice: Talker['voice']; bike: number; car: number;
   { name: 'Pak Cik Turbo', voice: 'm2', bike: 0xff6a00, car: 0xff6a00, look: { skin: 0x9c6a43, shirt: 0xff6a00, pants: 0x333333, helmet: 0xffffff } },
   { name: 'Budak Baru', voice: 'm1', bike: 0xf2f2f2, car: 0x6fae3a, look: { skin: 0xe0b18c, shirt: 0xf2f2f2, pants: 0x1f2a44, helmet: 0xd81f26 } },
 ];
+const BIKE_SHADOW = { width: 0.5, length: 1.75 };
 const PLAYER_LOOK: RiderLook = { skin: 0xc68a5e, shirt: 0x202226, pants: 0x1f2a44, helmet: 0xf2c400 };
 
 /** Where everyone lines up: two abreast, you near the back (on the circuit, staggered, as painted: route.ts GRID). */
@@ -106,6 +112,8 @@ interface Shower { t0: number; t1: number; amt: number }
 
 export class Game {
   readonly scene: THREE.Scene | null;
+  /** The dark patch under every vehicle, where the light doesn't get. */
+  private shadows = new ContactShadows();
   readonly events: GameEvents;
   readonly player: Racer;
   rivals: Racer[] = [];
@@ -167,6 +175,7 @@ export class Game {
 
   constructor(scene: THREE.Scene | null, events: GameEvents) {
     this.scene = scene;
+    scene?.add(this.shadows.mesh);
     this.events = events;
     this.player = new Racer(scene, VEHICLES[0], 0, 'You', VEHICLES[0].color, PLAYER_LOOK);
     this.traffic = new Traffic(scene, {
@@ -331,7 +340,6 @@ export class Game {
     this.rain += (this.rainAt(this.elapsed) - this.rain) * Math.min(1, dt * 0.8);
     this.fog += (this.fogAt(p.s, this.elapsed) - this.fog) * Math.min(1, dt * 0.5);
     this.lightsOn = this.fog > 0.6 || !!this.level.storm;
-    this.traffic.lights = this.lightsOn;
     this.traffic.weather = (1 - this.rain * 0.12) * (1 - this.fog * 0.15);
     if (racing && this.rain > 0.3 && !this.rainAnnounced) { this.rainAnnounced = true; this.events.popup('Hujan! Rain: the road\'s slippery', 'warn', true); }
     if (this.rain < 0.05) this.rainAnnounced = false;
@@ -343,12 +351,14 @@ export class Game {
     p.update(dt, racing && p.finishT < 0 ? controls : this.coastControls(p));
     if (racing) this.underfoot(dt);
     this.flashT = Math.max(0, this.flashT - dt);
-    // The rivals.
+    // The rivals (they drive on to the line, and off, while you're looking at the results).
+    const driving = racing || this.state === 'result';
     for (let i = 0; i < this.rivals.length; i++) {
       const r = this.rivals[i];
       r.grip = grip;
-      const c = racing ? this.ais[i].controls(dt, { racers: this.racers, player: p, cars: this.traffic.cars, trafficNear: this.trafficNear, hiddenTraffic: this.level.hiddenTraffic[this.spec.kind === 'bike' ? 0 : 1], time: this.time, finishS: this.finishS }, this.ctrl) : NO_CONTROLS;
+      const c = driving ? this.ais[i].controls(dt, { racers: this.racers, player: p, cars: this.traffic.cars, trafficNear: this.trafficNear, hiddenTraffic: this.level.hiddenTraffic[this.spec.kind === 'bike' ? 0 : 1], time: this.time, finishS: this.finishS }, this.ctrl) : NO_CONTROLS;
       r.update(dt, c);
+      if (this.outOfTheWay(r)) r.leave(this.finishS);
     }
 
     if (racing) {
@@ -357,7 +367,7 @@ export class Game {
           this.edges(r);
           if (r.state === 'riding' && !(r === p && this.godMode)) for (const c of this.traffic.cars) { this.contact(r, c); if (r.state !== 'riding') break; }
           if (r.isBike && r.balance <= 0) this.crash(r, 'Hilang imbangan! Lost your balance');
-        } else if (r.downT > tuning.downTime) this.getUp(r);
+        } else if (r.state === 'down' && r.downT > tuning.downTime) this.getUp(r);
         if (r.finishT < 0 && r.s >= this.finishS && r.state === 'riding') this.crossLine(r);
       }
       if (LOOP && p.finishT < 0) this.countLaps();
@@ -438,9 +448,21 @@ export class Game {
     return this.traffic.cars.some((c) => c.s - r.s > 0 && c.s - r.s < 28 && !c.isBike && c.v < r.v + 0.5 && Math.abs(c.x - r.x) < (c.w + r.spec.width) / 2 + 0.4);
   }
 
+  /**
+   * A rival that has finished and driven on, and can leave the road: at the top, where the traffic leaves it too, or once
+   * it's out of your sight round the circuit. (Parked past the line, seven of them blocked the way for a late finisher.)
+   */
+  private outOfTheWay(r: Racer) {
+    if (r.state !== 'riding') return false;
+    if (!LOOP) return r.s > LEAVE_S;
+    if (r.s < this.finishS) return false;
+    const you = worldAt(this.player.s, this.player.x, this.p), x = you.x, z = you.z, it = worldAt(r.s, r.x, this.p);
+    return Math.hypot(it.x - x, it.z - z) > SIGHT;
+  }
+
   /** Past the line: ease off and roll to a stop. */
   private coastControls(r: Racer): RaceControls {
-    if (this.state !== 'playing' || r.finishT < 0) return NO_CONTROLS;
+    if (r.finishT < 0) return NO_CONTROLS;
     const c = this.ctrl;
     c.throttle = 0; c.drift = false;
     c.brake = r.v > 3 ? 0.5 : 0;
@@ -916,14 +938,19 @@ export class Game {
 
   syncVisuals(alpha: number, time: number) {
     // Far off (or lost in the mist), nobody's drawn.
-    const near = 420 * Math.max(0.3, Math.exp(-this.fog * 2.6));
+    const near = SIGHT * Math.max(0.3, Math.exp(-this.fog * 2.6)), you = this.player;
+    VEHICLE_NIGHT.on = this.lightsOn;
+    this.shadows.begin();
     for (const r of this.racers) {
-      r.sync(alpha, time, this.lightsOn || (r === this.player && this.flashing));
-      // Round the circuit the straights run side by side, so it's how far away they are, not how far round.
-      if (r !== this.player && (LOOP ? r.root.position.distanceTo(this.player.root.position) : Math.abs(r.s - this.player.s)) > near) r.root.visible = false;
+      const far = r === you ? 0 : r.root.position.distanceTo(you.root.position);
+      r.sync(alpha, time, this.lightsOn, r === you && this.flashing, far);
+      if (far > near) r.root.visible = false;
+      if (!r.root.visible) continue;
+      r.root.updateMatrix();
+      this.shadows.put(r.root.matrix, r.isBike ? BIKE_SHADOW : SPORTS);
     }
-    if (this.flashing && this.player.rig) this.player.rig.mat.u.uLampA.value.x = 6;
-    this.traffic.sync(alpha, time, this.player.s, near);
+    this.traffic.sync(alpha, time, you.s, near, this.shadows);
+    this.shadows.end();
   }
 
   /** The race road's total length, for the HUD. */

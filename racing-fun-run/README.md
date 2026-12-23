@@ -25,7 +25,7 @@ npm run dev        # then open the URL it prints
 | Command | What it does |
 |---|---|
 | `npm run dev` | Dev server with hot reload |
-| `npm test` | Headless smoke tests (Node, no browser), one per map. Genting: the road, the handling, crashing, a bot racing to the top on every vehicle and race, the weather, the rivals, the voices. Sepang (`scripts/smoke-sepang.ts`): the lap against the real circuit, the ground and buildings, gravel, barriers, corner cutting, every race |
+| `npm test` | Headless smoke tests (Node, no browser), one per map. Genting: the road, the handling, crashing, a bot racing to the top on every vehicle and race, arriving long after the rivals, the weather, the rivals, the voices. Sepang (`scripts/smoke-sepang.ts`): the lap against the real circuit, the ground and buildings, gravel, barriers, corner cutting, every race, being a lap down |
 | `npm run typecheck` | TypeScript check |
 | `npm run build` | Production build into `dist/` |
 | `npm run build-map` | Rebuild the Genting map from the raw data (see below) |
@@ -54,6 +54,8 @@ line after the last lap) wins. Crashing costs you time (a bike throws you off, a
   bends, find a way through the traffic (on a bike: splitting lanes and riding the shoulder; in a car: through the gaps,
   flashing a slow car in the right lane over), cover your line when you're right behind, lean on you when you're alongside,
   sometimes get a bend wrong, drift the tightest hairpins, and have plenty to say (recorded voices). Shout back with **T**.
+  Once they've finished they ease off and drive on, clear of anyone still racing: off the road at the top (where the
+  traffic leaves it too), or off the circuit when they're out of your sight.
 - **The traffic:** cars, tour buses and lorries crawling up the left lane, a **lane hogger** in the right lane
   every few minutes (flash and honk all you like, it takes its time moving over), and groups of **sports cars** racing up
   through everything. Everyone keeps to their lane. Flash (**F**) or honk (**H**) the car in front of you: in the right
@@ -83,6 +85,28 @@ your best, and the next corner.
 | 3. Evil | Three laps in the afternoon thunderstorm: pouring, lightning, headlights on |
 
 A lap takes about 2¾–3½ minutes.
+
+## How it looks
+
+The look is Rempit Run's, fitted to these two maps. It's always daytime: headlights are for the mist and the storm.
+
+- **Skies** (`src/world/sky.ts`): each race has its own, painted once when it starts: Monday morning's low sun and haze,
+  the weekend's noon, the cloud Evil climbs into, Sepang's noon, afternoon and thunderstorm. The same picture lights
+  everything and reflects in paint, glass and the wet road. How each one looks is a table in `src/world/skies.ts`. In a
+  shower the sky goes grey, the sun nearly goes and the road turns dark and shiny.
+- **Genting's road** (`asphalt.ts`, `roads.ts`): worn asphalt with patches, sealed cracks, oil and skid marks, steel
+  guardrails, cat's eyes and reflectors that shine back at your headlights. Street lamps through Gohtong Jaya and at the
+  top (made up, like the chevrons) come on in Evil. Their light is worked out as the map is built and kept in the road
+  and the land.
+- **Lights** (`src/game/lights.ts`): in Evil, on both maps, every vehicle's lamps glow, light the road ahead and
+  streak on wet asphalt, and at Sepang the floodlights are on. The only real light source is your own headlight, so a full
+  road of them costs next to nothing.
+- **Vehicles** (`src/vehicle/`): a car, a lorry or a bus is one mesh in one draw call, its lamps and turning wheels done
+  in its shader. Bodies lean in the bends and dip under braking. From behind the wheel (**C**) you look over a dashboard
+  and a steering wheel that turns with you (`cockpit.ts`).
+- **Slow graphics cards:** if frames stay slow for two seconds, the picture gets a little coarser rather than jerky
+  (`src/core/sharpness.ts`).
+- **Plants** (`plants.ts`, `foliage.ts`): they sway with the wind, harder in the rain, and the sun shines through the crowns.
 
 ## Controls
 
@@ -192,19 +216,33 @@ The vehicle models (`public/models/`) are by [Polyfork](https://polyfork.dev), e
 | File | Model | In the game |
 |---|---|---|
 | `gt3.glb` | [GT3 Gymkhana Car](https://polyfork.dev/asset/model-of-a-gt3-32b70d) | the racers' Sports Car, and the sports cars in the traffic (`src/vehicle/gt3.ts`) |
-| `compact-hatchback.glb` | [Compact Hatchback](https://polyfork.dev/asset/compact-hatchback-386417) | kompak |
-| `small-hatchback.glb` | [Small Hatchback Car](https://polyfork.dev/asset/small-hatchback-car-7e8ab3) | hatchback |
-| `saloon.glb` | [Saloon Car](https://polyfork.dev/asset/saloon-car-06e7d9) | sedan |
-| `minivan.glb` | [Family Minivan](https://polyfork.dev/asset/family-minivan-924de0) | MPV |
-| `pickup.glb` | [Suburban Pickup Truck](https://polyfork.dev/asset/suburban-pickup-truck-d15ea2) | pickup |
-| `moped.glb` | [Delivery Moped](https://polyfork.dev/asset/delivery-moped-1aa2ce) | kapcai (the rider is the game's own) |
-| `lorry.glb` | [Delivery Truck](https://polyfork.dev/asset/delivery-truck-a9537e) | small lorry |
-| `box-lorry.glb` | [Box Truck](https://polyfork.dev/asset/box-truck-7ac56a) | box lorry |
-| `tanker.glb` | [Aviation Fuel Tanker Truck](https://polyfork.dev/asset/aviation-fuel-tanker-truck-37ed29) | tanker |
-| `bus.glb` | [Single-Deck City Bus](https://polyfork.dev/asset/single-deck-city-bus-397d79) | express bus |
+| `vehicles.bin` | [Compact Hatchback](https://polyfork.dev/asset/compact-hatchback-386417) | kompak |
+| | [Small Hatchback Car](https://polyfork.dev/asset/small-hatchback-car-7e8ab3) | hatchback |
+| | [Saloon Car](https://polyfork.dev/asset/saloon-car-06e7d9) | sedan |
+| | [Family Minivan](https://polyfork.dev/asset/family-minivan-924de0) | MPV |
+| | [Family Crossover SUV](https://polyfork.dev/asset/family-crossover-suv-42027f) | SUV |
+| | [Black Hire Minivan](https://polyfork.dev/asset/black-hire-minivan-7994f2) | the big luxury MPV |
+| | [City Taxi](https://polyfork.dev/asset/city-taxi-eefa91) | red taxi |
+| | [Suburban Pickup Truck](https://polyfork.dev/asset/suburban-pickup-truck-d15ea2) | pickup |
+| | [Kei Van](https://polyfork.dev/asset/kei-van-211ed5) | small van |
+| | [Delivery Van](https://polyfork.dev/asset/delivery-van-84f155) | delivery van |
+| | [Delivery Moped](https://polyfork.dev/asset/delivery-moped-1aa2ce) | kapcai (the riders are the game's own) |
+| | [Rental Scooter](https://polyfork.dev/asset/rental-scooter-031ee2) | scooter |
+| | [Delivery Truck](https://polyfork.dev/asset/delivery-truck-a9537e) | small lorry |
+| | [Box Delivery Truck](https://polyfork.dev/asset/box-delivery-truck-4b4d0a) | aluminium-box lorry |
+| | [Garbage Truck](https://polyfork.dev/asset/garbage-truck-a7ffbf) | rubbish lorry |
+| | [Box Truck](https://polyfork.dev/asset/box-truck-7ac56a) | big box lorry |
+| | [Concrete Mixer Truck](https://polyfork.dev/asset/concrete-mixer-truck-4a8d94) | cement mixer |
+| | [Container Truck](https://polyfork.dev/asset/container-truck-c88f08) | container lorry (in the file, not on this road: it'd never get round the hairpins) |
+| | [Aviation Fuel Tanker Truck](https://polyfork.dev/asset/aviation-fuel-tanker-truck-37ed29) | tanker |
+| | [Low-Floor City Bus](https://polyfork.dev/asset/low-floor-city-bus-c64301) | town bus |
+| | [Single-Deck City Bus](https://polyfork.dev/asset/single-deck-city-bus-397d79) | express bus |
 
-The traffic's models are set up in `src/vehicle/npcModels.ts` (which colour zone is the paint, which are the lamps).
-To look at them all side by side, run `npm run dev` and open `/tools/model-viewer.html`.
+`vehicles.bin` is Rempit Run's vehicle pack, resized and with the lamps, mirrors and wheels set apart; what's where in it
+is in `src/vehicle/vehicles.json`, which kinds are on the road and in what colours in `src/vehicle/carTypes.ts`. Rempit
+Run's `scripts/pack-vehicles.ts` makes both, from the traffic's original `.glb` files among others. That's why those are
+still in `public/models/`, though this game no longer loads them. To look at every vehicle, run `npm run dev` and open
+`/tools/model-viewer.html`.
 
 The scenery models (`public/models/scenery/`) are by Polyfork too, each CC BY 4.0, set up in
 `src/world/sceneryModels.ts` (the temple pieces' roofs repainted in orange glazed tiles, the banana a fresher green):
@@ -221,4 +259,5 @@ The scenery models (`public/models/scenery/`) are by Polyfork too, each CC BY 4.
 | `rooftop-water-tank.glb` | [Rooftop Water Tank](https://polyfork.dev/asset/rooftop-water-tank-2b2842) | the water tanks on the flats' and shophouses' roofs |
 
 The plants are drawn as the model within ~140 m of the camera and as a cheap stand-in of the same size further away
-(`src/world/plants.ts`). Without a model (it didn't load), the stand-in is used everywhere.
+(`src/world/plants.ts`). Only trees more than about 550 m away stand still in the wind. Without a model (it didn't load),
+the stand-in is used everywhere.

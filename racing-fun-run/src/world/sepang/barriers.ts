@@ -3,6 +3,7 @@ import { CORNERS, START_S, trackAt, wallsAt } from '../../route/route.ts';
 import { CIRCUIT, GANTRIES, LAP, SAMPLES, UP, at, frameAt, groundAt, hash, onRoad } from './data.ts';
 import { Builder, Chunks, type V3 } from './mesh.ts';
 import { chevrons, fence, paleNoise, signAtlas } from './textures.ts';
+import { FLOOD_RGB, Glows } from '../glow.ts';
 
 // Everything along the walls: armco, the teal and white tyre walls, the pit wall, catch fences, the chevron
 // tyre stacks at the ends of the run-off, braking boards, and the gantries across the track.
@@ -166,7 +167,8 @@ export function buildBarriers() {
   };
   for (const g of GANTRIES) gantry(g.kind === 'start' ? START_S + g.s : g.s, g.kind);
 
-  // Floodlight masts every 320 m, on alternate sides, just beyond the fence.
+  // Floodlight masts every 320 m, on alternate sides, just beyond the fence. They come on in the storm.
+  const floods: V3[] = [], glows = new Glows(Math.ceil(LAP / 320), false);
   for (let s = 140, n = 0; s < LAP; s += 320, n++) {
     const side = n % 2 ? 1 : -1;
     const w = wallsAt(s, edges);
@@ -178,7 +180,11 @@ export function buildBarriers() {
     b.beam(base, top, 0.35, 0xaab0b5);
     b.box(top[0], top[1], top[2], 2.6, 1.2, 0.4, frameAt(s).h + Math.PI / 2, DARK);
     for (let k = -2; k <= 2; k++) b.box(top[0] + k * 0.45 * Math.cos(frameAt(s).h + Math.PI / 2), top[1] + 0.35, top[2] - k * 0.45 * Math.sin(frameAt(s).h + Math.PI / 2), 0.34, 0.5, 0.46, frameAt(s).h + Math.PI / 2, 0xf4f1df);
+    floods.push([top[0], top[1] + 0.35, top[2]]);
+    glows.add(top[0], top[1] + 0.35, top[2], FLOOD_RGB, 1, 6);
   }
+  glows.commit();
+  group.add(glows.points);
 
   const solidMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.55, metalness: 0.25 });
   solid.build(group, solidMat, { cast: true });
@@ -188,5 +194,5 @@ export function buildBarriers() {
   const signMesh = new THREE.Mesh(signs.geometry(), new THREE.MeshStandardMaterial({ map: atlas.map, roughness: 0.5, side: THREE.DoubleSide }));
   signMesh.matrixAutoUpdate = false;
   group.add(signMesh);
-  return { group, atlas };
+  return { group, atlas, floods };
 }

@@ -205,5 +205,33 @@ for (const v of VEHICLES) {
   }
 }
 
+// ---------------------------------------------------------------- a lap down
+
+console.log('\n— a lap down (the rivals have taken the flag, you still have a lap to go)');
+for (const v of VEHICLES) {
+  // They once stopped side by side across the main straight.
+  let standing = 0, home = 0, met = 0;
+  const N = 4;
+  for (let k = 0; k < N; k++) {
+    const g = new Game(null, events), p = g.player;
+    startRace(g, 2, v.id);
+    g.rivals.forEach((r, i) => { const s = g.finishS - 500 - 40 * i; r.placeAt(s, R.idealX(s), 45); });
+    p.placeAt(g.finishS - LAP - 1200, R.idealX(g.finishS - 1200), 30);
+    const ai = new RivalAI(p, 0.8, 0), out = { throttle: 0, brake: 0, steer: 0, drift: false };
+    let passed = false;
+    for (let t = 0; t < 400 && p.finishT < 0; t += DT) {
+      const bot = ai.controls(DT, { racers: g.racers, player: p, cars: [], trafficNear: () => true, hiddenTraffic: 0, time: g.time, finishS: g.finishS }, out);
+      g.fixedUpdate(DT, p.state === 'riding' ? bot : NO_CONTROLS);
+      if (passed || p.s < g.finishS - LAP) continue;
+      passed = true;
+      if (g.rivals.every((r) => r.finishT >= 0)) met++;
+      standing += g.rivals.filter((r) => r.state === 'riding' && r.v < 0.5).length;
+    }
+    if (p.finishT >= 0) home++;
+  }
+  check(met === N && standing === 0, `${v.name}: they're home as you start your last lap, and none stands on the track (${standing} in ${N} races)`);
+  check(home === N, `${v.name}: you get round to the flag (${home} of ${N})`);
+}
+
 console.log(`\n${passes} passed, ${fails} failed`);
 process.exit(fails ? 1 : 0);

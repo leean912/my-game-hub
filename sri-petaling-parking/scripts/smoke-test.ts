@@ -1409,23 +1409,127 @@ for (let li = 0; li < 3; li++) {
     check(!!got.parked?.type.bike && !!got.parked.mesh && !game.traffic.cars.includes(bike), `a motorbike snatches a free bay and parks in it (${got.parked ? 'a parked motorbike' : `bike ${bike.state}`})`);
   }
 
-  // Wrong way on a bike: it hugs the edge past the oncoming cars, and takes twice the honking to give up.
+  // Wrong way on a bike: it hugs the edge past the oncoming cars. Honked or flashed at, it does something
+  // about it at once: with room to get by, it squeezes along the very side and carries on against the
+  // traffic; blocked (your car across the road), it swings round in a tight U-turn and rides off. A rider
+  // never backs out the slow way a car does.
   {
     const { game } = setup();
     game.traffic.setBikes(0, 0, 1);
-    let rider = null as ReturnType<typeof game.traffic.spawnWrongWay>;
-    for (let k = 0; k < 20 && !rider; k++) rider = game.traffic.spawnWrongWay(game.player);
-    check(!!rider && rider.type.bike, 'some wrong-way drivers are motorbikes');
-    if (rider) {
-      const p = game.player;
-      for (let t = 0; t < 15 && !rider.onWrong; t += 0.25) run(game, 0.25); // (until it's turned into the one-way street)
-      const fx = rider.x + Math.sin(rider.heading) * 10, fz = rider.z + Math.cos(rider.heading) * 10;
-      teleport(game, fx, fz, rider.heading + Math.PI);
-      run(game, FIXED_DT);
-      const s0 = rider.shame;
+    let spawned = null as AICar | null;
+    for (let k = 0; k < 20 && !spawned; k++) spawned = game.traffic.spawnWrongWay(game.player);
+    check(!!spawned && spawned.type.bike, 'some wrong-way drivers are motorbikes');
+  }
+  {
+    type Lane = typeof EDGES[number];
+    const straight = (e: Lane) => {
+      const m = lanePoint(e, e.len / 2);
+      for (let s = 0; s <= e.len; s += 4) { const q = lanePoint(e, s); if (q.tx * m.tx + q.tz * m.tz < 0.995) return false; }
+      return true;
+    };
+    const longest = (wide: (w: number) => boolean) => EDGES.filter((e) => e.wrongWay && wide(e.width) && straight(e)).sort((x, y) => y.len - x.len)[0];
+    /**
+     * A rider going the wrong way up lane `w`, and you 18 m along it: facing it, or your car turned `across`
+     * radians off that. Then honk or flash (once it's riding, or once it's stopped at your car), or neither.
+     */
+    const meet = (w: Lane, across: number, how: 'honk' | 'flash' | 'wait', stopped = false) => {
+      const { game } = setup();
+      game.peds.clear();
+      const T = game.traffic as unknown as {
+        add(role: AIRole, type: typeof BIKE, color: number, x: number, z: number, heading: number): AICar;
+        pushLaneRest(c: AICar, e: Lane, from: number): void;
+      };
+      const you = lanePoint(w, 18);
+      teleport(game, you.x, you.z, Math.atan2(-you.tx, -you.tz) + across);
+      run(game, 0.1);
+      const at = lanePoint(w, 3, w.width / 2 - 0.8), c = T.add('wrongway', BIKE, 0x222222, at.x, at.z, Math.atan2(at.tx, at.tz));
+      Object.assign(c, { splitSide: 1, respawn: false, wrongStreet: w.seg, speed: 4 });
+      c.path.push(c.x, c.z, w.id);
+      T.pushLaneRest(c, w, 3);
+      run(game, 0.2);
+      if (stopped) for (let t = 0; t < 10 && c.speed > 0.05; t += 0.1) run(game, 0.1);
+      const before = { state: c.state, speed: c.speed };
+      if (how === 'honk') game.playerHonk();
+      if (how === 'flash') game.playerFlash();
+      const first = c.state;
+      const legal = LEGAL_EDGES.find((e) => e.seg === w.seg)!;
+      let touched = 0, backedOut = false, turnedAt = -1, goneAt = -1, outAt = 0, passed = false, heading = 0, away = 0;
+      for (let t = 0.05; t < (how === 'wait' ? 35 : 7) && game.traffic.cars.includes(c); t += 0.05) {
+        run(game, 0.05);
+        const p = game.player, s = alongLane(w, c.x, c.z), f = lanePoint(w, s);
+        touched = Math.max(touched, overlapDepth(c.x, c.z, c.heading, c.halfW, c.halfL, p.x, p.z, p.heading, p.halfW, p.halfL));
+        for (const b of game.bays) {
+          const q = b.parked;
+          if (q && Math.abs(q.x - c.x) < 8 && Math.abs(q.z - c.z) < 8) touched = Math.max(touched, overlapDepth(c.x, c.z, c.heading, c.halfW, c.halfL, q.x, q.z, q.heading, q.type.width / 2, q.type.length / 2));
+        }
+        backedOut ||= c.state === 'retreat';
+        if (turnedAt < 0 && c.state === 'u-turn') turnedAt = t;
+        if (goneAt < 0 && c.role === 'cruiser' && turnedAt >= 0) {
+          goneAt = t;
+          const q = lanePoint(legal, alongLane(legal, c.x, c.z));
+          heading = Math.cos(wrapAngle(c.heading - Math.atan2(q.tx, q.tz)));
+        }
+        if (goneAt >= 0 && t < goneAt + 1.5) away = Math.max(away, c.speed);
+        if (c.role === 'wrongway' && c.path.currentTag === w.id) {
+          if (Math.abs(s - 18) < 2) outAt = Math.max(outAt, Math.abs((c.x - f.x) * f.tz - (c.z - f.z) * f.tx));
+          passed ||= s > 22;
+        }
+      }
+      return { c, game, before, first, touched, backedOut, turnedAt, goneAt, outAt, passed, heading, away };
+    };
+
+    const open = longest((width) => width >= 6 && width <= 8);
+    for (const how of ['honk', 'flash'] as const) {
+      // (It normally rides 2.2 m out from the middle. Squeezing by: about 2.7, clear of parked cars' noses.)
+      const r = meet(open, 0, how);
+      check(r.first === 'cruise' && r.turnedAt < 0 && r.passed && r.outAt > 2.45 && r.touched < 0.02 && r.game.stats.sentBack === 0,
+        `${how} at a wrong-way rider with room to get by: it squeezes past along the very side (${r.outAt.toFixed(2)} m out from the middle of a ${open.width} m road) and carries on`);
+    }
+    const narrow = longest((width) => width <= 5.5);
+    for (const [how, across, stopped, what] of [
+      ['honk', Math.PI / 2, false, 'your car across the road, honked at on its way'],
+      ['honk', Math.PI / 2, true, 'stopped at your door, honked at'],
+      ['flash', -0.87, true, 'stopped nose to your car at an angle, flashed at'],
+    ] as const) {
+      const r = meet(narrow, across, how, stopped);
+      check(r.first === 'u-turn' && !r.backedOut && r.goneAt > 0 && r.goneAt < 3 && r.heading > 0.9 && r.away > 3 && r.touched < 0.02 && r.game.stats.sentBack === 1,
+        `no way past (${what}): a tight U-turn and it rides off (${r.goneAt.toFixed(1)} s, then ${r.away.toFixed(1)} m/s, +100)`);
+    }
+    const fed = meet(narrow, Math.PI / 2, 'wait');
+    check(!fed.backedOut && fed.goneAt > 0 && fed.heading > 0.9 && fed.touched < 0.02,
+      `left standing at your car with no horn, a rider gives up and turns round too (after ${fed.turnedAt.toFixed(0)} s), never backing out`);
+    // Boxed in: alongside your car, between it and the kerb, with a car stopped across the road ahead. No
+    // room to turn there, so it walks back out of the slot, turns where it can ride on from, and gets away.
+    {
+      const { game } = setup();
+      game.peds.clear();
+      const T = game.traffic as unknown as {
+        add(role: AIRole, type: typeof BIKE, color: number, x: number, z: number, heading: number): AICar;
+        pushLaneRest(c: AICar, e: Lane, from: number): void;
+      };
+      const you = lanePoint(narrow, 18);
+      teleport(game, you.x, you.z, Math.atan2(-you.tx, -you.tz));
+      const ahead = lanePoint(narrow, 23), t = CAR_TYPES.sedan, parked = (game as unknown as { dpObstacles: Obstacle[] }).dpObstacles;
+      parked.push({ id: -150, x: ahead.x, z: ahead.z, heading: Math.atan2(ahead.tx, ahead.tz) + Math.PI / 2, halfW: t.width / 2, halfL: t.length / 2, isPlayer: false });
+      run(game, 0.1);
+      const at = lanePoint(narrow, 18.5, narrow.width / 2 - 0.75), c = T.add('wrongway', BIKE, 0x222222, at.x, at.z, Math.atan2(at.tx, at.tz));
+      Object.assign(c, { splitSide: 1, respawn: false, wrongStreet: narrow.seg });
+      c.path.push(c.x, c.z, narrow.id);
+      T.pushLaneRest(c, narrow, 18.5);
+      run(game, 0.2);
       game.playerHonk();
-      check(rider.shame - s0 > 0.3 && rider.shame - s0 < 0.8, `honked at, a wrong-way rider is only half as put off as a driver would be (+${(rider.shame - s0).toFixed(2)} vs +1.1)`);
-      void p;
+      let touched = 0, backedOut = false, goneAt = -1, from = { x: 0, z: 0 }, away = 0;
+      for (let t = 0.05; t < 16 && game.traffic.cars.includes(c) && away < 6; t += 0.05) {
+        run(game, 0.05);
+        for (const o of [game.player, ...parked]) {
+          touched = Math.max(touched, overlapDepth(c.x, c.z, c.heading, c.halfW, c.halfL, o.x, o.z, o.heading, o.halfW, o.halfL));
+        }
+        backedOut ||= c.state === 'retreat';
+        if (goneAt < 0 && c.role === 'cruiser') { goneAt = t; from = { x: c.x, z: c.z }; }
+        if (goneAt >= 0) away = Math.hypot(c.x - from.x, c.z - from.z);
+      }
+      check(!backedOut && goneAt > 0 && away >= 6 && touched < 0.02 && game.stats.sentBack === 1,
+        `boxed in alongside your car, a rider walks back out of the slot, turns round and gets away (turned after ${goneAt.toFixed(1)} s, +100)`);
     }
   }
 }

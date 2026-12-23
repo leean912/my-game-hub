@@ -76,6 +76,8 @@ export const WRONGWAY_HONK_LINES = ['Bagi la jalan!', 'Shortcut je!', 'Tepi siki
 export const STOLEN_LINES = ['Siapa cepat dia dapat!', 'Sorry bro, my spot!', 'Hehe, rezeki!'];
 export const FOILED_LINES = ['Cis!', 'Aiya, kena potong…', 'Lain kali!'];
 export const RETREAT_LINES = ['Ok lah, ok lah…', 'Aiyo, I reverse la', 'Sorry, sorry!'];
+/** A wrong-way rider turning round (lines already recorded for the drivers above). */
+export const BIKE_UTURN_LINES = ['Ok lah, ok lah…', 'Sorry, sorry!'];
 export const RAMMED_LINES = ['Woi! Langgar kereta aku!', 'Buta ke?!', 'Aiyoyo, my car!', 'Bayar ganti rugi!', 'Tengok depan la!', 'Lesen beli ke?!'];
 export const WITNESS_LINES = ['Eh! Kereta orang tu!', 'Aiyo, langgar kereta!', 'Woi, hati-hati la!', 'Siapa punya kereta tu?!'];
 /** What you shout at someone standing in a bay saving it. */

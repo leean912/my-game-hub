@@ -30,14 +30,17 @@ import { TALK, CUT_IN_LINES, DP_LINES, DP_RUDE_LINES, DP_SORRY_LINES, DP_STOP_LI
 //   leaver   - a parked car that backs out and frees its bay, or a
 //              double-parker whose driver is back: it signals, waits for a gap
 //              and pulls out into the lane (then it's ordinary traffic)
-//   wrongway - "lawan arus": drives a one-way street against the arrows. Gives
-//              up and reverses out when blocked and honked at long enough.
+//   wrongway - "lawan arus": drives a one-way street against the arrows. A car
+//              gives up and reverses out when blocked and honked at long enough.
+//              A motorbike, honked or flashed at, squeezes along the very side of
+//              the road if there's room there; if not, it swings round in a tight
+//              U-turn and rides off.
 //
 // Positions near a bay are worked out in the bay's lane frame: distance along
 // the lane, and sideways distance toward the bay.
 
 export type AIRole = 'cruiser' | 'hunter' | 'leaver' | 'wrongway';
-export type AIState = 'cruise' | 'signal' | 'park' | 'abort' | 'parked' | 'leave-wait' | 'leave-out' | 'leave-back' | 'retreat'
+export type AIState = 'cruise' | 'signal' | 'park' | 'abort' | 'parked' | 'leave-wait' | 'leave-out' | 'leave-back' | 'retreat' | 'u-turn'
   // A double-parker: waiting to pull out (driver coming back, then signalling), pulling out; and a driver pulling over to double-park.
   | 'dp-wait' | 'dp-out' | 'dp-in';
 
@@ -144,6 +147,41 @@ const DP_OUT_V_BIKE = 2.8;
 
 /** How much frustration makes a wrong-way driver give up and reverse out. */
 export const SHAME_LIMIT = 3;
+
+/**
+ * Wrong-way motorbikes, told off. They squeeze by at one side of the road, HUG_CLEAR m in from its edge (that
+ * clears the nose of a long car poking out of its bay, up to 0.24 m) and HUG_BY m from a parked car shoved out
+ * further, if from there to just past you (or SQUEEZE_LOOK m on) there's SQUEEZE_SPARE m between that line and
+ * everything in the road. They hold it for HUG_TIME s, and give it up after HUG_GIVE_UP s of getting nowhere.
+ */
+const SQUEEZE_SPARE = 0.15;
+const SQUEEZE_LOOK = 14;
+const HUG_CLEAR = 0.3;
+const HUG_BY = 0.12;
+const HUG_TIME = 8;
+const HUG_GIVE_UP = 4;
+/**
+ * Their U-turn: how fast (m/s; and no faster round than UTURN_YAW rad/s), rolling back to make room for it, and
+ * how far a wheel may go up over the edge of the road on the way round (m).
+ */
+const UTURN_V = 3;
+const UTURN_YAW = 3.5;
+const UTURN_BACK_V = 1.6;
+const UTURN_OVER = 0.35;
+/** ...and, if it can, ending up with this much clear road on from there (m): no good turning round into a spot it can't leave. */
+const UTURN_EXIT = 2;
+/**
+ * ...what it tries, best first: [roll back m, radius of the turn m] (a radius of a few cm = walked round on the
+ * spot). The long roll-backs are for getting out of a slot: alongside your car, say, with a queue in front.
+ */
+const UTURNS = [[0, 1.6], [0, 1.3], [0, 1], [0.6, 1.6], [0.6, 1.3], [0.6, 1], [0, 0.05], [0.6, 0.05], [1.2, 1.3], [1.2, 1], [2, 1.6], [2, 1.1], [3, 1.6], [3, 1.1], [2, 0.05], [3, 0.05], [4.5, 1.3], [4.5, 0.05], [6, 1.3], [6, 0.05]];
+/** ...then they ride off in a hurry: this much over the street's usual speed, for this long (s). */
+const FLEE_SPEED = 1.5;
+const FLEE_TIME = 8;
+
+/** [x, z, heading], and something standing somewhere: [x, z, heading, half width, half length]. */
+type Pose = [number, number, number];
+type Box = [number, number, number, number, number];
 
 export interface Obstacle {
   id: number;
@@ -381,6 +419,20 @@ export class AICar {
   orbitT = 0;
   /** Remove this car at the end of the step (a wrong-way driver with nowhere to go, out of sight). */
   vanish = false;
+  /** Wrong-way motorbikes squeezing by at the side, told off: seconds left, and the line (sideways, + = left)... */
+  hugT = 0;
+  hugLat = 0;
+  /** ...and how far along which lane it last got, and how long ago (to notice it's getting nowhere). */
+  hugS = 0;
+  hugLane = -1;
+  hugStill = 0;
+  /** U-turning: the wrong-way lane it's leaving, where this go at it started, how long something's been in the way, and until it may try again. */
+  uTurnLane = -1;
+  uTurnFrom: Pose = [0, 0, 0];
+  uTurnWait = 0;
+  uTurnCd = 0;
+  /** Riding off after that U-turn: seconds left of hurrying. */
+  fleeT = 0;
   /** Snatchers: id of the bay it's currently driving toward (-1 = none). */
   targetBay = -1;
   /** A bay saver's friend: the bay (id) someone is standing in for this car, -1 = an ordinary car. */
@@ -706,6 +758,11 @@ export class Traffic {
    * (On a street too short for that, only as far out as it gets.)
    */
   private bikeLat(car: AICar, e: GEdge, s: number) {
+    if (car.hugT > 0 && e.wrongWay) {
+      // (Told off and squeezing by: right out at the side, and it stays there through the junctions.)
+      const max = Math.max(0, e.width / 2 - car.halfW - HUG_CLEAR);
+      return clamp(car.hugLat, -max, max);
+    }
     return this.sideLat(e, s, car.splitSide);
   }
 
@@ -1070,12 +1127,19 @@ export class Traffic {
       if (c.role !== 'wrongway' || c.state !== 'cruise' || !c.onWrong) continue;
       const rx = c.x - px, rz = c.z - pz;
       const d = Math.hypot(rx, rz);
-      if (d > 25 || rx * fx + rz * fz < d * 0.5) continue; // must be roughly in front of you
-      // A rider is sure they're in the right: it takes twice the honking, and they answer back.
+      // Must be roughly in front of you. A rider also hears it right beside you, or coming at you, whichever
+      // way you're facing (you've turned your car across the road to block it).
+      const heard = c.type.bike && (d < 8 || rx * Math.sin(c.heading) + rz * Math.cos(c.heading) < -0.7 * d);
+      if (d > 25 || (rx * fx + rz * fz < d * 0.5 && !heard)) continue;
+      // A driver takes a few of these to give up. A rider does something about it at once: see tellOff.
       const sh = c.type.bike ? 0.55 : 1.1;
       c.shame += sh;
       c.shameFromPlayer += sh;
-      if (c.type.bike && c.sayCd <= 0 && n === 0 && Math.random() < TALK.honked) this.say(c, pick(BIKE_WRONGWAY_LINES), 'angry');
+      if (c.type.bike) {
+        this.tellOff(c);
+        if (c.state !== 'cruise') { n++; continue; } // (turning round: it's sorry, not arguing)
+        if (c.sayCd <= 0 && n === 0 && Math.random() < TALK.honked) this.say(c, pick(BIKE_WRONGWAY_LINES), 'angry');
+      }
       n++;
       // Some of them honk back the first time.
       if (c.shameFromPlayer < 1.2 && Math.random() < 0.5) this.honk(c, 0.3, 1.15);
@@ -1185,6 +1249,7 @@ export class Traffic {
         case 'leave-out': this.updateLeaveOut(car, dt); break;
         case 'leave-back': this.updateLeaveBack(car, dt); break;
         case 'retreat': this.updateRetreat(car, dt); break;
+        case 'u-turn': this.updateUTurn(car, dt); break;
         case 'dp-wait': this.updateDpWait(car); break;
         case 'dp-out': this.updateDpOut(car, dt); break;
         case 'dp-in': this.updateDpIn(car, dt); break;
@@ -1830,7 +1895,8 @@ export class Traffic {
         const sh = c.type.bike ? 0.35 : 0.7;
         c.shame += sh;
         c.shameFromPlayer += sh;
-        if (c.sayCd <= 0) this.say(c, pick(c.type.bike ? BIKE_WRONGWAY_LINES : FLASH_WRONGWAY), 'angry');
+        if (c.type.bike) this.tellOff(c);
+        if (c.sayCd <= 0 && c.state === 'cruise') this.say(c, pick(c.type.bike ? BIKE_WRONGWAY_LINES : FLASH_WRONGWAY), 'angry');
         if (Math.random() < 0.4) c.flashT = 0.45;
         n++;
       } else if (pullOut) {
@@ -1893,7 +1959,9 @@ export class Traffic {
     this.extendRoute(car, tr.remaining);
     car.path.compact();
     const e = EDGES[car.path.currentTag];
-    if (e) car.cruise = e.speed * (e.wrongWay ? 1 : car.slow && car.hurryT > 0 ? 0.75 : car.speedMul);
+    car.fleeT -= dt;
+    car.uTurnCd -= dt;
+    if (e) car.cruise = e.speed * (e.wrongWay ? 1 : car.slow && car.hurryT > 0 ? 0.75 : car.fleeT > 0 ? FLEE_SPEED : car.speedMul);
     let blocked: Blocked;
     if (car.type.bike) ({ blocked, tr } = this.bikeAhead(car, tr));
     else blocked = this.gapAhead(car, tr);
@@ -2186,11 +2254,15 @@ export class Traffic {
     // How far over it can ride on a lane: kerb to kerb on a one-way street, its own side of a two-way road (`all`: and
     // the other one). Not right along the kerb, unless it's over there already and stuck, or squeezing along there.
     const [kr, kl] = e.oneway ? [-e.width / 2, e.width / 2] : [e.offset - e.width, e.offset];
-    const kerb = (car.slimT > 0 || car.byKerb) && Math.min(lat0 - kr, kl - lat0) < hw + 0.6 ? 0.1 : 0.35;
+    const hugging = car.hugT > 0 && e.wrongWay;
+    const kerb = hugging || ((car.slimT > 0 || car.byKerb) && Math.min(lat0 - kr, kl - lat0) < hw + 0.6) ? 0.1 : 0.35;
     const across = (l: GEdge, all = false): [number, number] => l.oneway
       ? [-l.width / 2 + hw + kerb, l.width / 2 - hw - kerb]
       : [all ? -(l.width - l.offset) + hw + kerb : -l.offset + hw + 0.05, l.offset - hw - kerb];
-    const [lo, hi] = across(e, true);
+    let [lo, hi] = across(e, true);
+    // (Squeezing by: no further out than the line it picked.)
+    if (hugging && car.hugLat > 0) hi = Math.min(hi, car.hugLat);
+    if (hugging && car.hugLat < 0) lo = Math.max(lo, car.hugLat);
     if (hi < lo) return;
     const two = !e.oneway;
     const c = -e.offset; // (the centre line of a two-way road)
@@ -2738,6 +2810,7 @@ export class Traffic {
     }
     if (car.announced && !car.onWrong) {
       car.role = 'cruiser'; // made it out the far end: just normal traffic now
+      car.hugT = 0;
       return;
     }
     if (!car.onWrong) return;
@@ -2746,7 +2819,234 @@ export class Traffic {
       car.shame += 0.2 * dt;
       if (blocked.isPlayer) car.shameFromPlayer += 0.2 * dt;
     }
-    if (car.shame >= SHAME_LIMIT) this.startRetreat(car);
+    if (!car.type.bike) {
+      if (car.shame >= SHAME_LIMIT) this.startRetreat(car);
+    } else if (car.hugT > 0 && e) {
+      // Squeezing by at the side. Getting nowhere after all? Then it turns round instead.
+      car.hugT -= dt;
+      const s = this.laneFrame(e, car.x, car.z).s;
+      if (car.hugLane !== e.id || s > car.hugS + 1) {
+        car.hugLane = e.id;
+        car.hugS = s;
+        car.hugStill = 0;
+      } else if ((car.hugStill += dt) > HUG_GIVE_UP) this.startUTurn(car);
+    } else if (car.shame >= SHAME_LIMIT) this.tellOff(car);
+  }
+
+  /**
+   * A wrong-way rider told off (honked or flashed at, or fed up): with room to get by, it squeezes along the
+   * very side of the road and carries on against the traffic; without, it swings round and rides off.
+   */
+  private tellOff(car: AICar) {
+    // (Already squeezing by, and getting on with it: it carries on.)
+    if (car.hugT > 0 && car.speed >= 0.3) {
+      car.hugT = HUG_TIME;
+      return;
+    }
+    const line = this.sideLine(car);
+    if (line === null) {
+      this.startUTurn(car);
+      return;
+    }
+    if (car.hugT <= 0) car.hugLane = -1;
+    car.hugT = HUG_TIME;
+    car.hugLat = line;
+    car.splitSide = line >= 0 ? 1 : -1;
+    // Over there now: don't wait for the next look at the road.
+    car.bikeL = line;
+    car.paddleL = NaN;
+    car.bikeRun = car.planT = 0;
+  }
+
+  /**
+   * Is there room for wrong-way rider `car` to get past at the side of the road? It looks from where it is to
+   * just past you: on each side, how far the road goes (to its edge, or to a parked car poking out past it),
+   * and whether everything in the road leaves it enough there. Returns the line to ride (sideways from the
+   * middle, + = left of the way it's going), its own side first; null if neither side will do.
+   */
+  private sideLine(car: AICar): number | null {
+    const e = EDGES[car.path.currentTag];
+    if (!e) return null;
+    const me = this.laneFrame(e, car.x, car.z), s0 = me.s + me.over, hw = car.halfW;
+    const pl = this.player, you = pl && this.laneFrame(e, pl.x, pl.z);
+    const toYou = you ? you.s + you.over - s0 : 0;
+    const see = pl && toYou > 0 && toYou < 35 ? toYou + pl.halfL + 4 : SQUEEZE_LOOK;
+    // Something that size, seen across the road: where its middle is and how far it reaches either way (null: not on this stretch).
+    const across = (x: number, z: number, heading: number, w: number, l: number) => {
+      if (Math.abs(x - car.x) > see + 10 || Math.abs(z - car.z) > see + 10) return null;
+      const f = this.laneFrame(e, x, z), turned = heading - Math.atan2(f.tx, f.tz);
+      const c = Math.abs(Math.cos(turned)), s = Math.abs(Math.sin(turned));
+      const along = c * l + s * w, at = f.s + f.over;
+      return at + along < s0 - car.halfL || at - along > s0 + see ? null : { lat: f.lat, wide: s * l + c * w };
+    };
+    const mine = me.lat >= 0 ? 1 : -1;
+    for (const side of [mine, -mine]) {
+      let out = e.width / 2;
+      // (A parked car you've rammed can end up sticking into the road, and it isn't traffic.)
+      for (const b of this.bays) {
+        const p = b.parked;
+        const a = p && across(p.x, p.z, p.heading, p.type.width / 2, p.type.length / 2);
+        if (a && a.lat * side > 0) out = Math.min(out, a.lat * side - a.wide);
+      }
+      const line = Math.min(e.width / 2 - HUG_CLEAR, out - HUG_BY) - hw;
+      const room = line > 0 && this.obstacles.every((o) => {
+        if (o.id === car.id || o.id <= PED_ID_BASE) return true;
+        const a = across(o.x, o.z, o.heading, o.halfW, o.halfL);
+        return !a || Math.abs(a.lat) - a.wide > e.width / 2 || line - hw - (a.lat * side + a.wide) >= SQUEEZE_SPARE;
+      });
+      if (room) return side * line;
+    }
+    return null;
+  }
+
+  /**
+   * No way past: a rider swings round and rides off the way the street goes. (Nothing it can do without
+   * touching something? It tries again shortly.)
+   */
+  private startUTurn(car: AICar) {
+    const e = EDGES[car.path.currentTag];
+    if (!e || !e.wrongWay || car.uTurnCd > 0) return;
+    const man = this.planUTurn(car, e);
+    if (!man) {
+      car.uTurnCd = 0.5;
+      return;
+    }
+    car.state = 'u-turn';
+    car.stateT = 0;
+    car.uTurnLane = e.id;
+    car.uTurnWait = 0;
+    car.uTurnFrom = [car.x, car.z, car.heading];
+    car.man = man;
+    car.manI = 0;
+    car.manS = 0;
+    car.speed = man[0][1] < 0 ? 0 : Math.min(car.speed, UTURN_V);
+    car.onWrong = false;
+    car.hugT = 0;
+    car.bikeL = car.paddleL = NaN;
+    car.tight = car.bikeRun = 0;
+    this.hooks.wrongWayRetreat(car, car.shameFromPlayer >= 0.35);
+  }
+
+  /**
+   * A U-turn from where the rider is, on wrong-way lane `e`, as rear-wheel pieces [curvature (+ = left), length
+   * (- = rolling back)] that touch nothing: round away from the near kerb if it can, as wide as there's room
+   * for, walking it round on the spot or rolling back first if its nose is up against something (see UTURNS).
+   * One that it can ride on from (UTURN_EXIT), else any that gets it round.
+   */
+  private planUTurn(car: AICar, e: GEdge): [number, number][] | null {
+    const me = this.laneFrame(e, car.x, car.z);
+    const want = Math.atan2(-me.tx, -me.tz);
+    const toCentre = me.lat > 0 ? -1 : 1;
+    const from: Pose = [car.x, car.z, car.heading], near = this.boxesNear(car);
+    for (const exit of [UTURN_EXIT, 0]) for (const [back, r] of UTURNS) {
+      for (const way of [toCentre, -toCentre]) {
+        const angle = (wrapAngle(want - car.heading) * way + 2 * Math.PI) % (2 * Math.PI);
+        const man: [number, number][] = back ? [[0, -back], [way / r, r * angle]] : [[way / r, r * angle]];
+        const tried: [number, number][] = exit ? [...man, [0, exit]] : man; // (the way on is checked, not ridden here)
+        let x = car.x, z = car.z, h = car.heading, clear = true;
+        for (let i = 0; i < tried.length && clear; i++) {
+          const [k, len] = tried[i], n = Math.max(1, Math.ceil(Math.max(Math.abs(len), Math.abs(k * len)) / 0.12));
+          for (let j = 0; j < n && clear; j++) {
+            [x, z, h] = this.turnStep(car, x, z, h, k, len / n);
+            clear = this.uTurnFits(car, e, x, z, h, from, near, 1e-4);
+          }
+        }
+        if (clear) return man;
+      }
+    }
+    return null;
+  }
+
+  /** `car` moving `ds` (negative = back) along an arc of curvature `k` about its rear wheel, from (x, z) heading h. */
+  private turnStep(car: AICar, x: number, z: number, h: number, k: number, ds: number): [number, number, number] {
+    const d = this.rearOff(car);
+    const [rx, rz, h2] = arcStep(x - Math.sin(h) * d, z - Math.cos(h) * d, h, k, ds);
+    return [rx + Math.sin(h2) * d, rz + Math.cos(h2) * d, h2];
+  }
+
+  /** Everything standing within reach of `car`: what's on the road, and the cars parked in the bays. */
+  private boxesNear(car: AICar): Box[] {
+    const near: Box[] = [];
+    const add = (x: number, z: number, h: number, hw: number, hl: number) => {
+      if (Math.abs(x - car.x) < 14 && Math.abs(z - car.z) < 14) near.push([x, z, h, hw, hl]);
+    };
+    for (const o of this.obstacles) if (o.id !== car.id) add(o.x, o.z, o.heading, o.halfW, o.halfL);
+    for (const b of this.bays) if (b.parked) add(b.parked.x, b.parked.z, b.parked.heading, b.parked.type.width / 2, b.parked.type.length / 2);
+    return near;
+  }
+
+  /**
+   * Could the rider be there, part way round: on the road (or just over its edge), and into nothing? Both are
+   * judged against `from`, where this go at the turn started (planning it and riding it must agree, or it's
+   * stuck half way for good): no further over, and no further into anything, than there, give or take `slack`.
+   */
+  private uTurnFits(car: AICar, e: GEdge, x: number, z: number, h: number, from: Pose, near: Box[], slack: number) {
+    const hw = car.halfW, hl = car.halfL;
+    const wide = (px: number, pz: number, ph: number) => {
+      const f = this.laneFrame(e, px, pz), turned = ph - Math.atan2(f.tx, f.tz);
+      return f.over ? 0 : Math.abs(f.lat) + Math.abs(Math.sin(turned)) * hl + Math.abs(Math.cos(turned)) * hw;
+    };
+    if (wide(x, z, h) > Math.max(e.width / 2 + UTURN_OVER, wide(...from)) + slack) return false;
+    return near.every(([ox, oz, oh, ow, ol]) => {
+      const d = overlapDepth(x, z, h, hw + 0.05, hl + 0.05, ox, oz, oh, ow, ol);
+      return d <= 0 || d <= overlapDepth(from[0], from[1], from[2], hw + 0.05, hl + 0.05, ox, oz, oh, ow, ol) + slack;
+    });
+  }
+
+  private updateUTurn(car: AICar, dt: number) {
+    const e = EDGES[car.uTurnLane], [k, len] = car.man![car.manI];
+    const back = len < 0;
+    car.reverse = back;
+    const top = back ? UTURN_BACK_V : Math.min(UTURN_V, UTURN_YAW / Math.max(Math.abs(k), 1e-6));
+    car.speed = Math.min(top, car.speed + 6 * dt);
+    const ds = Math.min(car.speed * dt, Math.abs(len) - car.manS);
+    const [x, z, h] = this.turnStep(car, car.x, car.z, car.heading, k, back ? -ds : ds);
+    car.braking = false;
+    if (!this.uTurnFits(car, e, x, z, h, car.uTurnFrom, this.boxesNear(car), 0.01)) {
+      // Something's come into the way: it waits a moment, then thinks again from here.
+      car.speed = 0;
+      car.braking = true;
+      if ((car.uTurnWait += dt) > 0.8) {
+        car.uTurnWait = 0;
+        const man = this.planUTurn(car, e);
+        if (man) {
+          car.uTurnFrom = [car.x, car.z, car.heading];
+          car.man = man;
+          car.manI = car.manS = 0;
+        }
+      }
+      return;
+    }
+    car.uTurnWait = 0;
+    car.x = x;
+    car.z = z;
+    car.heading = wrapAngle(h);
+    car.manS += ds;
+    if (car.manS < Math.abs(len) - 1e-4) return;
+    car.manI++;
+    car.manS = 0;
+    if (car.manI >= car.man!.length) this.rideOff(car, e);
+    else if (back) car.speed = 0;
+  }
+
+  /** Turned round, off wrong-way lane `e`: now it's ordinary traffic, in a hurry to be somewhere else. */
+  private rideOff(car: AICar, e: GEdge) {
+    const L = EDGES.find((x) => !x.wrongWay && x.seg === e.seg)!;
+    const f = this.laneFrame(L, car.x, car.z);
+    car.man = null;
+    car.state = 'cruise';
+    car.stateT = 0;
+    car.role = 'cruiser';
+    car.reverse = false;
+    car.shame = car.shameFromPlayer = 0;
+    car.splitSide = f.lat >= 0 ? 1 : -1;
+    car.bikeLane = car.bikeFrom = -1;
+    car.planT = 0;
+    car.fleeT = FLEE_TIME;
+    car.path.clear();
+    car.path.push(car.x, car.z, L.id);
+    this.pushLaneRest(car, L, f.s + 3);
+    car.cruise = L.speed * FLEE_SPEED;
   }
 
   /**

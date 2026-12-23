@@ -16,7 +16,7 @@ import { Pedestrians, type Ped, type VoiceKind } from '../ai/pedestrians.ts';
 import { PedInstances } from '../world/pedMesh.ts';
 import { JAM_LABEL, Jams, type Jam } from './jams.ts';
 import { MAX_SAVERS, Savers, type Saver, type SaverExit } from './savers.ts';
-import { TALK, BIKE_STOLEN_LINES, HONKER_LINES, BLOCKED_LINES, PED_HONK_LINES, DP_LINES, WRONGWAY_HONK_LINES, STOLEN_LINES, FOILED_LINES, RETREAT_LINES, RAMMED_LINES, WITNESS_LINES, PLAYER_SAVER_LINES, FRIEND_PARKED_LINES, PLAYER_SLOW_LINES, PLAYER_WRONGWAY_LINES, PLAYER_DP_LINES, DP_STOP_LINES } from './lines.ts';
+import { TALK, BIKE_STOLEN_LINES, HONKER_LINES, BLOCKED_LINES, PED_HONK_LINES, DP_LINES, WRONGWAY_HONK_LINES, STOLEN_LINES, FOILED_LINES, RETREAT_LINES, BIKE_UTURN_LINES, RAMMED_LINES, WITNESS_LINES, PLAYER_SAVER_LINES, FRIEND_PARKED_LINES, PLAYER_SLOW_LINES, PLAYER_WRONGWAY_LINES, PLAYER_DP_LINES, DP_STOP_LINES } from './lines.ts';
 
 export type GameState = 'menu' | 'countdown' | 'playing' | 'paused' | 'result';
 export type SoundName = 'crash' | 'success' | 'fail' | 'count' | 'go' | 'stolen' | 'freed';
@@ -630,7 +630,8 @@ export class Game {
     const p = this.player, fx = Math.sin(p.heading), fz = Math.cos(p.heading);
     const lanes = new Set(this.dpLanes().map((e) => e.id));
     for (const c of shuffle(this.traffic.cars.slice())) {
-      if (!!c.type.bike !== bike || c.role !== 'cruiser' || c.state !== 'cruise' || c.chopFor >= 0 || c.speed < 2) continue;
+      // (Not a rider still hurrying off from being told it's going the wrong way.)
+      if (!!c.type.bike !== bike || c.role !== 'cruiser' || c.state !== 'cruise' || c.chopFor >= 0 || c.speed < 2 || c.fleeT > 0) continue;
       const lane = c.path.currentTag;
       if (!lanes.has(lane)) continue;
       const rx = c.x - p.x, rz = c.z - p.z, d = Math.hypot(rx, rz);
@@ -1384,13 +1385,15 @@ export class Game {
 
   private onWrongWayRetreat(car: AICar, byPlayer: boolean) {
     if (this.state !== 'playing') return;
+    // (A driver reverses out; a rider turns round.)
+    const lines = car.type.bike ? BIKE_UTURN_LINES : RETREAT_LINES;
     if (byPlayer) {
       this.stats.sentBack++;
-      this.events.popup('Lawan arus driver backed off!  +100', 'good', true);
+      this.events.popup(car.type.bike ? 'Lawan arus rider made a U-turn!  +100' : 'Lawan arus driver backed off!  +100', 'good', true);
       this.events.sound('freed');
-      this.traffic.say(car, pick(RETREAT_LINES), 'sorry', 3);
+      this.traffic.say(car, pick(lines), 'sorry', 3);
     } else if (this.near(car.x, car.z, 50)) {
-      this.traffic.say(car, pick(RETREAT_LINES), 'sorry', 3);
+      this.traffic.say(car, pick(lines), 'sorry', 3);
     }
   }
 

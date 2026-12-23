@@ -81,7 +81,7 @@ the repo. `npm run build` here still builds the game on its own (served from `/`
 | C | Toggle chase / top-down camera |
 | R | Rear view: tap to switch on/off, hold to glance back |
 | Q / E | Left / right indicator (press again to cancel) |
-| H | Horn: sounds for as long as you hold it (tap for a short beep). Sends wrong-way drivers back, shoos bay savers, gets double-parkers moving, hurries slow drivers; pedestrians say sorry or scold you. Held, it counts as another honk every 0.9 s |
+| H | Horn: sounds for as long as you hold it (tap for a short beep). Sends wrong-way drivers back, turns wrong-way motorbikes aside or round, shoos bay savers, gets double-parkers moving, hurries slow drivers; pedestrians say sorry or scold you. Held, it counts as another honk every 0.9 s |
 | F | Flash headlights: stopped = "go ahead" (people cross, a car pulls out of its bay); moving = "coming through" |
 | Esc | Pause |
 | G | Debug panel (live car tuning, colliders, fps) |
@@ -94,7 +94,7 @@ the repo. `npm run build` here still builds the game on its own (served from `/`
 the wrong way. Block one head-on and honk (H) about three times: it gives up, reverses out with hazards on, and you get +100.
 Other drivers honk at it too, so even if you ignore it, it eventually backs out. Traffic keeps the junction behind it clear
 only once it gets there (the last few metres), not while it's still reversing up the street. If there's no room in the
-side road it means to back into, it takes another one there.
+side road it means to back into, it takes another one there. (Motorbikes don't back out: see under Motorbikes.)
 
 **Pedestrians:** people walk the five-foot ways in front of the shops, browse, go in and out of shops, and squeeze out
 between the parked cars to cross to the shop opposite. Brisk walkers take small gaps in traffic, slow aunties and uncles
@@ -177,11 +177,15 @@ reversing up another street. Stopped right behind something, it walks the bike s
 at an angle against a bumper or another bike, it rolls back a little or steps aside first (`paddle`, `stepAside`), and
 of two bikes in each other's way, the one behind makes room. So in a jam they're the only thing moving. They honk at
 anyone up ahead with an indicator or hazards on (including you), park in the lane across the bay mouths
-(`bikeDoubleParkers`), ride the wrong way hugging the edge (round whoever's double-parked there, when nothing's coming)
-and argue back (it takes twice the honking to send one back), and bike snatchers take the free bays and stay parked
-there. Riders get the same mix of looks as the pedestrians. Tune with `bikes`, `bikeHunters`, `bikeDoubleParkers`,
-`bikeWrongWay` in `src/game/levels.ts`; the bike model is `buildBikeMesh` in `src/vehicle/carMesh.ts`, the riding in
-`src/ai/traffic.ts` (`updateBikeLine`), the road ahead as one line through the junctions in `src/ai/roadLine.ts`.
+(`bikeDoubleParkers`), ride the wrong way hugging the edge (round whoever's double-parked there, when nothing's coming),
+and bike snatchers take the free bays and stay parked there. Honk or flash at a wrong-way rider and it does something
+at once. With room to get by, it moves out to the very side of the road and carries on against the traffic. With no room
+(your car turned across the road), it makes a tight U-turn, walking the bike back first if it's boxed in, and rides off
+in a hurry, and you get +100 (`tellOff`, `sideLine`, `planUTurn` in `traffic.ts`). One left standing with no way through
+gives up and turns round too. Riders get the same mix of looks as the pedestrians. Tune with `bikes`, `bikeHunters`,
+`bikeDoubleParkers`, `bikeWrongWay` in `src/game/levels.ts`; the bike model is `buildBikeMesh` in
+`src/vehicle/carMesh.ts`, the riding in `src/ai/traffic.ts` (`updateBikeLine`), the road ahead as one line through the
+junctions in `src/ai/roadLine.ts`.
 
 **Stopping in the road:** the car behind you gives a short toot now and then (every 4-10 s, not a constant blare). If
 it's waited a while and the road beside you is clear, it drives round you and cuts back in just in front, sometimes

@@ -3,14 +3,18 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { Physics } from '../core/physics.ts';
 import { BOUNDS, bayDims, KERB_H, MAP, MAP_DEF, ROADS, frameAt, polylineLength, type V2 } from './mapData.ts';
 import type { Poi, PoiCat } from './maps.ts';
-import { addKerbWalls, buildLandscape } from './landscape.ts';
+import { addKerbWalls, buildLandscape, DriveArea } from './landscape.ts';
+import { FacadeKit, hasDOM } from './facadeKit.ts';
+import { buildStation, stationBuilding } from './lrt.ts';
 import { NightLights } from './nightLights.ts';
+import { ShopAtlas } from './shopAtlas.ts';
+import { dressTown, type Face, type LotSigns } from './town.ts';
 import { VEHICLE_NIGHT } from '../vehicle/carMesh.ts';
 
 // Builds the 3D world from the OpenStreetMap-derived level: road surfaces,
 // parking bays and markings, the five-foot ways, every building footprint
-// extruded to a shophouse height, signboards on street-facing walls (with the
-// real restaurants and shops from OpenStreetMap on their own lots), one-way /
+// (dressed as shop rows, houses and landmarks by town.ts, with the real
+// restaurants and shops from OpenStreetMap on their own lots), one-way /
 // no-entry signs at the real street entrances, and the colliders.
 // Everything repeated is merged into a few big meshes (one draw call each).
 
@@ -23,76 +27,14 @@ const C = {
   walkway: '#c3b8a4',
   white: '#ecebe4',
   yellow: '#e2b42b',
-  window: '#2a3744',
   pole: '#5d646b',
 };
-
-const FACADES = ['#e9d9b4', '#f0c79d', '#cfe1c3', '#bcd4e6', '#f2e3c6', '#e6b8a2', '#d9d0e8', '#f4efe4', '#c9b79c', '#a9c4b8', '#f1d27a', '#e8a87c', '#d4e4ef'];
-const HOUSES = ['#e8e2d6', '#f2efe8', '#d9d2c3', '#cfc9bd'];
-
-// Made-up names for shop lots that have no business on OpenStreetMap.
-const SHOPS: { name: string; bg: string; fg: string }[] = [
-  { name: 'RESTORAN NASI KANDAR SELERA', bg: '#c0392b', fg: '#fff' },
-  { name: 'KEDAI KOPI SRI MAJU 茶室', bg: '#1f5fa8', fg: '#fff' },
-  { name: 'BAK KUT TEH 肉骨茶', bg: '#7b1e1e', fg: '#ffd45c' },
-  { name: 'KLINIK BAHAGIA', bg: '#ffffff', fg: '#1d7a46' },
-  { name: 'DOBI LAJU', bg: '#2a9fd6', fg: '#fff' },
-  { name: 'KEDAI GUNTING RAMBUT', bg: '#f6f1e1', fg: '#b3202a' },
-  { name: 'FARMASI SIHAT', bg: '#2e8b57', fg: '#fff' },
-  { name: 'KEDAI TELEFON 88', bg: '#ffcc00', fg: '#111' },
-  { name: 'OPTIKAL JELAS', bg: '#ffffff', fg: '#1f4e9c' },
-  { name: 'TUISYEN CEMERLANG', bg: '#4b2c83', fg: '#fff' },
-  { name: 'RESTORAN MEE UDANG 虾面', bg: '#e67e22', fg: '#fff' },
-  { name: 'KEDAI RUNCIT MURAH', bg: '#16a085', fg: '#fff' },
-  { name: 'ROTI CANAI CORNER', bg: '#f1c40f', fg: '#7a1f00' },
-  { name: 'SALUN AYU', bg: '#e91e63', fg: '#fff' },
-  { name: 'KEDAI EMAS KILAU 金铺', bg: '#b8860b', fg: '#fff' },
-  { name: 'PERABOT JAYA', bg: '#34495e', fg: '#fff' },
-  { name: 'HOTEL BAJET 99', bg: '#8e44ad', fg: '#fff' },
-  { name: 'DIM SUM PAGI 点心', bg: '#c0392b', fg: '#ffe08a' },
-  { name: 'KEDAI CAT & HARDWARE', bg: '#f39c12', fg: '#222' },
-  { name: 'NASI LEMAK ANTARABANGSA', bg: '#27ae60', fg: '#fff' },
-];
-
-const TO_LET = { name: 'UNTUK DISEWA  TO LET', bg: '#f4f1e8', fg: '#c62828' };
 
 // Real businesses from OpenStreetMap (scripts/osm-pois.ts), per map (MAP_DEF.pois).
 // Each goes on the shop lot it's mapped in; a second one in the same lot gets an upstairs sign.
 
-/** Signboard colours by kind of business (name text, board). Not brand colours: just the feel of the street. */
-const PALETTES: Record<PoiCat, [string, string][]> = {
-  food: [['#c0392b', '#fff'], ['#7b1e1e', '#ffd45c'], ['#d35400', '#fff'], ['#a93226', '#ffe08a'], ['#1e5631', '#fff'], ['#f1c40f', '#7a1f00']],
-  fastfood: [['#d32f2f', '#ffeb3b'], ['#e65100', '#fff'], ['#0d47a1', '#fff']],
-  cafe: [['#4e342e', '#ffe0b2'], ['#1b5e20', '#fff'], ['#00695c', '#fff'], ['#fce4ec', '#ad1457'], ['#212121', '#ffffff'], ['#ffecb3', '#5d4037']],
-  bar: [['#1a237e', '#ffd54f'], ['#311b92', '#80deea'], ['#000000', '#ff4081']],
-  bank: [['#0d47a1', '#fff'], ['#004d40', '#fff'], ['#b71c1c', '#fff'], ['#ffc107', '#111'], ['#263238', '#ffd54f']],
-  health: [['#ffffff', '#1d7a46'], ['#ffffff', '#c62828'], ['#e8f5e9', '#1b5e20'], ['#ffffff', '#1565c0']],
-  shop: [['#00897b', '#fff'], ['#f57c00', '#fff'], ['#1976d2', '#fff'], ['#fdd835', '#b71c1c'], ['#6a1b9a', '#fff'], ['#e91e63', '#fff']],
-  hotel: [['#4a148c', '#fff'], ['#283593', '#ffd54f']],
-  office: [['#37474f', '#fff'], ['#eceff1', '#263238']],
-};
-
 /** First-come order when two businesses share a lot: food gets the shop front. */
 const SIGN_PRIORITY: Record<PoiCat, number> = { food: 0, fastfood: 0, cafe: 1, bar: 2, shop: 3, bank: 3, health: 4, hotel: 4, office: 5 };
-
-function hashStr(s: string) {
-  let h = 2166136261;
-  for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619);
-  return h >>> 0;
-}
-
-type Sign = { lines: string[]; bg: string; fg: string };
-
-/** The sign for a real business: its name (and Chinese name, if mapped) in its category's colours. */
-function businessSign(p: Poi): Sign {
-  const pal = PALETTES[p.cat];
-  const [bg, fg] = pal[hashStr(p.name) % pal.length];
-  const lines = [p.name.toUpperCase()];
-  if (p.zh) lines.push(p.zh);
-  return { lines, bg, fg };
-}
-
-const hasDOM = typeof document !== 'undefined';
 
 /** Small deterministic random generator so the town looks the same every load. */
 function seeded(seed: number) {
@@ -175,8 +117,6 @@ class Batch {
   }
 }
 
-type Face = { ex: number; ez: number; len: number; ox: number; oz: number; mx: number; mz: number };
-
 /** Walls of a footprint that face a road (where shop signboards go). Malls set back behind a driveway reach further. */
 function streetFaces(pts: V2[], reach = 7, aiOnly = true) {
   const out: Face[] = [];
@@ -252,8 +192,6 @@ function mallSections(faces: Face[]): Face[] {
   }
   return out;
 }
-
-interface LotSigns { main?: Poi; upper?: Poi; /** Malls only: every business inside, the mall's own name first. */ tenants?: Poi[] }
 
 /**
  * Which real business goes on which building: the lot it's mapped inside, or
@@ -406,65 +344,6 @@ class SignBatch {
   }
 }
 
-/**
- * Shop signboards: every different sign is drawn once into one big texture
- * atlas and each board's quad points at its cell, so a hundred different shop
- * names still cost a single draw call.
- */
-class SignAtlas {
-  private designs = new Map<string, { lines: string[]; bg: string; fg: string; cell: number }>();
-  private quads: { cell: number; g: THREE.PlaneGeometry }[] = [];
-
-  add(sign: { lines: string[]; bg: string; fg: string }, x: number, y: number, z: number, w: number, h: number, faceX: number, faceZ: number) {
-    const key = `${sign.lines.join('\n')}|${sign.bg}|${sign.fg}`;
-    let d = this.designs.get(key);
-    if (!d) {
-      d = { ...sign, cell: this.designs.size };
-      this.designs.set(key, d);
-    }
-    const g = new THREE.PlaneGeometry(w, h);
-    g.rotateY(Math.atan2(faceX, faceZ));
-    g.translate(x, y, z);
-    this.quads.push({ cell: d.cell, g });
-  }
-
-  get count() {
-    return this.designs.size;
-  }
-
-  build(group: THREE.Group, glowMats: THREE.MeshStandardMaterial[]) {
-    const CW = 512, CH = 96, COLS = 4, PAD = 3;
-    const rows = Math.max(1, Math.ceil(this.designs.size / COLS));
-    const W = CW * COLS, H = CH * rows;
-    let tex: THREE.Texture | null = null;
-    if (hasDOM) {
-      const canvas = document.createElement('canvas');
-      canvas.width = W;
-      canvas.height = H;
-      const ctx = canvas.getContext('2d')!;
-      for (const d of this.designs.values()) drawSign(ctx, (d.cell % COLS) * CW, Math.floor(d.cell / COLS) * CH, CW, CH, d.lines, d.bg, d.fg, 46);
-      tex = new THREE.CanvasTexture(canvas);
-      tex.colorSpace = THREE.SRGBColorSpace;
-      tex.anisotropy = 8;
-    }
-    // Point each quad's UVs at its cell (canvas y runs down; texture v runs up).
-    for (const { cell, g } of this.quads) {
-      const col = cell % COLS, row = Math.floor(cell / COLS);
-      const uv = g.attributes.uv;
-      for (let i = 0; i < uv.count; i++) {
-        uv.setXY(i, (col * CW + PAD + uv.getX(i) * (CW - 2 * PAD)) / W, 1 - (row * CH + PAD + (1 - uv.getY(i)) * (CH - 2 * PAD)) / H);
-      }
-    }
-    const mat = new THREE.MeshStandardMaterial({ map: tex, emissiveMap: tex, emissive: tex ? 0xffffff : 0x000000, emissiveIntensity: 0.12, roughness: 0.6 });
-    if (!tex) mat.color.set('#ddd');
-    glowMats.push(mat);
-    const m = new THREE.Mesh(mergeGeometries(this.quads.map((q) => q.g), false) ?? new THREE.BufferGeometry(), mat);
-    m.matrixAutoUpdate = false;
-    group.add(m);
-    for (const q of this.quads) q.g.dispose();
-  }
-}
-
 export type TimeOfDay = 'morning' | 'noon' | 'dusk' | 'night';
 
 export interface World {
@@ -494,9 +373,8 @@ export function buildWorld(scene: THREE.Scene, physics: Physics): World {
   const marks = new Batch();
   const walks = new Batch();
   const bldg = new Batch();
-  const details = new Batch();
   const props = new Batch();
-  const shopSigns = new SignAtlas();
+  const shopSigns = new ShopAtlas();
   const roadSigns = new SignBatch();
 
   // ---- ground --------------------------------------------------------------
@@ -561,62 +439,25 @@ export function buildWorld(scene: THREE.Scene, physics: Physics): World {
   }
 
   // ---- buildings --------------------------------------------------------------
-  // Every shop lot gets a signboard on each wall that faces a road. Real
-  // businesses (OpenStreetMap) go on the lot they're in; the rest get made-up names.
+  // The colliders come straight from the footprints. How each building looks is
+  // town.ts's business: real businesses (OpenStreetMap) go on the lot they're in,
+  // the other lots get what Street View shows there, or made-up names.
+  for (const b of MAP.buildings) if (b.play) physics.addStaticPrism(b.pts, 0, 6, 'building');
   const big = findBigShops();
   const faces = buildingFaces(big);
   const businesses = placeBusinesses(faces, mallsOf(big));
-  MAP.buildings.forEach((b, i) => {
-    const rnd = seeded(i * 7919 + 17);
-    const biz = businesses.get(i);
-    const commercial = b.kind === 'commercial' || b.kind === 'retail' || !!biz;
-    const floors = b.levels > 0 ? b.levels : commercial ? (rnd() < 0.55 ? 3 : 4) : 2;
-    const H = commercial ? 3.6 + (floors - 1) * 3.2 : floors * 3.2;
-    const color = commercial ? FACADES[Math.floor(rnd() * FACADES.length)] : HOUSES[Math.floor(rnd() * HOUSES.length)];
-    bldg.prism(b.pts, 0, H, color);
-    bldg.prism(b.pts.map(([x, z]) => [x, z] as V2), H, H + 0.05, '#8d8a84'); // roof tone
-    if (b.play) physics.addStaticPrism(b.pts, 0, 6, 'building');
-    if (!commercial || !b.play) return;
-
-    const upperFloor = floors >= 3 ? 2 : 1;
-    const madeUp = () => {
-      const m = rnd() < 0.06 ? TO_LET : SHOPS[Math.floor(rnd() * SHOPS.length)];
-      return { lines: [m.name], bg: m.bg, fg: m.fg };
-    };
-    const made = madeUp(); // drawn even when unused, so every lot keeps its look
-    if (biz?.tenants) {
-      // A mall: a row of shop fronts along every street-facing wall, each with its own tenant
-      // (the mall's name first, on the main front); the rest go upstairs, then made-up shops.
-      const secs = mallSections(faces[i]);
-      const t = biz.tenants;
-      secs.forEach((sec, k) => shopFront(sec, t[k] ? businessSign(t[k]) : madeUp(), t[secs.length + k] ? businessSign(t[secs.length + k]) : null));
-      return;
-    }
-    // One name per lot, on every street-facing wall (corner shops show it on both streets).
-    const main = biz?.main ? businessSign(biz.main) : made;
-    const upper = biz?.upper ? businessSign(biz.upper) : null;
-    for (const f of faces[i]) shopFront(f, main, upper);
-
-    /** Signboard, upstairs windows (or an upstairs business's board) and a shop front on one wall. */
-    function shopFront({ ex, ez, len, ox, oz, mx, mz }: Face, main: Sign, upper: Sign | null) {
-      const rot = Math.atan2(ex, ez) + Math.PI / 2;
-      const w = Math.min(len * 0.9, 9);
-      details.box(mx + ox * 0.06, 4.4, mz + oz * 0.06, w + 0.1, 1.15, 0.12, '#efefef', rot);
-      shopSigns.add(main, mx + ox * 0.14, 4.4, mz + oz * 0.14, w, 1.0, ox, oz);
-      for (let f = 1; f < floors; f++) {
-        const wy = 3.6 + (f - 1) * 3.2 + 1.75;
-        if (upper && f === upperFloor) {
-          // Upstairs business (clinic, spa, tuition...): its own board instead of windows.
-          const uw = Math.min(len * 0.7, 5.5);
-          details.box(mx + ox * 0.05, wy, mz + oz * 0.05, uw + 0.1, 1.05, 0.1, '#efefef', rot);
-          shopSigns.add(upper, mx + ox * 0.12, wy, mz + oz * 0.12, uw, 0.9, ox, oz);
-          continue;
-        }
-        details.box(mx + ox * 0.04, wy, mz + oz * 0.04, Math.min(len * 0.8, 8), 1.3, 0.08, C.window, rot);
-      }
-      // a shutter / glass shop front at street level
-      details.box(mx + ox * 0.03, 1.5, mz + oz * 0.03, Math.min(len * 0.8, 8), 2.7, 0.06, rnd() < 0.3 ? '#7e858c' : '#44525e', rot);
-    }
+  const kit = new FacadeKit();
+  // The LRT station is drawn on its own, over the same footprint (and the same collider).
+  const station = stationBuilding();
+  if (station >= 0 && MAP_DEF.land) buildStation({ group, kit, signs: shopSigns, drive: new DriveArea(MAP_DEF.land), footprint: MAP.buildings[station].pts, glowMats });
+  dressTown({
+    kit,
+    signs: shopSigns,
+    prism: (pts, y0, y1, color) => bldg.prism(pts, y0, y1, color),
+    faces,
+    businesses,
+    sections: mallSections,
+    skip: new Set([station]),
   });
 
   // ---- one-way / no-entry signs at real street entrances ------------------------
@@ -690,8 +531,8 @@ export function buildWorld(scene: THREE.Scene, physics: Physics): World {
   group.add(marks.build(markMat, { receive: true }));
   group.add(walks.build(flatMat, { receive: true }));
   group.add(bldg.build(bldgMat, { receive: true, cast: true }));
-  group.add(details.build(flatMat, { receive: true }));
   group.add(props.build(flatMat, { receive: true, cast: true }));
+  kit.build(group, glowMats);
   shopSigns.build(group, glowMats);
   roadSigns.build(group, [], true);
   const landscape = land ? buildLandscape(group, land, BOUNDS, flatMat, markMat) : null;
@@ -775,7 +616,7 @@ export function buildWorld(scene: THREE.Scene, physics: Physics): World {
         skyTop.set('#2c3c7a'); skyBottom.set('#f08a5d');
         glow = 0.9;
       }
-      for (const m of glowMats) m.emissiveIntensity = glow;
+      for (const m of glowMats) m.emissiveIntensity = glow * (m.userData.glow ?? 1);
       const bg = makeSky();
       if (bg) {
         if (scene.background instanceof THREE.Texture) scene.background.dispose();

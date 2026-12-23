@@ -1,0 +1,611 @@
+import * as THREE from 'three';
+import { VEHICLE_NIGHT } from '../vehicle/carMesh.ts';
+import { FacadeKit, Frame, hasDOM, Mesher, windowUv } from './facadeKit.ts';
+import { walls } from './landmarks.ts';
+import type { DriveArea } from './landscape.ts';
+import { MAP, MAP_DEF, type V2 } from './mapData.ts';
+import type { NightLights } from './nightLights.ts';
+import type { ShopAtlas } from './shopAtlas.ts';
+
+// The Kelana Jaya line past SS15, after Google Maps and Street View: the concrete box
+// girders on portal frames, the SS 15 station (concourse, island platform, the long
+// metal roof on white trusses, the stair and link bridge from the SS17 side, the lift
+// by Jalan SS 15/4) and the Innovia Metro 300 trains in Rapid KL's white and blue.
+// All of it is scenery: nothing here has a collider.
+
+type P3 = [number, number, number];
+type XY = [number, number];
+type Rail = { y: number; pts: number[] };
+
+/** Extrude an outline (anticlockwise seen from the far end) from s0 to s1; `at` places it. */
+function extrude(m: Mesher, at: (u: number, y: number, s: number) => P3, outline: XY[], s0: number, s1: number, color: string, caps = false) {
+  for (let i = 0; i < outline.length; i++) {
+    const a = outline[i], b = outline[(i + 1) % outline.length];
+    m.quad(at(a[0], a[1], s0), at(b[0], b[1], s0), at(b[0], b[1], s1), at(a[0], a[1], s1), color);
+  }
+  if (!caps) return;
+  for (let i = 1; i + 1 < outline.length; i++) {
+    const a = outline[0], b = outline[i], c = outline[i + 1];
+    m.tri(at(a[0], a[1], s1), at(b[0], b[1], s1), at(c[0], c[1], s1), color);
+    m.tri(at(a[0], a[1], s0), at(c[0], c[1], s0), at(b[0], b[1], s0), color);
+  }
+}
+
+const rect = (u0: number, u1: number, y0: number, y1: number): XY[] => [[u0, y0], [u1, y0], [u1, y1], [u0, y1]];
+
+/** A square column, narrowing a little toward the top. */
+function column(m: Mesher, x: number, z: number, yaw: number, bottom: number, top: number, y0: number, y1: number, color: string) {
+  const c = Math.cos(yaw), s = Math.sin(yaw);
+  const corner = (h: number, y: number, i: number): P3 => {
+    const [u, v] = ([[-h, -h], [-h, h], [h, h], [h, -h]] as const)[i % 4];
+    return [x + u * c + v * s, y, z - u * s + v * c];
+  };
+  for (let i = 0; i < 4; i++) m.quad(corner(bottom, y0, i), corner(bottom, y0, i + 1), corner(top, y1, i + 1), corner(top, y1, i), color);
+}
+
+/** Where a track crosses `z` (the first place), or null. */
+function xAt(P: number[], z: number) {
+  for (let k = 0; k + 3 < P.length; k += 2) {
+    const az = P[k + 1], bz = P[k + 3];
+    if (az !== bz && (az - z) * (bz - z) <= 0) return P[k] + (P[k + 2] - P[k]) * ((z - az) / (bz - az));
+  }
+  return null;
+}
+
+function inside(x: number, z: number, P: V2[]) {
+  let c = false;
+  for (let i = 0, j = P.length - 1; i < P.length; j = i++) {
+    if ((P[i][1] > z) !== (P[j][1] > z) && x < ((P[j][0] - P[i][0]) * (z - P[i][1])) / (P[j][1] - P[i][1]) + P[i][0]) c = !c;
+  }
+  return c;
+}
+
+/** The station is the roofed building a track runs through (OpenStreetMap draws only its outline). */
+export function stationBuilding() {
+  const rail = MAP_DEF.land?.rail;
+  if (!rail) return -1;
+  return MAP.buildings.findIndex((b) => b.kind === 'roof' && rail.some((t) => {
+    for (let k = 0; k + 3 < t.pts.length; k += 2) {
+      const ax = t.pts[k], az = t.pts[k + 1], bx = t.pts[k + 2], bz = t.pts[k + 3];
+      const n = Math.ceil(Math.hypot(bx - ax, bz - az) / 4) || 1;
+      for (let i = 0; i <= n; i++) if (inside(ax + ((bx - ax) * i) / n, az + ((bz - az) * i) / n, b.pts)) return true;
+    }
+    return false;
+  }));
+}
+
+function bounds(pts: V2[]) {
+  const xs = pts.map((p) => p[0]), zs = pts.map((p) => p[1]);
+  return { x0: Math.min(...xs), x1: Math.max(...xs), z0: Math.min(...zs), z1: Math.max(...zs) };
+}
+
+// ---------------------------------------------------------------- the station
+
+export interface StationOptions {
+  group: THREE.Group;
+  kit: FacadeKit;
+  signs: ShopAtlas;
+  drive: DriveArea;
+  footprint: V2[];
+  /** Materials lit up after dark. */
+  glowMats: THREE.MeshStandardMaterial[];
+}
+
+export function buildStation({ group, kit, signs, drive, footprint, glowMats }: StationOptions) {
+  const m = new Mesher();
+  const see = new Mesher(); // mesh fencing and glass screens
+  const { x0, x1, z0, z1 } = bounds(footprint);
+  const zc = (z0 + z1) / 2;
+  const tracks = (MAP_DEF.land?.rail ?? []).map((t) => xAt(t.pts, zc)).filter((x): x is number => x !== null && x > x0 && x < x1).sort((a, b) => a - b);
+  const xw = tracks[0] ?? x0 + 6, xe = tracks[tracks.length - 1] ?? x1 - 8, xm = (xw + xe) / 2;
+  const clear = (x: number, z: number, r: number) => ![[0, 0], [r, r], [r, -r], [-r, r], [-r, -r]].some(([a, b]) => drive.contains(x + a, z + b));
+  // (a box from its corners, in either order)
+  const block = (bx0: number, bx1: number, y0: number, y1: number, bz0: number, bz1: number, color: string) => m.block((bx0 + bx1) / 2, (y0 + y1) / 2, (bz0 + bz1) / 2, Math.abs(bx1 - bx0), Math.abs(y1 - y0), Math.abs(bz1 - bz0), color);
+  const sign = (name: string, bg: string, fg: string, x: number, y: number, z: number, w: number, h: number, ox: number, oz: number, tag?: string) => signs.add({ name, bg, fg, tag }, x, y, z, w, h, ox, oz);
+  const red = '#c8232b', white = '#eef0ef', silver = '#cfd3d6', concrete = '#cbc7bd';
+
+  // ---- street level. The building can't be driven into (as before), so say why at the
+  // roads: water-filled barriers there, a stone wall and mesh fence everywhere else.
+  for (const F of walls(footprint, 0.5)) {
+    const step = 0.25, n = Math.max(1, Math.ceil(F.len / step));
+    const open = (i: number) => {
+      const s = Math.min(F.len, i * (F.len / n));
+      const [ax, , az] = F.p(s, 0, 0.3), [bx, , bz] = F.p(s, 0, -0.3);
+      return drive.contains(ax, az) || drive.contains(bx, bz);
+    };
+    let from = 0, state = open(0);
+    for (let i = 1; i <= n; i++) {
+      const now = i < n ? open(i) : !state;
+      if (now === state) continue;
+      const a = (from * F.len) / n, b = (i * F.len) / n;
+      if (state) barriers(F, a, b);
+      else if (b - a > 0.3) fence(F, a, b);
+      from = i;
+      state = now;
+    }
+  }
+  function barriers(F: Frame, a: number, b: number) {
+    const count = Math.max(1, Math.round((b - a) / 1.5)), w = (b - a) / count;
+    for (let i = 0; i < count; i++) {
+      const s0 = a + i * w + 0.03, s1 = a + (i + 1) * w - 0.03, c = i % 2 ? '#f2f2ef' : '#d8342b';
+      m.quad(F.p(s0, 0, 0), F.p(s1, 0, 0), F.p(s1, 0.9, -0.18), F.p(s0, 0.9, -0.18), c);
+      m.quad(F.p(s1, 0, -0.6), F.p(s0, 0, -0.6), F.p(s0, 0.9, -0.42), F.p(s1, 0.9, -0.42), c);
+      m.quad(F.p(s0, 0.9, -0.18), F.p(s1, 0.9, -0.18), F.p(s1, 0.9, -0.42), F.p(s0, 0.9, -0.42), c);
+      m.quad(F.p(s0, 0, -0.6), F.p(s0, 0, 0), F.p(s0, 0.9, -0.18), F.p(s0, 0.9, -0.42), c);
+      m.quad(F.p(s1, 0, 0), F.p(s1, 0, -0.6), F.p(s1, 0.9, -0.42), F.p(s1, 0.9, -0.18), c);
+    }
+    if (b - a < 3) return;
+    const mid = (a + b) / 2, w2 = Math.min(b - a - 0.6, 4.4) / 2;
+    for (const s of [mid - w2, mid + w2 - 0.08]) m.box(F, s, s + 0.08, 0, 2.2, -0.34, -0.26, '#5f676e');
+    m.box(F, mid - w2, mid + w2, 1.22, 2.18, -0.33, -0.28, '#f4c400');
+    const [x, y, z] = F.p(mid, 1.7, -0.27);
+    sign('JALAN DITUTUP', '#f4c400', '#141414', x, y, z, w2 * 2 - 0.1, 0.9, F.ox, F.oz, 'ROAD CLOSED');
+  }
+  function fence(F: Frame, a: number, b: number) {
+    m.box(F, a, b, 0, 1.1, -0.35, 0, '#8e877b'); // stone-faced wall
+    for (let y = 0.27; y < 1.05; y += 0.27) m.box(F, a, b, y, y + 0.03, 0, 0.015, '#6f695f');
+    m.box(F, a, b, 1.1, 1.18, -0.38, 0.03, '#b9b4aa');
+    see.rect(F, a, b, 1.18, 2.55, -0.18, '#aab3b8');
+    for (let s = a; s < b; s += 2.4) m.box(F, s, s + 0.07, 1.18, 2.6, -0.22, -0.14, '#5f676e');
+    m.box(F, a, b, 2.55, 2.62, -0.22, -0.14, '#5f676e');
+  }
+
+  // ---- columns in the median and on the far pavement, with their crossbeams
+  const colX = [xw, xe + 2.9];
+  for (let z = z0 + 4.9; z < z1 - 2; z += 11.4) {
+    for (const x of colX) {
+      if (!clear(x, z, 0.8)) continue;
+      column(m, x, z, 0, 0.72, 0.62, 0, 5.6, concrete);
+      column(m, x, z, 0, 0.55, 0.55, 6.2, 9.2, concrete);
+    }
+    block(x0 + 0.8, x1 - 0.8, 4.98, 5.6, z - 0.45, z + 0.45, '#c3bfb5');
+  }
+
+  // ---- concourse: white walls, louvres, a window band and the station's red name boards
+  const cw0 = x0 + 2.2, cw1 = x1 - 1.8, cz0 = z0 + 8.9, cz1 = z1 - 8.5;
+  block(cw0 - 0.2, cw1 + 0.2, 5.6, 6.2, cz0 - 0.5, cz1 + 0.5, '#d9dcdf');
+  const sides = [
+    new Frame(cw0, (cz0 + cz1) / 2, -1, 0, cz1 - cz0),
+    new Frame(cw1, (cz0 + cz1) / 2, 1, 0, cz1 - cz0),
+    new Frame((cw0 + cw1) / 2, cz0, 0, -1, cw1 - cw0),
+    new Frame((cw0 + cw1) / 2, cz1, 0, 1, cw1 - cw0),
+  ];
+  for (const F of sides) {
+    const len = F.len, mid = len / 2;
+    m.rect(F, 0, len, 6.2, 9.2, 0, white);
+    for (let y = 6.38; y < 7.55; y += 0.29) m.box(F, 0.25, len - 0.25, y, y + 0.08, 0, 0.17, '#b4bbc0');
+    const count = Math.max(1, Math.floor(len / 2.1)), w = len / count;
+    const [wx, , wz] = F.p(mid, 0, 0);
+    for (let i = 0; i < count; i++) {
+      const s = i * w;
+      if (s + w > mid - 3.2 && s < mid + 3.2) continue;
+      kit.at(wx, wz).win.rect(F, s + 0.18, s + w - 0.18, 7.75, 8.72, 0.03, '#ffffff', windowUv('tinted', i % 3 !== 1));
+    }
+    m.box(F, 0, len, 7.64, 7.73, 0, 0.1, '#8d949a');
+    m.box(F, 0, len, 8.76, 8.85, 0, 0.1, '#8d949a');
+    m.box(F, mid - 2.85, mid + 2.85, 7.66, 8.86, 0, 0.14, red);
+    const [x, y, z] = F.p(mid, 8.26, 0.16);
+    sign('SS 15', red, '#ffffff', x, y, z, 5.5, 1.14, F.ox, F.oz, 'LRT · KELANA JAYA LINE');
+  }
+
+  // ---- track level: outer parapets and the posts that carry the roof
+  for (const [x, out] of [[x0 + 0.6, -1], [x1 - 0.6, 1]] as const) {
+    block(x - 0.14, x + 0.14, 9.0, 11.3, z0 + 1, z1 - 1, white);
+    for (let z = z0 + 4; z < z1 - 2; z += 3.15) block(x + out * 0.14, x + out * 0.17, 9.15, 11.3, z - 0.035, z + 0.035, '#aeb4b9');
+    block(x + out * 0.14, x + out * 0.19, 10.62, 10.86, z0 + 1, z1 - 1, red);
+    for (let z = z0 + 4; z < z1 - 2; z += 6.3) block(x - 0.12, x + 0.12, 11.3, 15.05, z - 0.12, z + 0.12, '#e6e8ea');
+    for (const y of [13.55, 13.95, 14.35]) block(x + out * 0.14, x + out * 0.2, y, y + 0.14, z0 + 3, z1 - 3, '#b4bbc0');
+  }
+
+  // ---- the island platform between the tracks, with its edge screens
+  const pw = xw + 1.75, pe = xe - 1.75;
+  block(pw + 0.55, pe - 0.55, 9.2, 11.6, z0 + 6, z1 - 10, '#c4c8cc');
+  for (let y = 9.55; y < 11.3; y += 0.36) {
+    for (const z of [z0 + 5.93, z1 - 9.93]) block(pw + 0.75, pe - 0.75, y, y + 0.1, z - 0.04, z + 0.04, '#8d949a');
+  }
+  block(pw, pe, 11.6, 11.95, z0 + 6, z1 - 10, '#cbc8c1');
+  for (const [x, inward] of [[pw, 1], [pe, -1]] as const) {
+    block(x + inward * 0.3, x + inward * 0.45, 11.95, 11.97, z0 + 6, z1 - 10, '#e2b42b');
+    for (let z = z0 + 6; z <= z1 - 10; z += 2.1) block(x - 0.04, x + 0.04, 11.95, 13.45, z - 0.04, z + 0.04, '#eef0f2');
+    block(x - 0.05, x + 0.05, 13.4, 13.48, z0 + 6, z1 - 10, '#8d949a');
+    see.quad([x, 12.05, z0 + 6], [x, 12.05, z1 - 10], [x, 13.4, z1 - 10], [x, 13.4, z0 + 6], '#bfe0ea');
+  }
+
+  // ---- the roof: two metal wings, a raised clerestory, white arched trusses
+  const xa = x0 + 0.35, xb = x1 - 0.35, ra = z0 + 3.9, rb = z1 - 3.4;
+  const eave = 15.1, knee = 16.45;
+  const at = (u: number, y: number, s: number): P3 => [u, y, s];
+  for (let z = ra, i = 0; z < rb - 0.01; z += 1.15, i++) {
+    const to = Math.min(rb, z + 1.15), c = i % 2 ? '#c3c9ce' : '#d6dadd';
+    extrude(m, at, [[xa, eave - 0.12], [xm - 2.6, knee - 0.12], [xm - 2.6, knee], [xa, eave]], z, to, c, true);
+    extrude(m, at, [[xm + 2.6, knee - 0.12], [xb, eave - 0.12], [xb, eave], [xm + 2.6, knee]], z, to, c, true);
+    extrude(m, at, [[xm - 3.3, 16.95], [xm, 17.5], [xm + 3.3, 16.95], [xm + 3.3, 17.07], [xm, 17.62], [xm - 3.3, 17.07]], z, to, c);
+  }
+  for (const x of [xa, xb]) block(x - 0.07, x + 0.07, eave - 0.42, eave + 0.06, ra - 0.05, rb + 0.05, white);
+  for (const x of [xm - 2.7, xm + 2.7]) for (let z = ra + 0.2; z < rb; z += 3.9) block(x - 0.07, x + 0.07, knee - 0.1, 17.0, z - 0.07, z + 0.07, '#8d949a');
+  const roofAt = (x: number) => (x < xm - 2.6 ? eave + ((x - xa) / (xm - 2.6 - xa)) * (knee - eave) : x > xm + 2.6 ? eave + ((xb - x) / (xb - xm - 2.6)) * (knee - eave) : knee);
+  for (let z = ra + 0.1; z < rb; z += (rb - ra - 0.2) / 9) {
+    const n = 12;
+    const chord = (i: number): XY => {
+      const t = i / n;
+      return [xa + 0.1 + (xb - xa - 0.2) * t, 14.75 + 4 * 1.35 * t * (1 - t)];
+    };
+    for (let i = 0; i < n; i++) {
+      const [ax, ay] = chord(i), [bx, by] = chord(i + 1);
+      extrude(m, at, [[ax, ay - 0.09], [bx, by - 0.09], [bx, by + 0.09], [ax, ay + 0.09]], z - 0.08, z + 0.08, white, true);
+      const top = roofAt(bx) - 0.12;
+      if (i < n - 1 && top - by > 0.15) block(bx - 0.05, bx + 0.05, by, top, z - 0.05, z + 0.05, white);
+    }
+  }
+
+  // ---- lamps under the roof, along both platform edges; they glow after dark
+  const lamp = new Mesher();
+  for (const x of [pw + 0.9, pe - 0.9]) {
+    const y = roofAt(x) - 0.55;
+    for (let z = ra + 0.8; z + 1.5 < rb; z += 3.1) {
+      lamp.block(x, y, z + 0.75, 0.24, 0.09, 1.5, '#f4f6f7');
+      block(x - 0.02, x + 0.02, y + 0.04, y + 0.45, z + 0.73, z + 0.77, '#8d949a');
+    }
+  }
+  const lit = new THREE.MeshStandardMaterial({ vertexColors: true, emissive: '#fff0cc', emissiveIntensity: 0.1, roughness: 0.5 });
+  lit.userData.glow = 0.9;
+  glowMats.push(lit);
+  group.add(lamp.build(lit));
+
+  // ---- radio mast
+  const mx = x1 - 1.6, mz = z1 - 5;
+  block(mx - 0.08, mx + 0.08, 15, 25.5, mz - 0.08, mz + 0.08, '#b0b5ba');
+  for (let y = 17; y < 25.5; y += 1.7) block(mx - 0.55, mx + 0.55, y, y + 0.07, mz - 0.04, mz + 0.04, '#b0b5ba');
+  block(mx - 0.2, mx + 0.2, 25.5, 26.4, mz - 0.2, mz + 0.2, red);
+
+  // ---- the stair up from the SS17 pavement and the link bridge over the road
+  const sx0 = x0 - 10.35, sx1 = x0 - 7.75, foot = z1 - 12.5, head = foot - 18;
+  if (clear((sx0 + sx1) / 2, foot - 6, 1.1) && clear((sx0 + sx1) / 2, head, 1.1)) {
+    // (u is -z here, so the outline runs from the foot of the stair up to its head)
+    const slope = (u: number, y: number, s: number): P3 => [s, y, -u];
+    const ramp = (a: number, b: number, h0: number, h1: number, color: string) => extrude(m, slope, [[-foot, h0], [-head, 6.2 + h0], [-head, 6.2 + h1], [-foot, h1]], a, b, color, true);
+    ramp(sx0, sx1, -0.02, 0.28, '#9aa0a6');
+    for (const x of [sx0, sx1 - 0.1]) ramp(x, x + 0.1, 0.28, 1.35, silver);
+    ramp(sx0 - 0.1, sx1 + 0.1, 2.55, 2.75, '#b4bbc0');
+    for (const x of [sx0 + 0.04, sx1 - 0.04]) see.quad([x, 1.35, foot], [x, 7.55, head], [x, 8.75, head], [x, 2.55, foot], '#bfe0ea');
+    for (let i = 0; i <= 9; i++) {
+      const z = foot - ((foot - head) * i) / 9, y = (6.2 * i) / 9;
+      for (const x of [sx0, sx1 - 0.08]) block(x, x + 0.08, y + 0.28, y + 2.6, z - 0.05, z + 0.05, '#8d949a');
+      if (i % 3 === 2) block((sx0 + sx1) / 2 - 0.2, (sx0 + sx1) / 2 + 0.2, 0, y, z - 0.2, z + 0.2, concrete);
+    }
+    // landing and bridge
+    const lz0 = head - 3.6, lz1 = head;
+    block(sx0, cw0, 5.9, 6.2, lz0, lz1, '#cbc8c1');
+    block((sx0 + sx1) / 2 - 0.3, (sx0 + sx1) / 2 + 0.3, 0, 5.9, lz0 + 1.2, lz0 + 1.8, concrete);
+    for (const [z, out] of [[lz0, -1], [lz1, 1]] as const) {
+      block(z === lz1 ? sx1 : sx0, cw0, 6.2, 7.25, z - 0.06, z + 0.06, silver);
+      see.quad([sx1, 7.25, z], [cw0, 7.25, z], [cw0, 8.55, z], [sx1, 8.55, z], '#bfe0ea');
+      for (let x = sx1; x <= cw0; x += 2) block(x - 0.05, x + 0.05, 7.25, 8.6, z - 0.05, z + 0.05, '#8d949a');
+      sign('LRT SS 15', '#ffffff', red, (sx1 + cw0) / 2, 6.72, z + out * 0.08, 4.6, 0.86, 0, out);
+    }
+    block(sx0 - 0.1, cw0, 8.55, 8.8, lz0 - 0.15, lz1 + 0.1, '#b4bbc0');
+  }
+
+  // ---- lift tower and covered walkway toward Jalan SS 15/4
+  const lx = x1 - 1.5, lz = z0 - 48;
+  if (clear(lx, lz, 1.5)) {
+    block(lx - 1.5, lx + 1.5, 0, 11.2, lz - 1.5, lz + 1.5, '#e9ebea');
+    block(lx - 1.7, lx + 1.7, 11.2, 11.55, lz - 1.7, lz + 1.7, '#9aa0a6');
+    for (const F of walls([[lx - 1.5, lz - 1.5], [lx + 1.5, lz - 1.5], [lx + 1.5, lz + 1.5], [lx - 1.5, lz + 1.5]])) {
+      for (let y = 3.2; y < 10.8; y += 0.42) m.box(F, 0.12, 1.05, y, y + 0.16, 0, 0.09, '#a9b0b6');
+      for (let y = 3.2; y < 10.8; y += 0.42) m.box(F, F.len - 1.05, F.len - 0.12, y, y + 0.16, 0, 0.09, '#a9b0b6');
+      kit.at(lx, lz).win.rect(F, 1.15, F.len - 1.15, 0.2, 10.8, 0.03, '#ffffff', windowUv('curtain'));
+    }
+    sign('LIFT · SS 15', '#c8232b', '#ffffff', lx - 1.54, 2.7, lz, 2.4, 0.55, -1, 0);
+    let i = 0;
+    for (let z = lz + 1.6; z < z0 - 0.6; z += 3.6, i++) {
+      const to = Math.min(z0 - 0.4, z + 3.6);
+      if (!clear(lx, z + 0.2, 1.35) || !clear(lx, to - 0.2, 1.35)) continue;
+      for (const x of [lx - 1.1, lx + 1.1]) block(x - 0.05, x + 0.05, 0, 2.9, z, z + 0.1, '#e6e8ea');
+      block(lx - 1.35, lx + 1.35, 2.9, 3.02, z, to, i % 2 ? '#c3c9ce' : '#d6dadd');
+      see.quad([lx - 1.15, 0.15, z], [lx - 1.15, 0.15, to], [lx - 1.15, 1.15, to], [lx - 1.15, 1.15, z], '#aab3b8');
+      block(lx - 1.19, lx - 1.11, 1.15, 1.23, z, to, '#5f676e');
+    }
+  }
+
+  const solid = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.7, metalness: 0.1 });
+  m.liftUnder(2.6, 3.4, 5.6);
+  group.add(m.build(solid, { cast: true, receive: true }));
+  if (!see.empty) group.add(see.build(new THREE.MeshStandardMaterial({ vertexColors: true, transparent: true, opacity: 0.34, side: THREE.DoubleSide, depthWrite: false, roughness: 0.2 })));
+}
+
+// ---------------------------------------------------------------- the viaduct
+
+/** Box girder, seen end on (deck top at 0). */
+const GIRDER: XY[] = [[-1.35, -1.6], [1.35, -1.6], [1.7, -0.55], [2.3, -0.35], [2.3, 0], [-2.3, 0], [-2.3, -0.35], [-1.7, -0.55]];
+
+function buildDeck(m: Mesher, rail: Rail[], drive: DriveArea) {
+  const station = stationBuilding();
+  const keep = station >= 0 ? bounds(MAP.buildings[station].pts) : null;
+  const inStation = (x: number, z: number) => !!keep && x > keep.x0 - 3 && x < keep.x1 + 3 && z > keep.z0 - 4 && z < keep.z1 + 4;
+  for (const t of rail) {
+    const P = t.pts, y = t.y;
+    for (let k = 0; k + 3 < P.length; k += 2) {
+      const ax = P[k], az = P[k + 1], bx = P[k + 2], bz = P[k + 3];
+      const l = Math.hypot(bx - ax, bz - az);
+      if (l < 0.05) continue;
+      const tx = (bx - ax) / l, tz = (bz - az) / l;
+      const at = (u: number, v: number, s: number): P3 => [ax + tx * s + tz * u, y + v, az + tz * s - tx * u];
+      extrude(m, at, GIRDER, -0.08, l + 0.08, '#c9c5bb');
+      for (const side of [1, -1]) {
+        extrude(m, at, rect(side * 2.2 - 0.1, side * 2.2 + 0.1, 0, 0.85), -0.05, l + 0.05, '#d6d2c8');
+        extrude(m, at, rect(side * 2.2 - 0.15, side * 2.2 + 0.15, 0.85, 0.96), -0.05, l + 0.05, '#b9b5ab');
+        extrude(m, at, rect(side * 0.72 - 0.06, side * 0.72 + 0.06, 0.02, 0.17), -0.03, l + 0.03, '#46423f');
+      }
+      extrude(m, at, rect(-1.2, 1.2, 0, 0.03), -0.05, l + 0.05, '#8d8679'); // plinths
+      extrude(m, at, rect(-0.24, 0.24, 0.03, 0.1), -0.03, l + 0.03, '#a3a9af'); // the motor's reaction rail
+    }
+  }
+
+  // Portal frames every 30 m, carrying both running lines, legs clear of the streets.
+  const main = rail.slice().sort((a, b) => length(b.pts) - length(a.pts)).slice(0, 2);
+  const free = (x: number, z: number) => ![[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]].some(([a, b]) => drive.contains(x + a, z + b)) && drive.kerbDistance(x, z, 1.2) > 0.8;
+  const done = new Set<Rail>();
+  if (main.length === 2) {
+    const [A, B] = main;
+    for (const p of along(A.pts, 14, 30)) {
+      const q = nearest(B.pts, p.x, p.z);
+      if (q.d > 22 || q.d < 3 || inStation(p.x, p.z)) continue;
+      const ux = (q.x - p.x) / q.d, uz = (q.z - p.z) / q.d;
+      // the nearest clear spot to each track, looking along the line through both
+      const leg = (ox: number, oz: number, out: number) => {
+        for (const o of [0, 1, 2, -1, 3, 4, -2, 5, 6, -3]) {
+          const x = ox + ux * o * out, z = oz + uz * o * out;
+          if (free(x, z)) return { x, z, s: (x - p.x) * ux + (z - p.z) * uz };
+        }
+        return null;
+      };
+      const l0 = leg(p.x, p.z, -1), l1 = leg(q.x, q.z, 1);
+      if (!l0 || !l1 || l1.s - l0.s < 4) continue;
+      const yaw = Math.atan2(ux, uz), y = A.y;
+      for (const l of [l0, l1]) column(m, l.x, l.z, yaw, 0.85, 0.68, 0, y - 2.6, '#c2bdb1');
+      const s0 = Math.min(l0.s - 0.9, -2.2), s1 = Math.max(l1.s + 0.9, q.d + 2.2);
+      m.block(p.x + ux * ((s0 + s1) / 2), y - 2.15, p.z + uz * ((s0 + s1) / 2), 1.7, 1.1, s1 - s0, '#c6c2b8', yaw);
+      done.add(A).add(B);
+    }
+  }
+  // Anywhere else (and on the branch line): single columns with a hammerhead.
+  for (const t of rail) {
+    for (const p of along(t.pts, 12, 28)) {
+      if (inStation(p.x, p.z) || !free(p.x, p.z)) continue;
+      if (done.has(t) && main.some((o) => o !== t && nearest(o.pts, p.x, p.z).d < 22)) continue;
+      column(m, p.x, p.z, p.yaw, 0.8, 0.65, 0, t.y - 2.3, '#c2bdb1');
+      m.block(p.x, t.y - 1.95, p.z, 4.2, 0.7, 1.7, '#c6c2b8', p.yaw);
+    }
+  }
+}
+
+function length(P: number[]) {
+  let L = 0;
+  for (let k = 0; k + 3 < P.length; k += 2) L += Math.hypot(P[k + 2] - P[k], P[k + 3] - P[k + 1]);
+  return L;
+}
+
+/** Points every `step` metres along a track, starting at `first`. */
+function along(P: number[], first: number, step: number) {
+  const out: { x: number; z: number; yaw: number }[] = [];
+  let s0 = 0, next = first;
+  for (let k = 0; k + 3 < P.length; k += 2) {
+    const ax = P[k], az = P[k + 1], bx = P[k + 2], bz = P[k + 3], l = Math.hypot(bx - ax, bz - az);
+    for (; next < s0 + l; next += step) {
+      const f = (next - s0) / (l || 1);
+      out.push({ x: ax + (bx - ax) * f, z: az + (bz - az) * f, yaw: Math.atan2(bx - ax, bz - az) });
+    }
+    s0 += l;
+  }
+  return out;
+}
+
+function nearest(P: number[], x: number, z: number) {
+  let best = { x: 0, z: 0, d: Infinity };
+  for (let k = 0; k + 3 < P.length; k += 2) {
+    const ax = P[k], az = P[k + 1], ex = P[k + 2] - ax, ez = P[k + 3] - az;
+    const t = Math.max(0, Math.min(1, ((x - ax) * ex + (z - az) * ez) / (ex * ex + ez * ez || 1)));
+    const px = ax + ex * t, pz = az + ez * t, d = Math.hypot(px - x, pz - z);
+    if (d < best.d) best = { x: px, z: pz, d };
+  }
+  return best;
+}
+
+// ---------------------------------------------------------------- the trains
+
+const CARS = 4, CAR = 16.75, GAP = 0.7;
+/** The next train comes this far (metres of running) after the last one has left. */
+const HEADWAY = 3 * (13 + 0.6) + 900;
+
+/** A car body's cross-section: half-width `hw`, roof at `top`. */
+const section = (hw: number, top: number): XY[] => [
+  [-hw, 0.9], [hw, 0.9], [hw, top - 0.5], [hw * 0.935, top - 0.25], [hw * 0.68, top - 0.07], [0, top], [-hw * 0.68, top - 0.07], [-hw * 0.935, top - 0.25], [-hw, top - 0.5],
+];
+
+/** One car, nose toward +z if it's an end car: the painted body and the windows that light up. */
+function carGeometry(nose: boolean) {
+  const body = new Mesher(), glass = new Mesher();
+  const H = CAR / 2;
+  const at = (u: number, y: number, s: number): P3 => [u, y, s];
+  const white = '#eef1f4', navy = '#141d36', blue = '#1f3fa8', dark = '#2b2f34';
+  const full = section(1.325, 3.45);
+  const loft = (A: XY[], sa: number, B: XY[], sb: number) => {
+    for (let i = 0; i < A.length; i++) {
+      const j = (i + 1) % A.length;
+      body.quad(at(A[i][0], A[i][1], sa), at(A[j][0], A[j][1], sa), at(B[j][0], B[j][1], sb), at(B[i][0], B[i][1], sb), white);
+    }
+  };
+  const cap = (pts: XY[], s: number, front: boolean, color: string) => {
+    for (let i = 1; i + 1 < pts.length; i++) {
+      const [a, b, c] = [pts[0], pts[i], pts[i + 1]];
+      if (front) body.tri(at(a[0], a[1], s), at(b[0], b[1], s), at(c[0], c[1], s), color);
+      else body.tri(at(a[0], a[1], s), at(c[0], c[1], s), at(b[0], b[1], s), color);
+    }
+  };
+  /** A flat panel on both sides of the car, `u` out from the middle. */
+  const side = (m: Mesher, u: number, s0: number, s1: number, y0: number, y1: number, color: string) => {
+    m.quad(at(u, y0, s1), at(u, y0, s0), at(u, y1, s0), at(u, y1, s1), color);
+    m.quad(at(-u, y0, s0), at(-u, y0, s1), at(-u, y1, s1), at(-u, y1, s0), color);
+  };
+  cap(full, -H, false, '#cfd4da');
+  if (nose) {
+    const B = section(1.27, 3.28), C = section(1.05, 1.75);
+    extrude(body, at, full, -H, H - 2.4, white);
+    loft(full, H - 2.4, B, H - 1.1);
+    loft(B, H - 1.1, C, H);
+    cap(C, H, true, white);
+    // the windscreen on the sloping nose, in its blue V
+    const slope = (u: number, t: number, lift: number): P3 => [u, 1.75 + 1.53 * t + 0.58 * lift, H - 1.1 * t + 0.81 * lift];
+    body.quad(slope(-0.5, -0.02, 0.05), slope(0.5, -0.02, 0.05), slope(1.02, 0.97, 0.05), slope(-1.02, 0.97, 0.05), blue);
+    body.quad(slope(-0.7, 0.14, 0.075), slope(0.7, 0.14, 0.075), slope(0.72, 0.9, 0.075), slope(-0.72, 0.9, 0.075), navy);
+    body.tri(at(-0.52, 1.74, H + 0.02), at(0, 1.3, H + 0.02), at(0.52, 1.74, H + 0.02), blue);
+    for (const u of [-0.72, 0.72]) {
+      body.quad(at(u - 0.17, 1.14, H + 0.02), at(u + 0.17, 1.14, H + 0.02), at(u + 0.17, 1.34, H + 0.02), at(u - 0.17, 1.34, H + 0.02), '#fbfdff');
+      body.quad(at(u - 0.1, 1.0, H + 0.02), at(u + 0.1, 1.0, H + 0.02), at(u + 0.1, 1.09, H + 0.02), at(u - 0.1, 1.09, H + 0.02), '#c02c2c');
+    }
+    body.block(0, 0.75, H - 0.2, 0.7, 0.3, 0.5, dark); // coupler
+  } else {
+    extrude(body, at, full, -H, H, white);
+    cap(full, H, true, '#cfd4da');
+  }
+  const front = nose ? H - 2.45 : H - 0.3;
+  side(glass, 1.335, -H + 0.3, front, 1.95, 2.76, navy);
+  side(body, 1.34, -H + 0.05, nose ? H - 1.2 : H - 0.05, 1.28, 1.43, '#c8232b');
+  side(body, 1.34, -H + 0.05, front, 2.84, 2.93, blue);
+  for (const s of [-5.6, -0.6, nose ? 4.1 : 4.4]) {
+    side(body, 1.348, s - 0.7, s + 0.7, 0.95, 2.86, '#dde1e6');
+    side(body, 1.356, s - 0.012, s + 0.012, 0.95, 2.86, '#59616b');
+    for (const w of [-0.37, 0.37]) side(glass, 1.362, s + w - 0.22, s + w + 0.22, 1.72, 2.68, navy);
+  }
+  // underframe, bogies, roof units, gangways
+  extrude(body, at, rect(-1.18, 1.18, 0.45, 0.9), -H + 0.25, H - (nose ? 0.7 : 0.25), '#3a3f45', true);
+  for (const s of [-H + 3.2, H - 3.4]) body.block(0, 0.28, s, 2.1, 0.46, 2.3, '#1d1f22');
+  for (const s of [-3.2, 2.6]) body.block(0, 3.53, s, 1.6, 0.24, 3.4, '#c3c8ce');
+  extrude(body, at, rect(-1.08, 1.08, 1.0, 3.12), -H - GAP / 2, -H, dark);
+  if (!nose) extrude(body, at, rect(-1.08, 1.08, 1.0, 3.12), H, H + GAP / 2, dark);
+  return { body: body.build(new THREE.MeshBasicMaterial()).geometry, glass: glass.build(new THREE.MeshBasicMaterial()).geometry };
+}
+
+/** The operator's name on the side of the end cars. */
+function labelTexture() {
+  if (!hasDOM) return null;
+  const c = document.createElement('canvas');
+  c.width = 256;
+  c.height = 64;
+  const g = c.getContext('2d')!;
+  g.fillStyle = '#eef1f4';
+  g.fillRect(0, 0, 256, 64);
+  g.font = 'italic 900 46px "Arial Black", Arial, sans-serif';
+  g.textBaseline = 'middle';
+  const w = g.measureText('rapid').width, total = w + g.measureText('KL').width + 4;
+  g.fillStyle = '#d2232a';
+  g.fillText('rapid', (256 - total) / 2, 34);
+  g.fillStyle = '#1f3fa8';
+  g.fillText('KL', (256 - total) / 2 + w + 4, 34);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = 8;
+  return t;
+}
+
+/** The viaduct and a train going along each track, again and again. */
+export function buildViaduct(group: THREE.Group, flatMat: THREE.Material, rail: Rail[], drive: DriveArea) {
+  const deck = new Mesher();
+  buildDeck(deck, rail, drive);
+  deck.liftUnder(1.8, 2.4, 4.2);
+  group.add(deck.build(flatMat, { cast: true, receive: true }));
+
+  const tracks = rail.filter((t) => length(t.pts) > 120).map((t) => {
+    const s = [0];
+    for (let k = 0; k + 3 < t.pts.length; k += 2) s.push(s[s.length - 1] + Math.hypot(t.pts[k + 2] - t.pts[k], t.pts[k + 3] - t.pts[k + 1]));
+    return { pts: t.pts, s, y: t.y };
+  });
+  if (!tracks.length) return null;
+
+  const paint = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.38, metalness: 0.15 });
+  const windows = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.12, metalness: 0.35, emissive: '#ffe2a8', emissiveIntensity: 0 });
+  const instanced = (g: THREE.BufferGeometry, mat: THREE.Material, cast: boolean) => {
+    const im = new THREE.InstancedMesh(g, mat, tracks.length * 2);
+    im.castShadow = cast;
+    im.receiveShadow = true;
+    im.frustumCulled = false;
+    im.name = 'lrt train';
+    group.add(im);
+    return im;
+  };
+  const endGeo = carGeometry(true), midGeo = carGeometry(false);
+  const ends = [instanced(endGeo.body, paint, true), instanced(endGeo.glass, windows, false)];
+  const mids = [instanced(midGeo.body, paint, true), instanced(midGeo.glass, windows, false)];
+  const label = labelTexture();
+  if (label) {
+    const g = new Mesher();
+    const s0 = 1.05, s1 = 2.85, y0 = 1.5, y1 = 1.9, u = 1.35;
+    g.quad([u, y0, s1], [u, y0, s0], [u, y1, s0], [u, y1, s1], '#ffffff', [0, 0, 1, 1]);
+    g.quad([-u, y0, s0], [-u, y0, s1], [-u, y1, s1], [-u, y1, s0], '#ffffff', [0, 0, 1, 1]);
+    const geo = g.build(new THREE.MeshBasicMaterial()).geometry;
+    ends.push(instanced(geo, new THREE.MeshStandardMaterial({ map: label, roughness: 0.4 }), false));
+  }
+
+  const trains = tracks.map((t, i) => ({ t, s: (i * 137) % t.s[t.s.length - 1], v: 16 }));
+  type Track = (typeof tracks)[number];
+  const point = (t: Track, d: number) => {
+    const S = t.s;
+    let k = 0;
+    while (k + 2 < S.length && S[k + 1] < d) k++;
+    const l = S[k + 1] - S[k] || 1, f = Math.max(0, Math.min(1, (d - S[k]) / l));
+    const ax = t.pts[2 * k], az = t.pts[2 * k + 1], bx = t.pts[2 * k + 2], bz = t.pts[2 * k + 3];
+    return { x: ax + (bx - ax) * f, z: az + (bz - az) * f, yaw: Math.atan2(bx - ax, bz - az) };
+  };
+  const m = new THREE.Matrix4(), q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0), pos = new THREE.Vector3(), one = new THREE.Vector3(1, 1, 1);
+  /** A car on the rails at distance d: it lies along the chord between its bogies. */
+  const seat = (t: Track, d: number, turned: boolean) => {
+    const p = point(t, d), a = point(t, d - 5.5), b = point(t, d + 5.5);
+    const yaw = Math.hypot(b.x - a.x, b.z - a.z) > 1 ? Math.atan2(b.x - a.x, b.z - a.z) : p.yaw;
+    return m.compose(pos.set(p.x, t.y + 0.12, p.z), q.setFromAxisAngle(up, turned ? yaw + Math.PI : yaw), one);
+  };
+  const place = () => {
+    trains.forEach((tr, i) => {
+      const L = tr.t.s[tr.t.s.length - 1];
+      for (let c = 0; c < CARS; c++) {
+        const d = tr.s - c * (CAR + GAP) - CAR / 2;
+        const end = c === 0 || c === CARS - 1;
+        const k = i * 2 + (end ? (c === 0 ? 0 : 1) : c - 1);
+        if (d < 0 || d > L) m.makeScale(0, 0, 0);
+        else seat(tr.t, d, c === CARS - 1);
+        for (const im of end ? ends : mids) im.setMatrixAt(k, m);
+      }
+    });
+    for (const im of [...ends, ...mids]) im.instanceMatrix.needsUpdate = true;
+  };
+  place();
+  // After dark the windows are lit, with head lamps at the front and red ones at the back.
+  const lamps = { m: new THREE.Matrix4(), spots: { head: [] as THREE.Vector3[], tail: [] as THREE.Vector3[] }, length: 0 };
+  const fore = [new THREE.Vector3(0.72, 1.22, 0), new THREE.Vector3(-0.72, 1.22, 0)], back = fore.map((v) => v.clone());
+  const total = CARS * CAR + (CARS - 1) * GAP;
+  return {
+    tick: (dt: number) => {
+      windows.emissiveIntensity = VEHICLE_NIGHT.on ? 0.55 : 0;
+      for (const tr of trains) {
+        tr.s += tr.v * dt;
+        // Off the end: the next one comes along after a while (a train every couple of minutes).
+        if (tr.s > tr.t.s[tr.t.s.length - 1] + HEADWAY) tr.s = 0;
+      }
+      place();
+    },
+    lights: (n: NightLights) => {
+      for (const tr of trains) {
+        const L = tr.t.s[tr.t.s.length - 1];
+        // (just clear of the two noses, or the glow is hidden inside them)
+        for (const [d, head] of [[tr.s + 0.1, true], [tr.s - total - 0.1, false]] as const) {
+          if (d < 0 || d > L) continue;
+          const p = point(tr.t, d);
+          lamps.m.compose(pos.set(p.x, tr.t.y + 0.12, p.z), q.setFromAxisAngle(up, p.yaw), one);
+          lamps.spots.head = head ? fore : [];
+          lamps.spots.tail = head ? [] : back;
+          n.vehicle(lamps);
+        }
+      }
+    },
+  };
+}

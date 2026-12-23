@@ -3,7 +3,7 @@
 A browser 3D parking game set in the real street layouts of Klang Valley commercial centres. Pick a map on the home
 screen: **Sri Petaling** (Bandar Baru Sri Petaling, KL), **SS15** (Subang Jaya) or **Hartamas** (Desa Sri Hartamas, KL).
 
-Map data © OpenStreetMap contributors (ODbL 1.0), including the names of the real restaurants and shops on their lots. Parking bays, building heights and the names on lots with no business on OpenStreetMap are generated/invented.
+Map data © OpenStreetMap contributors (ODbL 1.0), including the names of the real restaurants and shops on their lots. Parking bays and building heights are generated. A lot with no business on OpenStreetMap carries a name seen there in Google Street View (SS15) or an invented one.
 The generated maps are in `src/world/maps/`. To rebuild one, download its OSM extract to `data/<map>.osm` (the raw
 downloads aren't in git: they carry OSM editors' usernames and businesses' contact details):
 
@@ -269,6 +269,23 @@ don't scrape) and bays, and a kerb runs all the way round it, painted black and 
 invisible wall (tagged `kerb`: no fine, no crash), so verges, car parks, pavements and five-foot ways are no shortcut.
 `npm test` checks every bay, every AI lane (with a car's width) and every junction turn is inside it, every start
 point is on it, and that driving flat out into the kerb head-on or at 35° never gets the car off the road.
+
+**Buildings and shop fronts** (`src/world/town.ts`; looks only, the colliders still come straight from the footprints):
+shop rows are put together lot by lot (`shoplots.ts`: five-foot way columns, a ground floor for the trade, upstairs
+windows, air-conditioners, arches, gables, tiled roofs) with a signboard painted per business (`shopSigns.ts`); houses
+and flats get their own walls and roofs, and the SS15 landmarks (SS15 Courtyard, Subang Square, the market, the car
+park…) are in `landmarks.ts`. What's real: footprints and most business names are OpenStreetMap's; on SS15 the board
+colours of known businesses, 47 shops OpenStreetMap lacks, the style of each row and the landmarks were read by eye
+from Google Maps and Street View (`streetShops.ts`; no Google imagery is used or stored). The window and shop-front
+pictures, the invented names and nearly all of the other two maps' looks are drawn by hand in code. To dress another
+street the same way, give its row a style in `ROW_STYLES` and its shops in `SEEN`.
+
+**The LRT at SS15** (`src/world/lrt.ts`): the Kelana Jaya line's concrete box girders on portal frames; SS15 station
+(louvred concourse with the red SS 15 boards, island platform, the long roof on white arched trusses, the stair and link
+bridge from the SS17 side, lift and covered walk toward Jalan SS 15/4); and four-car Innovia Metro 300 trains in Rapid
+KL colours, running as often as before. Drawn by hand after Google Maps' satellite and Street View: a likeness, not a
+survey. OpenStreetMap's outline of the station roof covers Persiaran Jengka and the game treats it as solid, so the road
+under it is shown closed (water barriers, "Jalan Ditutup"), though some AI traffic still passes through.
 
 **Scenery models** (`public/models/scenery/`) are by [Polyfork](https://polyfork.dev), CC BY 4.0 (attribution
 optional; credited here): [Sycamore Fig Tree](https://polyfork.dev/asset/sycamore-fig-tree-f57765) (the rain trees,
